@@ -683,6 +683,65 @@ async fn a_change_of_username_reseals_the_saved_data() {
     reopened.shutdown();
 }
 
+/// How many sessions the server holds for a device.
+async fn sessions(server: &Server, device_id: Uuid) -> i64 {
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", server.db.display()))
+        .await
+        .unwrap();
+    let count = sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE device_id = ?")
+        .bind(device_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    count
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_ends_the_current_session_even_when_locked_straight_after() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "leaver").await;
+    let device_id = state.device_id;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    // The sign-in that registered the account, and the vault's own.
+    assert_eq!(sessions(&server, device_id).await, 2);
+
+    let ended = device.handle.end_session();
+    device.handle.lock().await.unwrap();
+    ended.await.unwrap().expect("end the session");
+
+    assert_eq!(sessions(&server, device_id).await, 1);
+    device.handle.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ending_a_session_offline_fails_without_holding_up_the_lock() {
+    let mut server = Server::start().await;
+    let (_owner, state) = register(&server, "stranded").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    device.handle.lock().await.unwrap();
+    // Unlocked again with the server gone, so there is no connection to reuse.
+    server.stop();
+    device
+        .handle
+        .unlock(device.account.clone(), PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("unlock offline");
+
+    let ended = device.handle.end_session();
+    device.handle.lock().await.unwrap();
+    assert!(matches!(ended.await.unwrap(), Err(VaultError::Client(_))));
+    assert!(device.handle.model().await.unwrap().is_none());
+    assert!(matches!(
+        device.handle.end_session().await.unwrap(),
+        Err(VaultError::NotUnlocked)
+    ));
+    device.handle.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_account_lists_devices_exports_imports_and_is_deleted() {
     let server = Server::start().await;

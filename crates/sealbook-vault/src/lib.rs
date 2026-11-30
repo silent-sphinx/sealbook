@@ -119,6 +119,8 @@ pub enum VaultError {
     SyncStopped,
     #[error("there is no pairing to carry on with; start again on the new device")]
     PairingGone,
+    #[error("the server did not answer in time")]
+    NoAnswer,
     #[error("the vault has shut down")]
     Gone,
 }
@@ -233,6 +235,9 @@ pub(crate) enum AccountRequest {
         reply: oneshot::Sender<Result<(), VaultError>>,
     },
     PairCancel,
+    EndSession {
+        reply: oneshot::Sender<Result<(), VaultError>>,
+    },
 }
 
 impl AccountRequest {
@@ -247,13 +252,17 @@ impl AccountRequest {
             Self::PairPoll { reply, .. } => drop(reply.send(Err(error))),
             Self::PairApprove { reply, .. } => drop(reply.send(Err(error))),
             Self::PairCancel => {}
+            Self::EndSession { reply } => drop(reply.send(Err(error))),
         }
     }
 
     /// Whether a sync should follow. A pairing is polled every second, which is
     /// far more often than the vault should sync.
     pub(crate) fn wants_sync(&self) -> bool {
-        !matches!(self, Self::PairPoll { .. } | Self::PairCancel)
+        !matches!(
+            self,
+            Self::PairPoll { .. } | Self::PairCancel | Self::EndSession { .. }
+        )
     }
 }
 
@@ -519,6 +528,14 @@ impl VaultHandle {
                 reply,
             })
         })
+    }
+
+    /// Ends this device's session at the server and stops syncing, for signing
+    /// out. The request is queued ahead of a [`Self::lock`] called straight
+    /// after, so a caller need not wait for the reply to lock. Offline, or with
+    /// no answer in a few seconds, the session is left to expire.
+    pub fn end_session(&self) -> Reply<Result<(), VaultError>> {
+        self.ask(|reply| Command::Account(AccountRequest::EndSession { reply }))
     }
 
     /// An attachment's bytes, from the encrypted cache or the server, checked

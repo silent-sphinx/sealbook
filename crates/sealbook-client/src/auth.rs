@@ -38,6 +38,29 @@ impl SealbookClient {
         Ok(identity.phrase)
     }
 
+    /// Ends this device's current session at the server, so that its token stops
+    /// working before it expires. Sessions from earlier sign-ins are not touched.
+    /// Succeeds without a request when no token is held.
+    pub async fn end_session(&mut self) -> Result<(), ClientError> {
+        let Some(state) = &self.state else {
+            return Ok(());
+        };
+        let Some(token) = &state.session_token else {
+            return Ok(());
+        };
+        self.send_text(
+            reqwest::Method::DELETE,
+            &format!("{}/v2/session", state.server),
+            String::new(),
+            Some(token),
+        )
+        .await?;
+        if let Some(state) = self.state.as_mut() {
+            state.session_token = None;
+        }
+        Ok(())
+    }
+
     /// Signs this device in.
     ///
     /// Fails with [`ClientError::RecoveryRotationPending`] if a recovery left the

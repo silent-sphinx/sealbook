@@ -6,6 +6,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use sealbook_client::{ClientError, ExportedObject, FlushSend, LocalState, SealbookClient};
 use sealbook_core::{
@@ -26,6 +27,9 @@ use crate::{
 /// Lost races a round tolerates before it gives up until the next trigger, as
 /// the web does.
 pub(crate) const MAX_LOST_RACES: u32 = 8;
+
+/// How long ending a session may take. The next sign-in waits behind it.
+const END_SESSION_LIMIT: Duration = Duration::from_secs(5);
 
 pub(crate) enum NetCommand {
     Connect {
@@ -511,6 +515,10 @@ impl NetWorker {
                 let _ = reply.send(result);
             }
             AccountRequest::PairCancel => self.pair_cancel().await,
+            AccountRequest::EndSession { reply } => {
+                let result = self.end_session().await;
+                let _ = reply.send(result);
+            }
         }
     }
 
@@ -690,6 +698,16 @@ impl NetWorker {
         client.login(&password).await?;
         client.delete_account().await?;
         // Nothing is left to sync with, and a round would only ask to sign in.
+        self.reset();
+        Ok(())
+    }
+
+    async fn end_session(&mut self) -> Result<(), VaultError> {
+        let client = self.client.as_mut().ok_or(VaultError::NotUnlocked)?;
+        tokio::time::timeout(END_SESSION_LIMIT, client.end_session())
+            .await
+            .map_err(|_| VaultError::NoAnswer)??;
+        // A round now would only ask to sign in again.
         self.reset();
         Ok(())
     }
