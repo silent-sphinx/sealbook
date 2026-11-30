@@ -15,7 +15,7 @@ use sealbook_client::{LocalState, SealbookClient, UploadedAttachment};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-use crate::store::BlobSealer;
+use crate::store::{create_private_dir, write_private, BlobSealer};
 use crate::VaultError;
 
 /// The default cache budget.
@@ -67,11 +67,11 @@ impl AttachmentCache {
         let Ok(sealed) = self.sealer.seal(&id.to_string(), bytes) else {
             return;
         };
-        if fs::create_dir_all(&self.dir).is_err() {
+        if create_private_dir(&self.dir).is_err() {
             return;
         }
         let temp = self.dir.join(format!("{id}.sbx.tmp"));
-        if fs::write(&temp, &sealed).is_err() || fs::rename(&temp, self.path(id)).is_err() {
+        if write_private(&temp, &sealed).is_err() || fs::rename(&temp, self.path(id)).is_err() {
             let _ = fs::remove_file(&temp);
             return;
         }
@@ -273,6 +273,18 @@ mod tests {
         assert!(!on_disk
             .windows(secret.len())
             .any(|window| window == secret.as_slice()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cached_files_are_closed_to_other_users() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_root, cache, _store) = cache(1 << 20);
+        let id = Uuid::new_v4();
+        cache.put(id, b"bytes");
+        let mode = |path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(cache.dir.clone()), 0o700);
+        assert_eq!(mode(cache.path(id)), 0o600);
     }
 
     #[test]

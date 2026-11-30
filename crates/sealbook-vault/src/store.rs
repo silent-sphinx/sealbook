@@ -99,6 +99,33 @@ pub fn default_data_root() -> Option<PathBuf> {
         .map(|dirs| dirs.data_dir().to_path_buf())
 }
 
+// The records are sealed, but a copy of them is enough to guess the password
+// offline, so other users of this computer get no access. On Windows this
+// relies on the permissions of the per-user data folder.
+
+/// Creates `dir` and any missing parents for this user only. A folder that
+/// already exists keeps its permissions.
+pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+/// Closes an existing folder, and so everything in it, to other users. Only for
+/// folders Sealbook owns.
+pub fn restrict_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
 pub fn read_accounts(root: &Path) -> Vec<AccountEntry> {
     fs::read(root.join("accounts.json"))
         .ok()
@@ -110,7 +137,7 @@ pub fn remember_account(root: &Path, entry: AccountEntry) -> Result<(), StoreErr
     let mut accounts = read_accounts(root);
     accounts.retain(|known| known.account_id != entry.account_id);
     accounts.insert(0, entry);
-    fs::create_dir_all(root).map_err(|e| StoreError::io("create the data folder", e))?;
+    create_private_dir(root).map_err(|e| StoreError::io("create the data folder", e))?;
     write_atomic(
         &root.join("accounts.json"),
         &serde_json::to_vec_pretty(&accounts).expect("accounts serialise"),
@@ -126,6 +153,32 @@ pub fn forget_account(root: &Path, account_id: Uuid) -> Result<(), StoreError> {
     )
 }
 
+/// [`fs::write`] for a file only this user can read.
+pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    create_private_file(path)?.write_all(bytes)
+}
+
+fn private_options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+}
+
+/// [`File::create`] for a file only this user can read.
+fn create_private_file(path: &Path) -> std::io::Result<File> {
+    let file = private_options().create(true).truncate(true).open(path)?;
+    // The mode above only applies to a new file, and a crash can leave one
+    // behind. A file system that refuses must not stop the write.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+    }
+    Ok(file)
+}
+
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
@@ -139,7 +192,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
         TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
     let written = (|| {
-        let mut file = File::create(&temp)?;
+        let mut file = create_private_file(&temp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
@@ -182,10 +235,9 @@ impl ProcessLock {
     }
 
     fn new(path: &Path) -> Result<Self, StoreError> {
-        let file = OpenOptions::new()
+        let file = private_options()
             .create(true)
             .truncate(false)
-            .write(true)
             .open(path)
             .map_err(|e| StoreError::io("open the account lock", e))?;
         let lock = Box::into_raw(Box::new(RwLock::new(file)));
@@ -320,7 +372,7 @@ impl Store {
         device: &[u8],
     ) -> Result<Self, StoreError> {
         let dir = Self::account_dir(root, identity.account_id);
-        fs::create_dir_all(&dir).map_err(|e| StoreError::io("create the account folder", e))?;
+        create_private_dir(&dir).map_err(|e| StoreError::io("create the account folder", e))?;
         let lock = ProcessLock::new(&dir.join("lock"))?;
         let salt = random_salt();
         let key = Zeroizing::new(local_storage_key(
@@ -337,7 +389,7 @@ impl Store {
             salt,
             _lock: lock,
         };
-        fs::create_dir_all(store.generation_dir())
+        create_private_dir(&store.generation_dir())
             .map_err(|e| StoreError::io("create the record folder", e))?;
         store.write(DEVICE_RECORD, device)?;
         write_atomic(&store.dir.join(CURRENT_FILE), b"0")?;
@@ -355,6 +407,9 @@ impl Store {
     ) -> Result<(Self, Vec<u8>), StoreError> {
         let dir = Self::account_dir(root, expected.account_id);
         let lock = ProcessLock::new(&dir.join("lock"))?;
+        // For folders made by older versions. A file system that refuses must
+        // not lock the user out.
+        let _ = restrict_dir(&dir);
         let generation = fs::read_to_string(dir.join(CURRENT_FILE))
             .map_err(|e| StoreError::io(format!("read {CURRENT_FILE}"), e))?
             .trim()
@@ -501,7 +556,7 @@ impl Store {
         };
         let folder = next.generation_dir();
         let _ = fs::remove_dir_all(&folder);
-        fs::create_dir_all(&folder).map_err(|e| StoreError::io("create the record folder", e))?;
+        create_private_dir(&folder).map_err(|e| StoreError::io("create the record folder", e))?;
         for (name, contents) in &records {
             next.write(name, contents)?;
         }
@@ -768,6 +823,73 @@ mod tests {
         let (store, device) = Store::open(root.path(), &entry(&identity), "new").unwrap();
         assert_eq!(device, b"device");
         assert!(!store.path().join("g0").exists());
+    }
+
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_the_store_writes_is_closed_to_other_users() {
+        let temp = tempfile::tempdir().unwrap();
+        // Not there yet: `tempdir` itself is already private.
+        let root = temp.path().join("data");
+        let identity = identity();
+        let mut store = Store::create(&root, identity.clone(), "pw", b"device").unwrap();
+        store.write(VAULT_RECORD, b"vault").unwrap();
+        remember_account(&root, entry(&identity)).unwrap();
+
+        let account = store.path().to_path_buf();
+        for dir in [&root, &account, &account.join("g0")] {
+            assert_eq!(mode(dir), 0o700, "{}", dir.display());
+        }
+        for file in [
+            root.join("accounts.json"),
+            account.join("lock"),
+            account.join(CURRENT_FILE),
+            account.join("g0").join(DEVICE_RECORD),
+            account.join("g0").join(VAULT_RECORD),
+        ] {
+            assert_eq!(mode(&file), 0o600, "{}", file.display());
+        }
+
+        store.rekey("new", &[VAULT_RECORD]).unwrap();
+        assert_eq!(mode(&account.join("g1")), 0o700);
+        assert_eq!(mode(&account.join("g1").join(VAULT_RECORD)), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opening_closes_an_account_folder_an_older_version_left_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let identity = identity();
+        let store = Store::create(root.path(), identity.clone(), "pw", b"device").unwrap();
+        let account = store.path().to_path_buf();
+        drop(store);
+        fs::set_permissions(&account, fs::Permissions::from_mode(0o755)).unwrap();
+
+        Store::open(root.path(), &entry(&identity), "pw").unwrap();
+        assert_eq!(mode(&account), 0o700);
+    }
+
+    #[test]
+    fn a_private_write_replaces_a_leftover_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("staged");
+        fs::write(&path, b"a longer leftover").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        write_private(&path, b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        #[cfg(unix)]
+        assert_eq!(mode(&path), 0o600);
     }
 
     #[test]
