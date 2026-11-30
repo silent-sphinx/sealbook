@@ -115,6 +115,10 @@ pub enum VaultError {
     OfflineAndEmpty,
     #[error("the server could not be reached; some changes are still waiting to be sent")]
     NotSynced,
+    #[error("syncing has stopped on this device, so it cannot add another one")]
+    SyncStopped,
+    #[error("there is no pairing to carry on with; start again on the new device")]
+    PairingGone,
     #[error("the vault has shut down")]
     Gone,
 }
@@ -216,6 +220,19 @@ pub(crate) enum AccountRequest {
     SweepTrash {
         reply: oneshot::Sender<Result<usize, VaultError>>,
     },
+    PairRespond {
+        code: Zeroizing<String>,
+        reply: oneshot::Sender<Result<Uuid, VaultError>>,
+    },
+    PairPoll {
+        pair_id: Uuid,
+        reply: oneshot::Sender<Result<Option<PairRequest>, VaultError>>,
+    },
+    PairApprove {
+        pair_id: Uuid,
+        reply: oneshot::Sender<Result<(), VaultError>>,
+    },
+    PairCancel,
 }
 
 impl AccountRequest {
@@ -226,7 +243,17 @@ impl AccountRequest {
             Self::Import { reply, .. } => drop(reply.send(Err(error))),
             Self::Delete { reply, .. } => drop(reply.send(Err(error))),
             Self::SweepTrash { reply } => drop(reply.send(Err(error))),
+            Self::PairRespond { reply, .. } => drop(reply.send(Err(error))),
+            Self::PairPoll { reply, .. } => drop(reply.send(Err(error))),
+            Self::PairApprove { reply, .. } => drop(reply.send(Err(error))),
+            Self::PairCancel => {}
         }
+    }
+
+    /// Whether a sync should follow. A pairing is polled every second, which is
+    /// far more often than the vault should sync.
+    pub(crate) fn wants_sync(&self) -> bool {
+        !matches!(self, Self::PairPoll { .. } | Self::PairCancel)
     }
 }
 
@@ -241,6 +268,13 @@ pub struct DeviceRoster {
 pub struct AccountExport {
     pub account: sealbook_core::CoreExportAccount,
     pub vault: sealbook_client::ExportedVault,
+}
+
+/// A device asking to join the account, once it has proved it holds the code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairRequest {
+    /// What the device says it is, which may be empty.
+    pub description: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -409,6 +443,38 @@ impl VaultHandle {
     /// The devices that hold this account's key. Their names live in the model.
     pub fn devices(&self) -> Reply<Result<DeviceRoster, VaultError>> {
         self.ask(|reply| Command::Account(AccountRequest::Devices { reply }))
+    }
+
+    /// Answers the pairing code a new device shows, typed or scanned, and gives
+    /// the pairing's id to poll with [`VaultHandle::pair_poll`]. One pairing is
+    /// held at a time, and its secrets stay in the vault.
+    pub fn pair_respond(&self, code: String) -> Reply<Result<Uuid, VaultError>> {
+        self.ask(|reply| {
+            Command::Account(AccountRequest::PairRespond {
+                code: Zeroizing::new(code),
+                reply,
+            })
+        })
+    }
+
+    /// Asks once whether the new device has replied. `None` is not yet, and any
+    /// error ends the pairing.
+    pub fn pair_poll(&self, pair_id: Uuid) -> Reply<Result<Option<PairRequest>, VaultError>> {
+        self.ask(|reply| Command::Account(AccountRequest::PairPoll { pair_id, reply }))
+    }
+
+    /// Gives the account's key to the device [`VaultHandle::pair_poll`] showed.
+    /// A failure keeps the pairing, so it can be tried again.
+    pub fn pair_approve(&self, pair_id: Uuid) -> Reply<Result<(), VaultError>> {
+        self.ask(|reply| Command::Account(AccountRequest::PairApprove { pair_id, reply }))
+    }
+
+    /// Gives up on the pairing held, if any, including one whose answer is still
+    /// on its way. Best effort: the server drops it when it expires.
+    pub fn pair_cancel(&self) {
+        let _ = self
+            .commands
+            .send(Command::Account(AccountRequest::PairCancel));
     }
 
     /// Everything the account holds, read from the server so that content types

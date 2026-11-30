@@ -191,9 +191,7 @@ impl SealbookClient {
             .unwrap_or((None, String::new()));
         match sealbook_core::pair_approve_poll(answer.0, &answer.1) {
             PairApprovePoll::Wait { .. } => Ok(None),
-            PairApprovePoll::Expired => Err(ClientError::Server(
-                sealbook_core::PairRefusal::Expired.to_string(),
-            )),
+            PairApprovePoll::Expired => Err(sealbook_core::PairRefusal::Expired.into()),
             PairApprovePoll::Preview => {
                 let verified = self.verified_roster_core().await?;
                 match sealbook_core::pair_preview(

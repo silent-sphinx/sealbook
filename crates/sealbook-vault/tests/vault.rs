@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sealbook_client::{LocalState, PairJoinPoll, SealbookClient};
+use sealbook_client::{ClientError, JoinPairing, LocalState, PairJoinPoll, SealbookClient};
 use sealbook_core::{
     trash_restore_write, CoreContactDraft, CoreContactProfile, CoreDeviceKind, CoreNoteDraft,
-    CorePayloadKind, CoreProfilePerson, CoreTaskDraft, CoreTaskListDraft,
+    CorePayloadKind, CoreProfilePerson, CoreTaskDraft, CoreTaskListDraft, PairRefusal,
 };
 use sealbook_protocol::DEFAULT_NOTEBOOK_ID;
 use sealbook_vault::edits::new_id;
@@ -953,4 +953,254 @@ async fn the_sweep_deletes_nothing_offline() {
     server.stop();
     assert!(device.handle.sweep_trash().await.unwrap().is_err());
     assert!(device.model().await.get(&id).is_some());
+}
+
+/// A device asking to join, driven by hand while the vault approves it.
+async fn ask_to_join(server: &Server, name: &str) -> (SealbookClient, JoinPairing) {
+    let mut joiner = SealbookClient::plaintext_http();
+    let pairing = joiner.pair_join(&server.base, name).await.unwrap();
+    (joiner, pairing)
+}
+
+async fn join_step(joiner: &mut SealbookClient, pairing: &JoinPairing) -> PairJoinPoll {
+    joiner.pair_join_step(pairing, "test device").await.unwrap()
+}
+
+/// `code` with its last word swapped for another on the list: the server finds
+/// the pairing, but the two devices do not agree.
+fn mistyped(code: &str) -> String {
+    let (rest, last) = code.rsplit_once(' ').unwrap();
+    let other = if last == "abandon" {
+        "ability"
+    } else {
+        "abandon"
+    };
+    format!("{rest} {other}")
+}
+
+/// Answers `pairing` and gets as far as the preview.
+async fn answer(device: &Device, joiner: &mut SealbookClient, pairing: &JoinPairing) -> Uuid {
+    let pair_id = device
+        .handle
+        .pair_respond(pairing.code.clone())
+        .await
+        .unwrap()
+        .expect("respond");
+    assert_eq!(
+        device.handle.pair_poll(pair_id).await.unwrap().unwrap(),
+        None
+    );
+    assert_eq!(join_step(joiner, pairing).await, PairJoinPoll::Confirm);
+    let request = device.handle.pair_poll(pair_id).await.unwrap().unwrap();
+    assert_eq!(request.unwrap().description, "test device");
+    pair_id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_vault_adds_a_device() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "adda").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+
+    let (mut joiner, pairing) = ask_to_join(&server, "adda").await;
+    let pair_id = answer(&device, &mut joiner, &pairing).await;
+    device
+        .handle
+        .pair_approve(pair_id)
+        .await
+        .unwrap()
+        .expect("approve");
+    assert_eq!(join_step(&mut joiner, &pairing).await, PairJoinPoll::Ready);
+    joiner
+        .login(PASSWORD)
+        .await
+        .expect("the new device signs in");
+    let joined = joiner.state.as_ref().unwrap().device_id;
+    let roster = device.handle.devices().await.unwrap().unwrap();
+    assert!(roster.devices.contains(&joined));
+    assert!(matches!(
+        device.handle.pair_approve(pair_id).await.unwrap(),
+        Err(VaultError::PairingGone)
+    ));
+
+    // The roster pin the approval moved was saved with the account.
+    device.handle.lock().await.unwrap();
+    device
+        .handle
+        .unlock(device.account.clone(), PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("unlock");
+    let roster = device.handle.devices().await.unwrap().unwrap();
+    assert!(roster.devices.contains(&joined));
+    device.handle.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mistyped_pairing_code_is_refused_and_a_fresh_one_works() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "mistype").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+
+    let (mut joiner, pairing) = ask_to_join(&server, "mistype").await;
+    let pair_id = device
+        .handle
+        .pair_respond(mistyped(&pairing.code))
+        .await
+        .unwrap()
+        .expect("the server cannot tell yet");
+    assert_eq!(
+        join_step(&mut joiner, &pairing).await,
+        PairJoinPoll::Confirm
+    );
+    let refused = device.handle.pair_poll(pair_id).await.unwrap();
+    assert!(
+        matches!(
+            refused,
+            Err(VaultError::Client(ClientError::Pair(
+                PairRefusal::CodeMismatch
+            )))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        join_step(&mut joiner, &pairing).await,
+        PairJoinPoll::Expired
+    );
+
+    let (mut joiner, pairing) = ask_to_join(&server, "mistype").await;
+    answer(&device, &mut joiner, &pairing).await;
+    device.handle.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn text_that_is_not_a_pairing_code_does_not_spend_it() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "typo").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+
+    let (mut joiner, pairing) = ask_to_join(&server, "typo").await;
+    let refused = device
+        .handle
+        .pair_respond("not a pairing code".into())
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            refused,
+            Err(VaultError::Client(ClientError::Pair(
+                PairRefusal::Code { .. }
+            )))
+        ),
+        "{refused:?}"
+    );
+    answer(&device, &mut joiner, &pairing).await;
+    device.handle.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pairing_can_be_cancelled_and_only_its_preview_approved() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "cancel").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+
+    let (mut joiner, pairing) = ask_to_join(&server, "cancel").await;
+    let pair_id = device
+        .handle
+        .pair_respond(pairing.code.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    // Nothing has been shown yet, and another id never was.
+    for id in [pair_id, Uuid::new_v4()] {
+        assert!(matches!(
+            device.handle.pair_approve(id).await.unwrap(),
+            Err(VaultError::PairingGone)
+        ));
+    }
+    device.handle.pair_cancel();
+    assert!(matches!(
+        device.handle.pair_poll(pair_id).await.unwrap(),
+        Err(VaultError::PairingGone)
+    ));
+    assert_eq!(
+        join_step(&mut joiner, &pairing).await,
+        PairJoinPoll::Expired
+    );
+    device.handle.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn locking_drops_a_pairing() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "locker").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+
+    let (mut joiner, pairing) = ask_to_join(&server, "locker").await;
+    let pair_id = answer(&device, &mut joiner, &pairing).await;
+    device.handle.lock().await.unwrap();
+    assert!(matches!(
+        device.handle.pair_approve(pair_id).await.unwrap(),
+        Err(VaultError::NotUnlocked)
+    ));
+    device
+        .handle
+        .unlock(device.account.clone(), PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("unlock");
+    assert!(matches!(
+        device.handle.pair_approve(pair_id).await.unwrap(),
+        Err(VaultError::PairingGone)
+    ));
+    device.handle.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_for_a_new_device_does_not_sync() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "quiet").await;
+    let hour = Duration::from_secs(3600);
+    let device = Device::adopt_timed(
+        state,
+        Timing {
+            idle_poll: hour,
+            pending_poll: hour,
+            ..quick()
+        },
+    )
+    .await;
+    device.settled().await;
+    let rounds = || {
+        let events = device.events.0.lock().unwrap();
+        events
+            .iter()
+            .filter(|event| matches!(event, VaultEvent::Sync(SyncStatus::Syncing)))
+            .count()
+    };
+
+    let (_joiner, pairing) = ask_to_join(&server, "quiet").await;
+    let pair_id = device
+        .handle
+        .pair_respond(pairing.code.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    // The round that follows the answer.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let before = rounds();
+    for _ in 0..5 {
+        assert_eq!(
+            device.handle.pair_poll(pair_id).await.unwrap().unwrap(),
+            None
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(rounds(), before);
+    device.handle.shutdown();
 }

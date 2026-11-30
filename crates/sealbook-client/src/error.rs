@@ -100,6 +100,9 @@ pub enum ClientError {
     WrongCollectionKey(u64),
     #[error("tls: {0}")]
     Tls(String),
+    /// Typed, so a host can word each refusal itself.
+    #[error(transparent)]
+    Pair(#[from] sealbook_core::PairRefusal),
 }
 
 impl ClientError {
@@ -204,9 +207,7 @@ impl From<sealbook_core::CoreError> for ClientError {
             // Each refusal states its own condition, and the CLI prints it as
             // the reason the rotation did not start.
             CoreError::Rotation { refusal } => ClientError::Server(refusal.to_string()),
-            // As above: the refusal states the condition and the CLI prints it
-            // as the reason the pairing did not go through.
-            CoreError::Pair { refusal } => ClientError::Server(refusal.to_string()),
+            CoreError::Pair { refusal } => ClientError::Pair(refusal),
             CoreError::Auth { refusal } => ClientError::Server(refusal.to_string()),
             // As above: the refusal states why the attachment was not sent or
             // not trusted, and the CLI prints it.
@@ -240,6 +241,19 @@ mod tests {
             ClientError::Manifest(ManifestError("forged".into())).http_status(),
             None
         );
+    }
+
+    #[test]
+    fn a_pairing_refusal_keeps_its_type_and_prints_only_its_own_words() {
+        let error = ClientError::from(sealbook_core::CoreError::Pair {
+            refusal: sealbook_core::PairRefusal::CodeMismatch,
+        });
+        assert!(matches!(
+            error,
+            ClientError::Pair(sealbook_core::PairRefusal::CodeMismatch)
+        ));
+        assert_eq!(error.to_string(), "that code does not match the new device");
+        assert_eq!(error.http_status(), None);
     }
 
     /// Runs OPAQUE against a record made with `registered`, signing in with

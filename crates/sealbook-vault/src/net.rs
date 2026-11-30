@@ -10,7 +10,7 @@ use std::sync::Arc;
 use sealbook_client::{ClientError, ExportedObject, FlushSend, LocalState, SealbookClient};
 use sealbook_core::{
     flush_batch_len, flush_failure, flush_plan, normalize_username, CoreExportAccount,
-    FlushFailure, FlushWrite,
+    CorePairPreview, CorePairResponse, FlushFailure, FlushWrite, PairRefusal,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
@@ -19,8 +19,8 @@ use zeroize::Zeroizing;
 
 use crate::state::{Input, Message, NetReport};
 use crate::{
-    AccountExport, AccountRequest, DeviceRoster, ImportOutcome, KeyChange, KeyChanged, SyncStatus,
-    VaultConfig, VaultError,
+    AccountExport, AccountRequest, DeviceRoster, ImportOutcome, KeyChange, KeyChanged, PairRequest,
+    SyncStatus, VaultConfig, VaultError,
 };
 
 /// Lost races a round tolerates before it gives up until the next trigger, as
@@ -58,6 +58,14 @@ enum End {
     Halt,
 }
 
+/// A pairing this device has answered. It holds the run's secret keys, so it
+/// never leaves this worker.
+struct Pairing {
+    response: CorePairResponse,
+    /// Set once the new device has replied and been shown.
+    preview: Option<CorePairPreview>,
+}
+
 pub(crate) struct NetWorker {
     config: Arc<VaultConfig>,
     state: mpsc::UnboundedSender<Message>,
@@ -70,6 +78,7 @@ pub(crate) struct NetWorker {
     sign_in_reported: bool,
     last_print: u64,
     pending: usize,
+    pairing: Option<Pairing>,
 }
 
 impl NetWorker {
@@ -84,6 +93,7 @@ impl NetWorker {
             sign_in_reported: false,
             last_print: 0,
             pending: 0,
+            pairing: None,
         }
     }
 
@@ -129,8 +139,11 @@ impl NetWorker {
                             next_round = Some(Instant::now());
                         }
                         NetCommand::Account(request) => {
+                            let sync = request.wants_sync();
                             self.account(request).await;
-                            next_round = self.client.is_some().then(Instant::now);
+                            if sync {
+                                next_round = self.client.is_some().then(Instant::now);
+                            }
                         }
                     }
                 }
@@ -162,6 +175,7 @@ impl NetWorker {
         self.rotation_owed = false;
         self.sign_in_reported = false;
         self.pending = 0;
+        self.pairing = None;
     }
 
     /// Asks the StateActor for something and waits for the copies it answers
@@ -484,6 +498,19 @@ impl NetWorker {
                 let result = self.delete(password).await;
                 let _ = reply.send(result);
             }
+            AccountRequest::PairRespond { code, reply } => {
+                let result = self.pair_respond(&code).await;
+                let _ = reply.send(result);
+            }
+            AccountRequest::PairPoll { pair_id, reply } => {
+                let result = self.pair_poll(pair_id).await;
+                let _ = reply.send(result);
+            }
+            AccountRequest::PairApprove { pair_id, reply } => {
+                let result = self.pair_approve(pair_id).await;
+                let _ = reply.send(result);
+            }
+            AccountRequest::PairCancel => self.pair_cancel().await,
         }
     }
 
@@ -496,6 +523,83 @@ impl NetWorker {
             current,
             devices: devices.into_iter().map(|device| device.device_id).collect(),
         })
+    }
+
+    async fn pair_respond(&mut self, code: &str) -> Result<Uuid, VaultError> {
+        if self.halted || self.rotation_owed {
+            return Err(VaultError::SyncStopped);
+        }
+        self.pair_cancel().await;
+        if self.ensure_key().await.is_err() {
+            return Err(VaultError::NotSynced);
+        }
+        let client = self.client.as_mut().ok_or(VaultError::NotUnlocked)?;
+        let response = client.pair_respond(code).await?;
+        let pair_id = response.pair_id;
+        self.pairing = Some(Pairing {
+            response,
+            preview: None,
+        });
+        Ok(pair_id)
+    }
+
+    async fn pair_poll(&mut self, pair_id: Uuid) -> Result<Option<PairRequest>, VaultError> {
+        let client = self.client.as_mut().ok_or(VaultError::NotUnlocked)?;
+        let pairing = self
+            .pairing
+            .as_mut()
+            .filter(|pairing| pairing.response.pair_id == pair_id)
+            .ok_or(VaultError::PairingGone)?;
+        match client.pair_preview_step(&pairing.response).await {
+            Ok(preview) => {
+                let request = preview.as_ref().map(|preview| PairRequest {
+                    description: preview.description.clone(),
+                });
+                pairing.preview = preview;
+                Ok(request)
+            }
+            // A dropped connection says nothing about the pairing.
+            Err(error) if error.http_status() == Some(0) => Ok(None),
+            Err(error) => {
+                self.pairing = None;
+                Err(error.into())
+            }
+        }
+    }
+
+    async fn pair_approve(&mut self, pair_id: Uuid) -> Result<(), VaultError> {
+        if self.halted || self.rotation_owed {
+            return Err(VaultError::SyncStopped);
+        }
+        let client = self.client.as_mut().ok_or(VaultError::NotUnlocked)?;
+        let (response, preview) = self
+            .pairing
+            .as_ref()
+            .filter(|pairing| pairing.response.pair_id == pair_id)
+            .and_then(|pairing| Some((&pairing.response, pairing.preview.as_ref()?)))
+            .ok_or(VaultError::PairingGone)?;
+        match client.pair_approve(response, preview).await {
+            Ok(()) => {}
+            // An earlier try was accepted and its answer lost: the roster this
+            // device has just verified already lists the device.
+            Err(ClientError::Pair(PairRefusal::AlreadyEnrolled { device }))
+                if device == preview.device.device_id => {}
+            Err(error) => return Err(error.into()),
+        }
+        self.pairing = None;
+        // The roster pin moved.
+        self.save_device_if_changed();
+        Ok(())
+    }
+
+    async fn pair_cancel(&mut self) {
+        let Some(pairing) = self.pairing.take() else {
+            return;
+        };
+        if let Some(client) = &self.client {
+            // Nobody can act on a failure, and the server drops it on expiry.
+            let _ = client.pair_cancel(&pairing.response).await;
+        }
     }
 
     /// Sends what is waiting, so what follows sees every edit made here.

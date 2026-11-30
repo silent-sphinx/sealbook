@@ -208,6 +208,8 @@ pub use rotation::{
     rotation_wraps, rotation_wraps_typed, CoreKeyWrap, CoreResealed, CoreRotationWraps, ResealRow,
     RotationPlan, RotationRefusal, RotationState, RotationWraps,
 };
+/// What a pairing QR code's text starts with, for a host that reads one.
+pub use sealbook_crypto::PAIR_QR_PREFIX;
 pub use settings::{
     can_disable_feature, default_account_settings, normalize_accent, normalize_contact_mode,
     settings_parse, settings_with_feature, settings_write, CoreAccountSettings,
