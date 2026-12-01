@@ -874,6 +874,53 @@ async fn add_expired_contact(device: &Device, name: &'static str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_contact_for_good_unlinks_it_from_other_cards() {
+    let server = Server::start().await;
+    let (_other, state) = register(&server, "purger").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+
+    let gone = add_expired_contact(&device, "Gone").await;
+    let friend = new_id();
+    {
+        let (friend, gone) = (friend.clone(), gone.clone());
+        device
+            .handle
+            .edit(move |cx| {
+                let mut linked = contact("Friend");
+                linked.profile = Some(CoreContactProfile {
+                    family: vec![CoreProfilePerson {
+                        name: "Gone".into(),
+                        contact_id: Some(gone),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                });
+                Ok(vec![cx.editor.contact(&friend, &linked)?])
+            })
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    device.settled().await;
+    {
+        let gone = gone.clone();
+        device
+            .handle
+            .edit(move |cx| trash::purge_unlinking(&cx.editor, cx.model, &[gone]))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    device.settled().await;
+
+    let model = device.model().await;
+    assert!(model.get(&gone).is_none());
+    let card = model.contacts().find(|c| c.id == friend).unwrap();
+    assert!(card.profile.iter().all(|profile| profile.family.is_empty()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_sweep_deletes_what_has_expired_and_unlinks_deleted_contacts() {
     let server = Server::start().await;
     let (mut other, state) = register(&server, "sweeper").await;

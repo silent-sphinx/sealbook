@@ -94,7 +94,17 @@ pub(crate) fn expired_writes(
     if due.is_empty() {
         return Ok(Vec::new());
     }
-    let mut writes = purge(editor, model, &due);
+    purge_unlinking(editor, model, &due)
+}
+
+/// The deletes for `ids` and everything inside them, and the edits that unlink
+/// the live contacts from any contact going.
+pub fn purge_unlinking(
+    editor: &Editor<'_>,
+    model: &VaultModel,
+    ids: &[String],
+) -> Result<Vec<PendingWrite>, CoreError> {
+    let mut writes = purge(editor, model, ids);
     let gone: HashSet<&str> = writes.iter().map(|write| write.id.as_str()).collect();
     let hidden = hidden(model);
     let mut unlinks = Vec::new();
