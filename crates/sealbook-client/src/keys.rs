@@ -132,6 +132,18 @@ impl SealbookClient {
         revoke_device_ids: &[Uuid],
         confirm: &mut dyn FnMut(&str) -> Result<(), ClientError>,
     ) -> Result<String, ClientError> {
+        self.rotate_gated(revoke_device_ids, async |phrase: &str| confirm(phrase))
+            .await
+    }
+
+    /// As [`Self::rotate_confirmed`], for a caller that has to wait for the
+    /// user, such as a window. `confirm` may take as long as it likes, and
+    /// returning an error abandons the rotation with nothing posted.
+    pub async fn rotate_gated(
+        &mut self,
+        revoke_device_ids: &[Uuid],
+        confirm: impl AsyncFnOnce(&str) -> Result<(), ClientError>,
+    ) -> Result<String, ClientError> {
         let (server, username, collection_id, self_device_id, token, secrets) = {
             let state = self.state.as_ref().ok_or(ClientError::NoState)?;
             (
@@ -261,7 +273,7 @@ impl SealbookClient {
             ),
         );
         let signature = sign(&secrets, &transcript)?;
-        confirm(&phrase)?;
+        confirm(&phrase).await?;
 
         let response: sealbook_protocol::RotateResponse = self
             .post_json(

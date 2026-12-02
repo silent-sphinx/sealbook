@@ -179,6 +179,23 @@ pub struct EditContext<'a> {
 
 pub type EditFn = Box<dyn FnOnce(&EditContext<'_>) -> Result<Vec<PendingWrite>, CoreError> + Send>;
 
+/// The two ends of the check that stands between a new recovery phrase and the
+/// rotation that installs it.
+pub struct PhraseGate {
+    /// Called once, on the vault's thread, with the phrase that would replace
+    /// the old one. It must not wait.
+    pub show: Box<dyn FnOnce(String) + Send>,
+    /// `true` once the person has shown they wrote the phrase down. `false`, or
+    /// the sender dropping (a lock does that), abandons the rotation.
+    pub verdict: oneshot::Receiver<bool>,
+}
+
+impl std::fmt::Debug for PhraseGate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PhraseGate")
+    }
+}
+
 /// Operations that change keys. Each flushes the outbox first, holds edits back
 /// while it runs, and reads the whole vault again afterwards.
 #[derive(Debug)]
@@ -188,6 +205,14 @@ pub enum KeyChange {
         revoke: Vec<Uuid>,
     },
     ChangePhrase,
+    /// A rotation (revoking `revoke`, possibly nobody) that shows the new
+    /// recovery phrase through `gate` and waits for the person to prove they
+    /// wrote it down before anything is posted. Declining leaves the account as
+    /// it was and fails with [`ClientError::Declined`].
+    Confirmed {
+        revoke: Vec<Uuid>,
+        gate: PhraseGate,
+    },
     /// Returns nothing; the vault's local records are sealed under the new
     /// password afterwards.
     ChangePassword {

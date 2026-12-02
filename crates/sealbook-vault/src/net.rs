@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 use crate::state::{Input, Message, NetReport};
 use crate::{
     AccountExport, AccountRequest, DeviceRoster, ImportOutcome, KeyChange, KeyChanged, PairRequest,
-    SyncStatus, VaultConfig, VaultError,
+    PhraseGate, SyncStatus, VaultConfig, VaultError,
 };
 
 /// Lost races a round tolerates before it gives up until the next trigger, as
@@ -727,6 +727,30 @@ impl NetWorker {
                 revoke.sort_unstable();
                 revoke.dedup();
                 done.recovery_phrase = Some(client.rotate(&revoke).await?);
+            }
+            KeyChange::Confirmed { mut revoke, gate } => {
+                revoke.sort_unstable();
+                revoke.dedup();
+                let PhraseGate { show, verdict } = gate;
+                let rotated = client
+                    .rotate_gated(&revoke, async |phrase: &str| {
+                        show(phrase.to_string());
+                        match verdict.await {
+                            Ok(true) => Ok(()),
+                            _ => Err(ClientError::Declined),
+                        }
+                    })
+                    .await;
+                match rotated {
+                    Ok(phrase) => done.recovery_phrase = Some(phrase),
+                    Err(error) => {
+                        // Nothing was posted, so the session is as good as it was.
+                        if matches!(error, ClientError::Declined) {
+                            self.ready = true;
+                        }
+                        return Err(error.into());
+                    }
+                }
             }
             KeyChange::ChangePhrase => {
                 done.recovery_phrase = Some(client.change_phrase().await?);

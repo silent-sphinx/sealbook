@@ -626,6 +626,92 @@ async fn kept_drafts_survive_a_lock_and_come_back_once() {
     assert_eq!(device.handle.take_drafts().await.unwrap().unwrap(), None);
 }
 
+fn gate(
+    shown: std::sync::mpsc::Sender<String>,
+) -> (
+    sealbook_vault::PhraseGate,
+    tokio::sync::oneshot::Sender<bool>,
+) {
+    let (verdict, receiver) = tokio::sync::oneshot::channel();
+    let gate = sealbook_vault::PhraseGate {
+        show: Box::new(move |phrase| {
+            let _ = shown.send(phrase);
+        }),
+        verdict: receiver,
+    };
+    (gate, verdict)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_phrase_is_shown_and_waits_for_the_verdict_before_anything_is_posted() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "gated").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+
+    let (shown, seen) = std::sync::mpsc::channel();
+    let (gate, verdict) = gate(shown);
+    let change = device
+        .handle
+        .key_change(sealbook_vault::KeyChange::Confirmed {
+            revoke: Vec::new(),
+            gate,
+        });
+    // The phrase arrives while the rotation waits, so it cannot have landed.
+    let phrase = tokio::task::spawn_blocking(move || seen.recv_timeout(Duration::from_secs(30)))
+        .await
+        .unwrap()
+        .expect("the phrase is shown");
+    assert!(phrase.split_whitespace().count() >= 12);
+    verdict.send(true).unwrap();
+    let done = change.await.unwrap().expect("rotation after the verdict");
+    assert_eq!(done.recovery_phrase.as_deref(), Some(phrase.as_str()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn declining_the_phrase_leaves_the_account_as_it_was() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "declined").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+
+    for decline in [Some(false), None] {
+        let (shown, seen) = std::sync::mpsc::channel();
+        let (gate, verdict) = gate(shown);
+        let change = device
+            .handle
+            .key_change(sealbook_vault::KeyChange::Confirmed {
+                revoke: Vec::new(),
+                gate,
+            });
+        tokio::task::spawn_blocking(move || seen.recv_timeout(Duration::from_secs(30)))
+            .await
+            .unwrap()
+            .expect("the phrase is shown");
+        match decline {
+            Some(answer) => verdict.send(answer).unwrap(),
+            // A lock drops the sender.
+            None => drop(verdict),
+        }
+        let error = change.await.unwrap().unwrap_err();
+        assert!(
+            matches!(error, VaultError::Client(ClientError::Declined)),
+            "{error:?}"
+        );
+    }
+
+    // Still working: an edit goes through and syncs.
+    let id = new_id();
+    device
+        .handle
+        .edit(move |cx| Ok(vec![cx.editor.contact(&id, &contact("After"))?]))
+        .await
+        .unwrap()
+        .unwrap();
+    device.settled().await;
+    assert_eq!(names(&*device.model().await), vec!["After"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_window_cannot_open_an_account_that_is_open() {
     let server = Server::start().await;

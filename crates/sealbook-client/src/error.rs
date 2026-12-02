@@ -21,6 +21,8 @@ pub enum ClientError {
     Status { status: u16, message: String },
     #[error("server error: {0}")]
     Server(String),
+    #[error("the new recovery phrase was not confirmed; nothing was changed")]
+    Declined,
     #[error("missing local state; register or login first")]
     NoState,
     #[error("no collection key available")]
