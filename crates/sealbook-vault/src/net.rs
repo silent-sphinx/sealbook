@@ -85,6 +85,10 @@ pub(crate) struct NetWorker {
     pairing: Option<Pairing>,
 }
 
+/// What the person is told when the server's certificate is refused.
+const UNTRUSTED_CERTIFICATE: &str =
+    "this device does not trust the server's certificate. Sign out and add the account again to review it.";
+
 impl NetWorker {
     pub(crate) fn new(config: Arc<VaultConfig>, state: mpsc::UnboundedSender<Message>) -> Self {
         Self {
@@ -260,6 +264,12 @@ impl NetWorker {
                     self.report(NetReport::Connected { online: true });
                 }
             }
+            Err(error) if error.is_untrusted_certificate() => {
+                self.halt_untrusted();
+                if first {
+                    self.report(NetReport::Connected { online: false });
+                }
+            }
             Err(error) if error.http_status() == Some(0) => {
                 self.status(SyncStatus::Offline);
                 if first {
@@ -272,7 +282,17 @@ impl NetWorker {
         }
     }
 
+    /// Retrying cannot fix a certificate the device does not trust, and a
+    /// plain "offline" would hide why.
+    fn halt_untrusted(&mut self) {
+        self.halted = true;
+        self.status(SyncStatus::Halted(UNTRUSTED_CERTIFICATE.into()));
+    }
+
     fn sign_in_failed(&mut self, error: &ClientError) {
+        if error.is_untrusted_certificate() {
+            return self.halt_untrusted();
+        }
         match error {
             ClientError::Manifest(_) | ClientError::ProtocolVersion(_) => {
                 self.halted = true;
@@ -321,6 +341,10 @@ impl NetWorker {
 
     /// Sorts a failure by what core says the status means.
     fn classify(&mut self, error: &ClientError) -> End {
+        if error.is_untrusted_certificate() {
+            self.halt_untrusted();
+            return End::Halt;
+        }
         if let Some(status) = error.http_status() {
             return match flush_failure(status) {
                 FlushFailure::SignIn => {
