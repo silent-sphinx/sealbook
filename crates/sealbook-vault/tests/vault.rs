@@ -588,6 +588,45 @@ async fn a_tampered_row_halts_sync_with_a_manifest_error() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn kept_drafts_survive_a_lock_and_come_back_once() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "drafty").await;
+    let device = Device::adopt(state).await;
+
+    device
+        .handle
+        .save_drafts(b"half a card".to_vec())
+        .await
+        .unwrap()
+        .unwrap();
+    device.handle.lock().await.unwrap();
+    device
+        .handle
+        .unlock(device.account.clone(), PASSWORD.into())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let kept = device.handle.take_drafts().await.unwrap().unwrap();
+    assert_eq!(kept.as_deref(), Some(&b"half a card"[..]));
+    assert_eq!(device.handle.take_drafts().await.unwrap().unwrap(), None);
+
+    device
+        .handle
+        .save_drafts(b"again".to_vec())
+        .await
+        .unwrap()
+        .unwrap();
+    device
+        .handle
+        .save_drafts(Vec::new())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(device.handle.take_drafts().await.unwrap().unwrap(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_second_window_cannot_open_an_account_that_is_open() {
     let server = Server::start().await;
     let (_owner, state) = register(&server, "june").await;

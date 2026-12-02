@@ -333,6 +333,13 @@ pub(crate) enum Command {
     Model {
         reply: oneshot::Sender<Option<Arc<VaultModel>>>,
     },
+    SaveDrafts {
+        bytes: Vec<u8>,
+        reply: oneshot::Sender<Result<(), VaultError>>,
+    },
+    TakeDrafts {
+        reply: oneshot::Sender<Result<Option<Vec<u8>>, VaultError>>,
+    },
     Attachment(attachments::AttachmentCommand),
     /// Wipes keys and the model, keeping the files.
     Lock {
@@ -576,6 +583,18 @@ impl VaultHandle {
             attachments::AttachmentCommand::Delete { id, reply },
         ));
         receiver
+    }
+
+    /// Keeps the forms the person has open, sealed on this device, so that the
+    /// next unlock can offer them back after a lock or a quit. Empty `bytes`
+    /// clear what was kept. Send it before [`Self::lock`] or [`Self::shutdown`].
+    pub fn save_drafts(&self, bytes: Vec<u8>) -> Reply<Result<(), VaultError>> {
+        self.ask(|reply| Command::SaveDrafts { bytes, reply })
+    }
+
+    /// What [`Self::save_drafts`] kept, removed as it is returned.
+    pub fn take_drafts(&self) -> Reply<Result<Option<Vec<u8>>, VaultError>> {
+        self.ask(|reply| Command::TakeDrafts { reply })
     }
 
     /// The current model, or `None` when locked.

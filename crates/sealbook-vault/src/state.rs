@@ -27,7 +27,8 @@ use crate::edits::{now_rfc3339, Editor, NotebookEdit};
 use crate::model::{ChangeSet, VaultModel};
 use crate::net::{NetCommand, NetWorker};
 use crate::store::{
-    self, AccountEntry, Identity, Store, StoreError, DEVICE_RECORD, OUTBOX_RECORD, VAULT_RECORD,
+    self, AccountEntry, Identity, Store, StoreError, DEVICE_RECORD, DRAFTS_RECORD, OUTBOX_RECORD,
+    VAULT_RECORD,
 };
 use crate::trash;
 use crate::{
@@ -244,6 +245,12 @@ impl Actor {
             Command::Model { reply } => {
                 let _ = reply.send(self.session.as_ref().map(|session| session.model.clone()));
             }
+            Command::SaveDrafts { bytes, reply } => {
+                let _ = reply.send(self.save_drafts(&bytes));
+            }
+            Command::TakeDrafts { reply } => {
+                let _ = reply.send(self.take_drafts());
+            }
             Command::Lock { reply } => {
                 self.lock();
                 let _ = reply.send(());
@@ -452,6 +459,27 @@ impl Actor {
         self.emit(VaultEvent::Locked);
     }
 
+    /// Keeps `bytes`, sealed with the account's records, until the next unlock
+    /// takes them. Empty bytes clear what was kept.
+    fn save_drafts(&mut self, bytes: &[u8]) -> Result<(), VaultError> {
+        let session = self.session.as_ref().ok_or(VaultError::NotUnlocked)?;
+        if bytes.is_empty() {
+            session.store.remove(DRAFTS_RECORD)?;
+        } else {
+            session.store.write(DRAFTS_RECORD, bytes)?;
+        }
+        Ok(())
+    }
+
+    /// What [`Self::save_drafts`] kept, which is deleted as it is read: a form
+    /// comes back once. A record that cannot be opened is dropped.
+    fn take_drafts(&mut self) -> Result<Option<Vec<u8>>, VaultError> {
+        let session = self.session.as_ref().ok_or(VaultError::NotUnlocked)?;
+        let kept = session.store.read(DRAFTS_RECORD).unwrap_or(None);
+        session.store.remove(DRAFTS_RECORD)?;
+        Ok(kept)
+    }
+
     fn edit(&mut self, build: crate::EditFn) -> Result<ChangeSet, VaultError> {
         let session = self.session.as_mut().ok_or(VaultError::NotUnlocked)?;
         if session.blocked {
@@ -603,7 +631,7 @@ impl Actor {
         let Some(session) = self.session.as_mut() else {
             return Err(StoreError::Corrupt("no open account".into()));
         };
-        let names = [VAULT_RECORD, OUTBOX_RECORD];
+        let names = [VAULT_RECORD, OUTBOX_RECORD, DRAFTS_RECORD];
         match username {
             Some(username) => {
                 session.store.rename(password, &username, &names)?;

@@ -37,6 +37,8 @@ const CURRENT_FILE: &str = "current";
 pub const DEVICE_RECORD: &str = "device.sbx";
 pub const VAULT_RECORD: &str = "vault.sbx";
 pub const OUTBOX_RECORD: &str = "outbox.sbx";
+/// Forms left open when the vault locked or the app quit, for the next unlock.
+pub const DRAFTS_RECORD: &str = "drafts.sbx";
 /// Edits made while a rotation, revoke or phrase change holds the outbox back.
 pub const OUTBOX_LOCKED_RECORD: &str = "outbox-locked.sbx";
 
@@ -476,6 +478,15 @@ impl Store {
             &self.generation_dir().join(name),
             &encode(&self.suite, &self.salt, &self.identity, &sealed),
         )
+    }
+
+    /// Deletes record `name`; nothing happens when it is not there.
+    pub fn remove(&self, name: &str) -> Result<(), StoreError> {
+        match fs::remove_file(self.generation_dir().join(name)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(StoreError::io(format!("remove {name}"), error)),
+        }
     }
 
     /// The record's contents, or `None` when it has not been written.
