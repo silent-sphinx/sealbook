@@ -14,7 +14,7 @@ mod table;
 pub use ast::{
     Align, Block, Inline, ListItem, Table, TableCell, TableFill, TableLayout, TABLE_FILLS,
 };
-pub use inline::{parse_inline, safe_href};
+pub use inline::{note_link_id, parse_inline, safe_href, NOTE_LINK_PREFIX};
 pub use parse::parse;
 pub use serialize::{serialize, serialize_inline};
 

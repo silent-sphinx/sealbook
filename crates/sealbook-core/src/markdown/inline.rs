@@ -22,6 +22,16 @@ pub fn parse_inline(source: &str) -> Vec<Inline> {
     scan(&chars, false, 0)
 }
 
+/// A link to another note is this followed by the note's id.
+pub const NOTE_LINK_PREFIX: &str = "sealbook:note/";
+
+/// The id a link to another note names, if `href` is exactly such a link.
+pub fn note_link_id(href: &str) -> Option<&str> {
+    let id = href.strip_prefix(NOTE_LINK_PREFIX)?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    (!id.is_empty() && id.chars().all(plain)).then_some(id)
+}
+
 /// The only way a link comes to exist. An allow-list, so `javascript:`, `data:`
 /// and anything else exotic are rejected without being enumerated.
 pub fn safe_href(raw: &str) -> Option<String> {
@@ -32,6 +42,10 @@ pub fn safe_href(raw: &str) -> Option<String> {
             .any(|c| c.is_whitespace() || matches!(c, '<' | '>' | '"'))
     {
         return None;
+    }
+    // Opened inside the app, never handed to the system.
+    if note_link_id(trimmed).is_some() {
+        return Some(trimmed.to_string());
     }
     let base = Url::parse(PARSE_BASE).ok()?;
     let url = base.join(trimmed).ok()?;
