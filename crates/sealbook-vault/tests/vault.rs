@@ -362,6 +362,35 @@ async fn edits_made_while_offline_are_kept_and_flush_when_the_server_is_back() {
     offline.shutdown();
 }
 
+/// Quit saves the open note and shuts the vault down without waiting in between.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_still_queued_at_shutdown_is_saved() {
+    let mut server = Server::start().await;
+    let (_other, state) = register(&server, "quinn").await;
+    let first = Device::adopt(state).await;
+    first.settled().await;
+    server.stop();
+
+    let id = new_id();
+    let reply = first
+        .handle
+        .edit(move |cx| Ok(vec![cx.editor.contact(&id, &contact("Last words"))?]));
+    drop(reply);
+    let (root, account) = (first.root, first.account.clone());
+    first.handle.shutdown();
+
+    let events = Events::default();
+    let second = spawn_vault(root.path(), &events);
+    second
+        .unlock(account, PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("unlock");
+    let model = second.model().await.unwrap().unwrap();
+    assert_eq!(names(&model), vec!["Last words"]);
+    second.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_offline_unlock_is_refused_when_nothing_is_saved() {
     let mut server = Server::start().await;
