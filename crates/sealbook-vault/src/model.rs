@@ -6,6 +6,7 @@
 //! the tests check.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use sealbook_core::{
     address_book_parse, bookmark_collection_parse, bookmark_parse, calendar_parse, contact_parse,
@@ -80,7 +81,9 @@ impl ChangeSet {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct VaultModel {
-    entries: BTreeMap<String, Entry>,
+    /// Shared, since the model is copied on a write while the host still holds
+    /// the last snapshot.
+    entries: BTreeMap<String, Arc<Entry>>,
 }
 
 fn parse_entry(object: &LocalObject) -> Option<Entry> {
@@ -186,14 +189,14 @@ impl VaultModel {
                 (None, None) => None,
                 (Some(old), None) => Some((old.kind, ChangeKind::Removed)),
                 (None, Some(entry)) => Some((entry.kind, ChangeKind::Added)),
-                (Some(old), Some(entry)) if old == entry => None,
+                (Some(old), Some(entry)) if **old == *entry => None,
                 (Some(_), Some(entry)) => Some((entry.kind, ChangeKind::Updated)),
             };
             let Some((kind, change)) = change else {
                 continue;
             };
             match next {
-                Some(entry) => self.entries.insert(id.to_string(), entry),
+                Some(entry) => self.entries.insert(id.to_string(), Arc::new(entry)),
                 None => self.entries.remove(id),
             };
             set.changes.push(Change {
@@ -206,7 +209,7 @@ impl VaultModel {
     }
 
     pub fn get(&self, id: &str) -> Option<&Entry> {
-        self.entries.get(id)
+        self.entries.get(id).map(|entry| &**entry)
     }
 
     pub fn len(&self) -> usize {
@@ -218,13 +221,11 @@ impl VaultModel {
     }
 
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {
-        self.entries.values()
+        self.entries.values().map(|entry| &**entry)
     }
 
     pub fn of_kind(&self, kind: CorePayloadKind) -> impl Iterator<Item = &Entry> {
-        self.entries
-            .values()
-            .filter(move |entry| entry.kind == kind)
+        self.entries().filter(move |entry| entry.kind == kind)
     }
 }
 

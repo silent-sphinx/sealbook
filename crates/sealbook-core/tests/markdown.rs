@@ -1,6 +1,6 @@
 //! The note body grammar against the corpus shared with sealbook-web.
 
-use sealbook_core::markdown::{attachment_ids_in, parse, safe_href, serialize};
+use sealbook_core::markdown::{attachment_ids_in, note_link_id, parse, safe_href, serialize};
 use serde_json::Value;
 
 const CORPUS: &str = "../sealbook-protocol/fixtures/notes/markdown.json";
@@ -83,6 +83,30 @@ fn only_web_and_mail_targets_become_links() {
     ] {
         assert_eq!(safe_href(hostile), None, "{hostile:?}");
     }
+}
+
+#[test]
+fn a_link_to_a_note_is_kept_as_written() {
+    let href = "sealbook:note/0b7e-A_1";
+    assert_eq!(safe_href(href).as_deref(), Some(href));
+    assert_eq!(note_link_id(href), Some("0b7e-A_1"));
+    for other in [
+        "sealbook:note/",
+        "sealbook:note/a/b",
+        "sealbook:note/a?x=1",
+        "sealbook:note/a%2F",
+        "sealbook:contact/a",
+        "sealbook://note/a",
+        "SEALBOOK:note/a",
+    ] {
+        assert_eq!(safe_href(other), None, "{other:?}");
+    }
+
+    // Written back unchanged, in a paragraph and in a table cell.
+    let body = "See [Plan](sealbook:note/abc).\n\n| a |\n| --- |\n| [Plan](sealbook:note/abc) |";
+    assert_eq!(serialize(&parse(body)), body);
+    let tree = serde_json::to_string(&parse(body)).unwrap();
+    assert!(tree.contains("\"href\":\"sealbook:note/abc\""), "{tree}");
 }
 
 #[test]
