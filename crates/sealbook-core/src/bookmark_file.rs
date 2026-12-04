@@ -257,6 +257,8 @@ pub fn bookmark_import_plan(
     // (parent, lowercase name, id), for what exists and what this plan adds.
     let mut folders: Vec<(Option<String>, String, String)> = existing
         .iter()
+        // Filing into a trashed or archived collection would hide what was just imported.
+        .filter(|c| c.trashed_at.is_none() && !c.archived)
         .map(|c| (c.parent_id.clone(), c.name.to_lowercase(), c.id.clone()))
         .collect();
     let mut made = Vec::new();
@@ -1125,6 +1127,33 @@ mod tests {
                 &default_bookmark_collection_id()
             ]
         );
+    }
+
+    #[test]
+    fn a_trashed_or_archived_collection_is_not_reused() {
+        for (key, value) in [
+            ("trashedAt", json!("2026-01-01T00:00:00Z")),
+            ("archived", json!(true)),
+        ] {
+            let mut payload = json!({"@type":"BookmarkCollection","name":"Work"});
+            payload[key] = value;
+            let plan = bookmark_import_plan(
+                &file(vec![imported("a", &["Work", "Deep"])]),
+                &[
+                    bookmark_collection_parse("old", &payload.to_string()),
+                    stored("child", "Deep", Some("old")),
+                ],
+                None,
+                &depth(u32::MAX),
+            );
+            let names: Vec<&str> = plan
+                .collections
+                .iter()
+                .map(|c| c.draft.name.as_str())
+                .collect();
+            assert_eq!(names, ["Work", "Deep"], "{key}");
+            assert_eq!(homes(&plan), [plan.collections[1].id.as_str()], "{key}");
+        }
     }
 
     #[test]
