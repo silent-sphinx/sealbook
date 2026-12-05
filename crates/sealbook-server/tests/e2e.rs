@@ -7601,6 +7601,45 @@ async fn an_attachment_round_trips_through_chunked_upload_and_download() {
     );
 }
 
+/// Once a client that reads references from every kind has used an account, an
+/// older one can no longer list attachments, so it cannot sweep away files it
+/// does not know are used.
+#[tokio::test]
+async fn an_older_sweep_is_refused_after_a_newer_client_has_used_the_account() {
+    let dir = std::env::temp_dir().join(format!("sealbook-att-floor-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+
+    let mut client = SealbookClient::plaintext_http();
+    client
+        .register(&base, "floorbob", "correct horse battery")
+        .await
+        .expect("register");
+    let state = client.state.as_ref().expect("state");
+    let token = state.session_token.clone().expect("token");
+    let url = format!("{base}/v2/collections/{}/attachments", state.collection_id);
+    let http = reqwest::Client::new();
+    let list = |version: Option<&str>| {
+        let mut request = http.get(&url).bearer_auth(&token);
+        if let Some(version) = version {
+            request = request.header(sealbook_protocol::ATTACHMENT_SWEEP_HEADER, version);
+        }
+        async move { request.send().await.unwrap().status() }
+    };
+
+    assert_eq!(list(None).await, reqwest::StatusCode::OK);
+
+    client.upload_attachment(b"a file").await.expect("upload");
+
+    assert_eq!(list(None).await, reqwest::StatusCode::CONFLICT);
+    assert_eq!(list(Some("1")).await, reqwest::StatusCode::CONFLICT);
+    assert_eq!(client.list_attachments().await.expect("list").len(), 1);
+    // The floor is held at the version the server knows.
+    assert_eq!(list(Some("99")).await, reqwest::StatusCode::OK);
+    assert_eq!(list(Some("2")).await, reqwest::StatusCode::OK);
+}
+
 /// An attachment whose chunks are all present but uncommitted is not downloadable,
 /// and committing with a chunk missing is refused.
 #[tokio::test]

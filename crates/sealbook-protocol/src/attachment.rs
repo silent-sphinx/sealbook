@@ -36,6 +36,14 @@ pub const MAX_PADDED_ATTACHMENT_SIZE: usize = MAX_ATTACHMENT_SIZE + MAX_ATTACHME
 /// and the server's per-chunk ciphertext check.
 pub const ATTACHMENT_CHUNK_TAG_LEN: usize = 16;
 
+/// Header by which a client says how its orphan sweep finds references. The
+/// server remembers the highest version an account has used and refuses the
+/// listing to older ones, whose sweep would delete blobs it cannot see are used.
+pub const ATTACHMENT_SWEEP_HEADER: &str = "x-sealbook-sweep";
+
+/// Version 2 reads attachment records in every kind of payload.
+pub const ATTACHMENT_SWEEP_VERSION: i64 = 2;
+
 /// Header carrying [`CreateAttachmentResponse::upload_secret`] on a chunk
 /// upload, so that a session token alone cannot write to an upload in progress.
 pub const ATTACHMENT_UPLOAD_HEADER: &str = "x-sealbook-upload";

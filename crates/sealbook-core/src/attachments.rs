@@ -28,13 +28,15 @@ use sealbook_protocol::{
     AttachmentListEntry, AttachmentMetaResponse, AttachmentOpAuth, CommitAttachmentResponse,
     CreateAttachmentRequest, CreateAttachmentResponse, ListAttachmentsResponse,
     ATTACHMENT_CHUNK_SIZE, ATTACHMENT_STATE_COMMITTED, ATTACHMENT_STATE_PENDING,
-    ATTACHMENT_UPLOAD_HEADER, MAX_ATTACHMENT_SIZE,
+    ATTACHMENT_SWEEP_HEADER, ATTACHMENT_SWEEP_VERSION, ATTACHMENT_UPLOAD_HEADER,
+    MAX_ATTACHMENT_SIZE,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::http::{Header, HttpRequest, Method};
-use crate::{CoreDeviceState, CoreError};
+use crate::{payload_kind, CoreDeviceState, CoreError, CorePayloadKind, CONTACT_ATTACHMENTS_PROP};
 
 /// The header a chunk's nonce travels in, on the way up and on the way back.
 pub const NONCE_HEADER: &str = "x-sealbook-nonce";
@@ -293,7 +295,7 @@ pub fn attachment_create_request(
         (plan.chunk_size, plan.chunk_count),
         challenge_body,
     )?;
-    Ok(json_request(
+    let mut request = json_request(
         Method::Post,
         attachment_base(collection_id),
         &CreateAttachmentRequest {
@@ -302,7 +304,9 @@ pub fn attachment_create_request(
             chunk_count: plan.chunk_count,
             auth,
         },
-    ))
+    );
+    request.headers.push(sweep_header());
+    Ok(request)
 }
 
 /// Checks the reservation landed, and on the attachment this plan is for.
@@ -512,6 +516,93 @@ pub fn attachment_verify(
     Ok(())
 }
 
+/// What one stored payload says about the attachments it names.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct AttachmentReferences {
+    pub ids: Vec<Uuid>,
+    /// Entries that could not be read, any of which may name an attachment. A
+    /// sweep must not run while any payload reports one.
+    pub unread: u32,
+}
+
+/// Every attachment id a payload names, read from the stored JSON rather than a
+/// parsed model, which drops an entry it cannot read in full.
+///
+/// A record is any object with a data key, whatever kind holds it, so a kind
+/// added later is covered. Notes and contacts also count every entry of their
+/// attachment list, with a key or without.
+pub fn attachment_references(content_type: &str, raw: &str) -> AttachmentReferences {
+    let list_key = match payload_kind(content_type, raw) {
+        CorePayloadKind::Note => Some("attachments"),
+        CorePayloadKind::Contact => Some(CONTACT_ATTACHMENTS_PROP),
+        _ => None,
+    };
+    let mut found = AttachmentReferences::default();
+    let Ok(payload) = serde_json::from_str::<Value>(raw) else {
+        found.unread = u32::from(list_key.is_some());
+        return found;
+    };
+    if let Some(key) = list_key {
+        match payload.as_object().map(|object| object.get(key)) {
+            Some(None | Some(Value::Null)) => {}
+            Some(Some(Value::Array(entries))) => {
+                for entry in entries {
+                    // An entry with a key is counted by the walk below.
+                    if entry.get(RECORD_KEY).is_none() {
+                        collect_id(entry, &mut found);
+                    }
+                }
+            }
+            _ => found.unread += 1,
+        }
+    }
+    collect_records(&payload, &mut found);
+    found.ids.sort_unstable();
+    found.ids.dedup();
+    found
+}
+
+/// The member that marks an object as an attachment record.
+const RECORD_KEY: &str = "adk";
+
+fn collect_records(value: &Value, found: &mut AttachmentReferences) {
+    match value {
+        Value::Object(object) => {
+            if object.contains_key(RECORD_KEY) {
+                collect_id(value, found);
+            }
+            for nested in object.values() {
+                collect_records(nested, found);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_records(item, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_id(entry: &Value, found: &mut AttachmentReferences) {
+    match entry.get("id").and_then(Value::as_str) {
+        // An id that is not a UUID cannot name anything the server stores.
+        Some(id) => found.ids.extend(Uuid::parse_str(id).ok()),
+        None => found.unread += 1,
+    }
+}
+
+/// Says this build's sweep reads references from every kind: see
+/// [`ATTACHMENT_SWEEP_HEADER`].
+fn sweep_header() -> Header {
+    Header {
+        name: ATTACHMENT_SWEEP_HEADER.into(),
+        value: ATTACHMENT_SWEEP_VERSION.to_string(),
+    }
+}
+
 /// A sweep of the whole listing, from the beginning.
 pub fn sweep_start() -> SweepCursor {
     SweepCursor {
@@ -522,13 +613,15 @@ pub fn sweep_start() -> SweepCursor {
 
 pub fn sweep_request(collection_id: Uuid, cursor: &SweepCursor) -> HttpRequest {
     let base = attachment_base(collection_id);
-    empty_request(
+    let mut request = empty_request(
         Method::Get,
         match cursor.after {
             Some(after) => format!("{base}?after={after}"),
             None => base,
         },
-    )
+    );
+    request.headers.push(sweep_header());
+    request
 }
 
 /// One page of the listing, and where to ask next.
@@ -662,6 +755,11 @@ pub mod ffi {
     };
     use sealbook_protocol::AttachmentMetaResponse;
     use uuid::Uuid;
+
+    #[uniffi::export(name = "attachment_references")]
+    pub fn references(content_type: String, raw: String) -> super::AttachmentReferences {
+        super::attachment_references(&content_type, &raw)
+    }
 
     #[uniffi::export(name = "attachment_plan")]
     pub fn plan(byte_size: u64) -> Result<AttachmentPlan, CoreError> {

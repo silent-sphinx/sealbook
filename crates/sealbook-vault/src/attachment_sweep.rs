@@ -1,16 +1,11 @@
-//! Which stored attachments notes and contacts still name, for deleting the
-//! rest at the server, and how often to do it.
-//!
-//! The ids are read from the stored payloads rather than the model, because
-//! core drops an attachment entry it cannot read in full, and a photo is not
-//! known to be unused while such an entry may name it.
+//! Which stored attachments any payload still names, for deleting the rest at
+//! the server, and how often to do it.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use sealbook_core::{payload_kind, CorePayloadKind, LocalVault, Outbox, CONTACT_ATTACHMENTS_PROP};
-use serde_json::Value;
+use sealbook_core::{attachment_references, LocalVault, Outbox};
 use uuid::Uuid;
 
 use crate::store::write_private;
@@ -19,12 +14,12 @@ pub const SWEEP_INTERVAL_SECS: i64 = 24 * 60 * 60;
 
 const STAMP_FILE: &str = "attachment-sweep";
 
-/// Every attachment id named by a note or contact in the saved vault or the
-/// outbox, trashed ones included, since a photo goes only once its item is
-/// deleted for good. A queued write's base counts too.
+/// Every attachment id named anywhere in the saved vault or the outbox, trashed
+/// items included, since a file goes only once its item is deleted for good. A
+/// queued write's base counts too.
 ///
 /// `Err` holds the number of entries that could not be read, any of which may
-/// name a photo.
+/// name a file.
 pub fn referenced(vault: &LocalVault, outbox: &Outbox) -> Result<Vec<Uuid>, u64> {
     let stored = vault
         .objects
@@ -49,39 +44,15 @@ pub fn referenced(vault: &LocalVault, outbox: &Outbox) -> Result<Vec<Uuid>, u64>
     let mut ids = BTreeSet::new();
     let mut unread = 0;
     for (content_type, raw) in stored.chain(queued) {
-        let key = match payload_kind(content_type, raw) {
-            CorePayloadKind::Note => "attachments",
-            CorePayloadKind::Contact => CONTACT_ATTACHMENTS_PROP,
-            _ => continue,
-        };
-        unread += collect(raw, key, &mut ids);
+        let found = attachment_references(content_type, raw);
+        ids.extend(found.ids);
+        unread += u64::from(found.unread);
     }
     if unread > 0 {
         Err(unread)
     } else {
         Ok(ids.into_iter().collect())
     }
-}
-
-/// Adds the ids under `key` and answers how many entries could not be read.
-fn collect(raw: &str, key: &str, ids: &mut BTreeSet<Uuid>) -> u64 {
-    let Ok(Value::Object(object)) = serde_json::from_str::<Value>(raw) else {
-        return 1;
-    };
-    let entries = match object.get(key) {
-        None | Some(Value::Null) => return 0,
-        Some(Value::Array(entries)) => entries,
-        Some(_) => return 1,
-    };
-    let mut unread = 0;
-    for entry in entries {
-        match entry.get("id").and_then(Value::as_str) {
-            // An id that is not a UUID cannot name anything the server stores.
-            Some(id) => ids.extend(Uuid::parse_str(id).ok()),
-            None => unread += 1,
-        }
-    }
-    unread
 }
 
 /// Whether a day has passed since the last sweep from this device. A missing
@@ -106,9 +77,9 @@ pub fn mark_swept(account_dir: &Path, now_secs: i64) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sealbook_core::{FailedWrite, LocalObject, PendingWrite};
+    use sealbook_core::{FailedWrite, LocalObject, PendingWrite, CONTACT_ATTACHMENTS_PROP};
     use sealbook_protocol::{JSCONTACT_CONTENT_TYPE, NOTE_CONTENT_TYPE, TASK_CONTENT_TYPE};
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     const P1: &str = "00000000-0000-4000-8000-000000000001";
     const P2: &str = "00000000-0000-4000-8000-000000000002";
@@ -169,6 +140,7 @@ mod tests {
             object(NOTE_CONTENT_TYPE, note(&[P1])),
             object(JSCONTACT_CONTENT_TYPE, contact(&[P2])),
             object(NOTE_CONTENT_TYPE, trashed),
+            // A task's list is not an attachment list, and this entry holds no key.
             object(
                 TASK_CONTENT_TYPE,
                 json!({"title": "x", "attachments": [{"id": P4}]}),
@@ -178,6 +150,27 @@ mod tests {
             referenced(&vault, &Outbox::default()),
             Ok(ids(&[P1, P2, P3]))
         );
+    }
+
+    #[test]
+    fn a_record_in_a_kind_this_build_does_not_know_counts() {
+        let future = object(
+            "application/sealbook.future+json",
+            json!({"pages": [{"file": {"id": P1, "adk": "k"}}]}),
+        );
+        assert_eq!(
+            referenced(&vault(vec![future]), &Outbox::default()),
+            Ok(ids(&[P1]))
+        );
+    }
+
+    #[test]
+    fn a_record_with_a_key_and_no_id_stops_the_sweep() {
+        let future = object(
+            "application/sealbook.future+json",
+            json!({"file": {"adk": "k"}}),
+        );
+        assert_eq!(referenced(&vault(vec![future]), &Outbox::default()), Err(1));
     }
 
     #[test]
