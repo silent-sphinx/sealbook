@@ -8,16 +8,25 @@ use std::time::Duration;
 use anyhow::Context;
 use rand::RngCore;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
-use sqlx::{Pool, Row, Sqlite};
+use sqlx::{Connection, Pool, Row, Sqlite, SqliteConnection};
 
 use sealbook_crypto::opaque::{
     deserialize_server_setup, dummy_server_record, new_server_setup, serialize_server_setup,
     OpaqueServerSetup,
 };
+use sealbook_crypto::BlobOwner;
 use sealbook_crypto::{
     dummy_phrase_recovery_public, generate_device_hpke, DeviceHpkePublic, DeviceSigningPublic,
     DECOY_KEY_LEN, ED25519_PUBLIC_KEY_LEN, MLDSA65_PUBLIC_KEY_LEN,
 };
+
+use crate::blob_store::{
+    create_private_dir_all, set_mode, sync_dir, BlobStore, StorageConfig, STORAGE_KEY_ID,
+};
+
+/// Chunks moved to disk per transaction, which bounds the memory the move
+/// holds and the write-ahead log it grows.
+const MOVE_BATCH: i64 = 8;
 
 pub(crate) async fn open_db(path: &str) -> anyhow::Result<Pool<Sqlite>> {
     let db_path = Path::new(path);
@@ -67,15 +76,20 @@ pub(crate) async fn open_db(path: &str) -> anyhow::Result<Pool<Sqlite>> {
         .with_context(|| format!("open sqlite {path}"))
 }
 
-/// Opens `path`, brings it to `SCHEMA_VERSION`, and returns a pool for serving.
-pub(crate) async fn open_migrated(path: &str) -> anyhow::Result<Pool<Sqlite>> {
+/// Opens `path`, brings it to `SCHEMA_VERSION`, and returns a pool for serving
+/// with the attachment store that goes with it.
+pub(crate) async fn open_migrated(
+    path: &str,
+    storage: &StorageConfig,
+) -> anyhow::Result<(Pool<Sqlite>, BlobStore)> {
+    BlobStore::preflight(storage)?;
     let migrating = open_db(path).await?;
-    let result = migrate(&migrating).await;
+    let result = migrate(&migrating, storage).await;
     migrating.close().await;
-    result?;
+    let blobs = result?;
     let db = open_db(path).await?;
     scrub_deleted_key_material(&db).await;
-    Ok(db)
+    Ok((db, blobs))
 }
 
 const SCRUB_PENDING: &str = "scrub_pending";
@@ -149,7 +163,7 @@ async fn truncate_wal(conn: &mut sqlx::SqliteConnection) -> anyhow::Result<()> {
 /// Stored in SQLite's `user_version` header field, which is transactional, so a
 /// migration and the version bump that records it commit together or not at all.
 /// Bump this and add a step to `migrate` when the schema changes.
-pub(crate) const SCHEMA_VERSION: i64 = 3;
+pub(crate) const SCHEMA_VERSION: i64 = 5;
 
 /// Brings the database up to `SCHEMA_VERSION`.
 ///
@@ -157,7 +171,10 @@ pub(crate) const SCHEMA_VERSION: i64 = 3;
 /// earlier version is carried forward one step at a time. A database from a
 /// newer build is refused rather than opened hopefully, since this build would
 /// silently ignore columns it does not know about.
-pub(crate) async fn migrate(db: &Pool<Sqlite>) -> anyhow::Result<()> {
+pub(crate) async fn migrate(
+    db: &Pool<Sqlite>,
+    storage: &StorageConfig,
+) -> anyhow::Result<BlobStore> {
     let version = schema_version(db).await?;
     if version > SCHEMA_VERSION {
         anyhow::bail!(
@@ -168,7 +185,7 @@ pub(crate) async fn migrate(db: &Pool<Sqlite>) -> anyhow::Result<()> {
     }
     if version >= SCHEMA_VERSION {
         tracing::info!(version, "database schema up to date");
-        return Ok(());
+        return BlobStore::open(storage, db).await;
     }
     if version < 1 {
         migrate_to_v1(db).await?;
@@ -179,7 +196,13 @@ pub(crate) async fn migrate(db: &Pool<Sqlite>) -> anyhow::Result<()> {
     if version < 3 {
         migrate_to_v3(db).await?;
     }
-    Ok(())
+    if version < 4 {
+        migrate_to_v4(db).await?;
+    }
+    let blobs = BlobStore::open(storage, db).await?;
+    move_chunks_to_disk(db, &blobs).await?;
+    migrate_to_v5(db).await?;
+    Ok(blobs)
 }
 
 /// Logs what the database already holds.
@@ -192,6 +215,7 @@ pub(crate) async fn log_contents(db: &Pool<Sqlite>) -> anyhow::Result<()> {
         Ok(sqlx::query_scalar::<_, i64>(query).fetch_one(db).await?)
     }
     tracing::info!(
+        attachments = count(db, "SELECT COUNT(*) FROM attachments").await?,
         accounts = count(db, "SELECT COUNT(*) FROM accounts").await?,
         devices = count(db, "SELECT COUNT(*) FROM devices").await?,
         objects = count(db, "SELECT COUNT(*) FROM objects WHERE tombstone = 0").await?,
@@ -646,6 +670,234 @@ async fn migrate_to_v3(db: &Pool<Sqlite>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Prepares for attachment chunks to live in files: the columns that name a
+/// file and wrap its key, and a queue of files whose rows are gone.
+///
+/// The trigger fills the queue on every path that removes a chunk row,
+/// including the cascades from deleting an attachment, collection or account.
+async fn migrate_to_v4(db: &Pool<Sqlite>) -> anyhow::Result<()> {
+    let mut tx = db.begin().await?;
+    for statement in [
+        "ALTER TABLE attachments ADD COLUMN storage_wrap BLOB",
+        "ALTER TABLE attachments ADD COLUMN storage_key_id INTEGER",
+        "ALTER TABLE attachments ADD COLUMN upload_secret_hash BLOB",
+        "ALTER TABLE attachment_chunks ADD COLUMN blob_id TEXT",
+        "ALTER TABLE attachment_chunks ADD COLUMN ciphertext_size INTEGER",
+        "CREATE TABLE blob_gc (blob_id TEXT PRIMARY KEY, queued_at INTEGER NOT NULL)",
+        "CREATE TRIGGER attachment_chunks_queue_blob AFTER DELETE ON attachment_chunks
+         WHEN OLD.blob_id IS NOT NULL
+         BEGIN
+             INSERT OR IGNORE INTO blob_gc (blob_id, queued_at)
+             VALUES (OLD.blob_id, CAST(strftime('%s', 'now') AS INTEGER));
+         END",
+        "PRAGMA user_version = 4",
+    ] {
+        sqlx::query(statement).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    tracing::info!(version = 4, "database schema upgraded");
+    Ok(())
+}
+
+/// Moves chunk ciphertext still held in the database into files.
+///
+/// Resumable: each batch is written to disk before the rows are pointed at it,
+/// so stopping part way leaves at most some files no row names.
+async fn move_chunks_to_disk(db: &Pool<Sqlite>, blobs: &BlobStore) -> anyhow::Result<()> {
+    let (chunks, bytes): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), COALESCE(SUM(LENGTH(nonce) + LENGTH(ciphertext)), 0)
+         FROM attachment_chunks WHERE blob_id IS NULL",
+    )
+    .fetch_one(db)
+    .await?;
+    if chunks > 0 {
+        let bytes = bytes as u64;
+        let needed = (bytes + bytes / 20).saturating_add(blobs.min_free_bytes());
+        let free = blobs.free_space()?;
+        if free < needed {
+            anyhow::bail!(
+                "moving attachments to files needs {needed} bytes free in the blob \
+                 directory, which has {free}; free some space and start again"
+            );
+        }
+        tracing::info!(chunks, "moving attachment chunks out of the database");
+    }
+    wrap_keys_for_existing_attachments(db, blobs).await?;
+    let mut moved = 0;
+    loop {
+        let batch = move_chunk_batch(db, blobs, MOVE_BATCH).await?;
+        if batch == 0 {
+            break;
+        }
+        moved += batch;
+        checkpoint_wal(db).await?;
+        tracing::info!(moved, chunks, "attachment chunks moved");
+    }
+    Ok(())
+}
+
+async fn wrap_keys_for_existing_attachments(
+    db: &Pool<Sqlite>,
+    blobs: &BlobStore,
+) -> anyhow::Result<()> {
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT account_id, collection_id, attachment_id FROM attachments
+         WHERE storage_wrap IS NULL",
+    )
+    .fetch_all(db)
+    .await?;
+    let mut tx = db.begin().await?;
+    for (account_id, collection_id, attachment_id) in rows {
+        let wrap = blobs.new_key(&BlobOwner {
+            account_id: &account_id,
+            collection_id: &collection_id,
+            attachment_id: &attachment_id,
+        })?;
+        sqlx::query(
+            "UPDATE attachments SET storage_wrap = ?, storage_key_id = ?
+             WHERE account_id = ? AND collection_id = ? AND attachment_id = ?",
+        )
+        .bind(wrap)
+        .bind(STORAGE_KEY_ID)
+        .bind(account_id)
+        .bind(collection_id)
+        .bind(attachment_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn move_chunk_batch(
+    db: &Pool<Sqlite>,
+    blobs: &BlobStore,
+    limit: i64,
+) -> anyhow::Result<usize> {
+    let rows = sqlx::query(
+        "SELECT c.account_id, c.collection_id, c.attachment_id, c.chunk_index,
+                c.nonce, c.ciphertext, a.storage_wrap
+         FROM attachment_chunks c
+         JOIN attachments a ON a.account_id = c.account_id
+            AND a.collection_id = c.collection_id
+            AND a.attachment_id = c.attachment_id
+         WHERE c.blob_id IS NULL
+         LIMIT ?",
+    )
+    .bind(limit)
+    .fetch_all(db)
+    .await?;
+    let mut tx = db.begin().await?;
+    for row in &rows {
+        let account_id: String = row.get("account_id");
+        let collection_id: String = row.get("collection_id");
+        let attachment_id: String = row.get("attachment_id");
+        let index: i64 = row.get("chunk_index");
+        let ciphertext: Vec<u8> = row.get("ciphertext");
+        let mut payload: Vec<u8> = row.get("nonce");
+        payload.extend_from_slice(&ciphertext);
+        let name = blobs.write(
+            &row.get::<Vec<u8>, _>("storage_wrap"),
+            &BlobOwner {
+                account_id: &account_id,
+                collection_id: &collection_id,
+                attachment_id: &attachment_id,
+            },
+            index as u32,
+            &payload,
+        )?;
+        sqlx::query(
+            "UPDATE attachment_chunks
+             SET blob_id = ?, ciphertext_size = ?, nonce = X'', ciphertext = X''
+             WHERE account_id = ? AND collection_id = ? AND attachment_id = ?
+                AND chunk_index = ?",
+        )
+        .bind(name)
+        .bind(ciphertext.len() as i64)
+        .bind(account_id)
+        .bind(collection_id)
+        .bind(attachment_id)
+        .bind(index)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(rows.len())
+}
+
+/// Removes the inline chunk columns once every chunk is a file, and asks for
+/// the scrub so the old ciphertext does not linger in free pages.
+async fn migrate_to_v5(db: &Pool<Sqlite>) -> anyhow::Result<()> {
+    let mut tx = db.begin().await?;
+    let unmoved: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM attachment_chunks WHERE blob_id IS NULL)
+              + (SELECT COUNT(*) FROM attachments WHERE storage_wrap IS NULL)",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if unmoved != 0 {
+        anyhow::bail!("{unmoved} attachment rows were not moved to files; nothing was dropped");
+    }
+    for statement in [
+        "ALTER TABLE attachment_chunks DROP COLUMN nonce",
+        "ALTER TABLE attachment_chunks DROP COLUMN ciphertext",
+    ] {
+        sqlx::query(statement).execute(&mut *tx).await?;
+    }
+    sqlx::query("INSERT OR REPLACE INTO meta (k, v) VALUES (?, 1)")
+        .bind(SCRUB_PENDING)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("PRAGMA user_version = 5")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    tracing::info!(version = 5, "database schema upgraded");
+    Ok(())
+}
+
+/// Writes a self-contained copy of the database to `dir/sealbook.db`, which a
+/// file-level backup can copy while the server runs. The live file cannot be:
+/// committed pages may still be in its write-ahead log.
+///
+/// `VACUUM INTO` copies live pages only, so deleted rows are not carried along.
+pub(crate) async fn snapshot_database(db: &Pool<Sqlite>, dir: &Path) -> anyhow::Result<()> {
+    create_private_dir_all(dir)?;
+    let partial = dir.join("sealbook.db.tmp");
+    match std::fs::remove_file(&partial) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    sqlx::query("VACUUM INTO ?")
+        .bind(
+            partial
+                .to_str()
+                .context("the snapshot path is not valid UTF-8")?,
+        )
+        .execute(db)
+        .await?;
+    set_mode(&partial, 0o600)?;
+    // The copy inherits WAL mode, which would grow sidecar files beside it the
+    // first time anything read it.
+    let mut copy = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(&partial)
+            .journal_mode(SqliteJournalMode::Delete),
+    )
+    .await?;
+    let check: String = sqlx::query_scalar("PRAGMA quick_check")
+        .fetch_one(&mut copy)
+        .await?;
+    copy.close().await?;
+    if check != "ok" {
+        anyhow::bail!("the database snapshot failed its integrity check: {check}");
+    }
+    std::fs::File::open(&partial)?.sync_all()?;
+    std::fs::rename(&partial, dir.join("sealbook.db"))?;
+    sync_dir(dir)?;
+    Ok(())
+}
+
 /// Logs how many accounts still owe the upgrade rotation, and warns while a scrub
 /// is outstanding.
 pub(crate) async fn log_migration_state(db: &Pool<Sqlite>) -> anyhow::Result<()> {
@@ -820,6 +1072,17 @@ pub(crate) async fn load_or_create_dummy_phrase_pk(
 mod tests {
     use super::*;
 
+    fn storage(path: &str) -> StorageConfig {
+        StorageConfig {
+            min_free_bytes: 0,
+            ..StorageConfig::beside(path)
+        }
+    }
+
+    fn storage_in(dir: &Path) -> StorageConfig {
+        storage(dir.join("sealbook.db").to_str().unwrap())
+    }
+
     async fn temp_db() -> (std::path::PathBuf, Pool<Sqlite>) {
         let dir = std::env::temp_dir().join(format!("sealbook-db-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -831,7 +1094,7 @@ mod tests {
     #[tokio::test]
     async fn the_pre_upgrade_report_names_accounts_with_no_manifest_or_wrap() {
         let (dir, db) = temp_db().await;
-        migrate(&db).await.unwrap();
+        migrate(&db, &storage_in(&dir)).await.unwrap();
         for (account, device) in [("good", "d-good"), ("bad", "d-bad")] {
             sqlx::query(
                 "INSERT INTO accounts (id, username, opaque_record, created_at)
@@ -898,7 +1161,7 @@ mod tests {
     async fn migration_records_its_version() {
         let (dir, db) = temp_db().await;
         assert_eq!(schema_version(&db).await.unwrap(), 0, "a new file is at 0");
-        migrate(&db).await.unwrap();
+        migrate(&db, &storage_in(&dir)).await.unwrap();
         assert_eq!(schema_version(&db).await.unwrap(), SCHEMA_VERSION);
         db.close().await;
         let _ = std::fs::remove_dir_all(dir);
@@ -907,7 +1170,7 @@ mod tests {
     #[tokio::test]
     async fn migrating_an_already_current_database_changes_nothing() {
         let (dir, db) = temp_db().await;
-        migrate(&db).await.unwrap();
+        migrate(&db, &storage_in(&dir)).await.unwrap();
         // The object hangs off a real account and collection, because the schema
         // now enforces that it must.
         sqlx::query(
@@ -937,7 +1200,7 @@ mod tests {
 
         // Starting again must not touch what is already there. Before the schema was
         // versioned, every start re-read and re-wrote the whole objects table.
-        migrate(&db).await.unwrap();
+        migrate(&db, &storage_in(&dir)).await.unwrap();
 
         let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM objects")
             .fetch_one(&db)
@@ -1038,11 +1301,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_v2_database_migrates_to_v3() {
+    async fn a_v2_database_migrates_to_the_current_version() {
         let (dir, path) = v2_database_with_recovery_material().await;
-        let db = open_migrated(&path).await.unwrap();
+        let db = open_migrated(&path, &storage(&path)).await.unwrap().0;
 
-        assert_eq!(schema_version(&db).await.unwrap(), 3);
+        assert_eq!(schema_version(&db).await.unwrap(), SCHEMA_VERSION);
         let recovery_wraps: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM key_wraps WHERE recipient_kind = 'recovery'")
                 .fetch_one(&db)
@@ -1087,7 +1350,7 @@ mod tests {
             "the fixture must hold the bytes, or this test proves nothing"
         );
 
-        let db = open_migrated(&path).await.unwrap();
+        let db = open_migrated(&path, &storage(&path)).await.unwrap().0;
         // Read while the pool is still open, so the -wal and -shm files are as the
         // server leaves them.
         let after = raw_bytes_of_every_database_file(&path);
@@ -1112,21 +1375,21 @@ mod tests {
     #[tokio::test]
     async fn migrating_twice_is_a_no_op() {
         let (dir, path) = v2_database_with_recovery_material().await;
-        let db = open_migrated(&path).await.unwrap();
+        let db = open_migrated(&path, &storage(&path)).await.unwrap().0;
         sqlx::query("UPDATE accounts SET rotation_owed = NULL WHERE id = 'plain'")
             .execute(&db)
             .await
             .unwrap();
         db.close().await;
 
-        let db = open_migrated(&path).await.unwrap();
+        let db = open_migrated(&path, &storage(&path)).await.unwrap().0;
         let owed: Option<String> =
             sqlx::query_scalar("SELECT rotation_owed FROM accounts WHERE id = 'plain'")
                 .fetch_one(&db)
                 .await
                 .unwrap();
         assert_eq!(owed, None, "a second start must not re-impose the debt");
-        assert_eq!(schema_version(&db).await.unwrap(), 3);
+        assert_eq!(schema_version(&db).await.unwrap(), SCHEMA_VERSION);
         db.close().await;
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1134,7 +1397,7 @@ mod tests {
     #[tokio::test]
     async fn a_pending_scrub_runs_at_open_and_clears_the_flag() {
         let (dir, path) = v2_database_with_recovery_material().await;
-        let db = open_migrated(&path).await.unwrap();
+        let db = open_migrated(&path, &storage(&path)).await.unwrap().0;
         // Leave secret bytes behind the way a build without secure_delete would,
         // then ask for the scrub.
         sqlx::query("PRAGMA secure_delete = OFF")
@@ -1156,7 +1419,7 @@ mod tests {
             .unwrap();
         db.close().await;
 
-        let db = open_migrated(&path).await.unwrap();
+        let db = open_migrated(&path, &storage(&path)).await.unwrap().0;
         let pending: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM meta WHERE k = 'scrub_pending'")
                 .fetch_one(&db)
@@ -1174,7 +1437,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_scrub_keeps_the_flag_and_the_server_still_opens() {
         let (dir, path) = v2_database_with_recovery_material().await;
-        let db = open_migrated(&path).await.unwrap();
+        let db = open_migrated(&path, &storage(&path)).await.unwrap().0;
         sqlx::query("INSERT INTO meta (k, v) VALUES ('scrub_pending', 1)")
             .execute(&db)
             .await
@@ -1192,7 +1455,7 @@ mod tests {
             .await
             .unwrap();
 
-        let second = open_migrated(&path).await.unwrap();
+        let second = open_migrated(&path, &storage(&path)).await.unwrap().0;
         let pending: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM meta WHERE k = 'scrub_pending'")
                 .fetch_one(&second)
@@ -1213,13 +1476,15 @@ mod tests {
     #[tokio::test]
     async fn a_database_from_a_newer_build_is_refused() {
         let (dir, db) = temp_db().await;
-        migrate(&db).await.unwrap();
+        migrate(&db, &storage_in(&dir)).await.unwrap();
         sqlx::query(&format!("PRAGMA user_version = {}", SCHEMA_VERSION + 1))
             .execute(&db)
             .await
             .unwrap();
 
-        let error = migrate(&db).await.expect_err("should refuse to open");
+        let error = migrate(&db, &storage_in(&dir))
+            .await
+            .expect_err("should refuse to open");
         assert!(
             error.to_string().contains("newer"),
             "unhelpful error: {error}"
@@ -1234,7 +1499,7 @@ mod tests {
     #[tokio::test]
     async fn the_schema_carries_the_indexes_the_hot_queries_need() {
         let (dir, db) = temp_db().await;
-        migrate(&db).await.unwrap();
+        migrate(&db, &storage_in(&dir)).await.unwrap();
         let indexes: Vec<String> =
             sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'index'")
                 .fetch_all(&db)
@@ -1268,7 +1533,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sealbook-db-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("sealbook.db");
-        let db = open_migrated(path.to_str().unwrap()).await.unwrap();
+        let db = open_migrated(path.to_str().unwrap(), &storage_in(&dir))
+            .await
+            .unwrap()
+            .0;
 
         // What the write path actually runs: the replaced object's size and
         // tombstone flag, and the one bucket whose digest changed.
@@ -1330,7 +1598,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sealbook-db-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("sealbook.db");
-        let db = open_migrated(path.to_str().unwrap()).await.unwrap();
+        let db = open_migrated(path.to_str().unwrap(), &storage_in(&dir))
+            .await
+            .unwrap()
+            .0;
 
         let plan: Vec<String> = sqlx::query(
             "EXPLAIN QUERY PLAN
@@ -1369,7 +1640,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sealbook-db-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("sealbook.db");
-        let db = open_migrated(path.to_str().unwrap()).await.unwrap();
+        let db = open_migrated(path.to_str().unwrap(), &storage_in(&dir))
+            .await
+            .unwrap()
+            .0;
 
         let feed = "SELECT r.object_id, r.revision, r.tombstone, r.nonce, r.ciphertext,
                     r.padded_size, r.content_type
@@ -1410,7 +1684,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sealbook-db-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("sealbook.db");
-        let db = open_migrated(path.to_str().unwrap()).await.unwrap();
+        let db = open_migrated(path.to_str().unwrap(), &storage_in(&dir))
+            .await
+            .unwrap()
+            .0;
 
         for (label, query) in [
             ("the account cascade", "DELETE FROM accounts WHERE id = 'a'"),
@@ -1455,7 +1732,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sealbook-db-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("sealbook.db");
-        let db = open_migrated(path.to_str().unwrap()).await.unwrap();
+        let db = open_migrated(path.to_str().unwrap(), &storage_in(&dir))
+            .await
+            .unwrap()
+            .0;
         sqlx::query(
             "INSERT INTO accounts (id, username, opaque_record, created_at)
              VALUES ('account', 'account', X'', 0)",
@@ -1541,7 +1821,7 @@ mod tests {
     #[tokio::test]
     async fn the_schema_carries_every_table_the_server_writes_to() {
         let (dir, db) = temp_db().await;
-        migrate(&db).await.unwrap();
+        migrate(&db, &storage_in(&dir)).await.unwrap();
         let tables: Vec<String> =
             sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table'")
                 .fetch_all(&db)
@@ -1562,6 +1842,7 @@ mod tests {
             "attachments",
             "attachment_chunks",
             "attachment_totals",
+            "blob_gc",
         ] {
             assert!(
                 tables.iter().any(|name| name == expected),
@@ -1569,6 +1850,168 @@ mod tests {
             );
         }
         db.close().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A database at schema version 3 holding one committed two-chunk
+    /// attachment, its chunks inline.
+    async fn v3_database_with_inline_chunks() -> (std::path::PathBuf, String) {
+        let (dir, db) = temp_db().await;
+        migrate_to_v1(&db).await.unwrap();
+        migrate_to_v2(&db).await.unwrap();
+        migrate_to_v3(&db).await.unwrap();
+        for statement in [
+            "INSERT INTO accounts (id, username, opaque_record, created_at)
+             VALUES ('acct', 'acct', X'', 0)",
+            "INSERT INTO collections (id, account_id, kind, created_at)
+             VALUES ('coll', 'acct', 'vault', 0)",
+            "INSERT INTO attachments
+             (account_id, collection_id, attachment_id, state, chunk_size, chunk_count,
+              total_ciphertext_size, created_at, committed_at)
+             VALUES ('acct', 'coll', 'att', 'committed', 65536, 2, 8192, 0, 0)",
+        ] {
+            sqlx::query(statement).execute(&db).await.unwrap();
+        }
+        for index in 0..2u8 {
+            sqlx::query(
+                "INSERT INTO attachment_chunks
+                 (account_id, collection_id, attachment_id, chunk_index, nonce, ciphertext)
+                 VALUES ('acct', 'coll', 'att', ?, ?, ?)",
+            )
+            .bind(i64::from(index))
+            .bind(vec![index; 24])
+            .bind(inline_ciphertext(index))
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        db.close().await;
+        let path = dir.join("sealbook.db").to_str().unwrap().to_string();
+        (dir, path)
+    }
+
+    fn inline_ciphertext(index: u8) -> Vec<u8> {
+        (0..4096u32)
+            .map(|i| (i % 251) as u8 ^ (index + 1))
+            .collect()
+    }
+
+    async fn assert_chunks_moved_intact(db: &Pool<Sqlite>, blobs: &BlobStore) {
+        let rows: Vec<(i64, String, i64, Vec<u8>)> = sqlx::query_as(
+            "SELECT c.chunk_index, c.blob_id, c.ciphertext_size, a.storage_wrap
+             FROM attachment_chunks c JOIN attachments a USING (attachment_id)
+             ORDER BY c.chunk_index",
+        )
+        .fetch_all(db)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        let owner = BlobOwner {
+            account_id: "acct",
+            collection_id: "coll",
+            attachment_id: "att",
+        };
+        for (index, name, size, wrap) in rows {
+            let payload = blobs.read(&wrap, &owner, index as u32, &name).unwrap();
+            assert_eq!(payload[..24], vec![index as u8; 24]);
+            assert_eq!(payload[24..], inline_ciphertext(index as u8));
+            assert_eq!(size, 4096);
+        }
+        let columns = columns(db, "attachment_chunks").await;
+        assert!(!columns.contains(&"nonce".to_string()));
+        assert!(!columns.contains(&"ciphertext".to_string()));
+    }
+
+    #[tokio::test]
+    async fn inline_chunks_move_to_files_and_leave_the_database() {
+        let (dir, path) = v3_database_with_inline_chunks().await;
+        let needle = inline_ciphertext(0)[..64].to_vec();
+        assert!(contains(&raw_bytes_of_every_database_file(&path), &needle));
+
+        let (db, blobs) = open_migrated(&path, &storage(&path)).await.unwrap();
+        assert_eq!(schema_version(&db).await.unwrap(), SCHEMA_VERSION);
+        assert_chunks_moved_intact(&db, &blobs).await;
+        assert!(
+            !contains(&raw_bytes_of_every_database_file(&path), &needle),
+            "old ciphertext left in the database files"
+        );
+        let pending: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM meta WHERE k = 'scrub_pending'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(pending, 0);
+        db.close().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_move_stopped_part_way_finishes_at_the_next_start() {
+        let (dir, path) = v3_database_with_inline_chunks().await;
+        let config = storage(&path);
+        {
+            let db = open_db(&path).await.unwrap();
+            migrate_to_v4(&db).await.unwrap();
+            let blobs = BlobStore::open(&config, &db).await.unwrap();
+            wrap_keys_for_existing_attachments(&db, &blobs)
+                .await
+                .unwrap();
+            assert_eq!(move_chunk_batch(&db, &blobs, 1).await.unwrap(), 1);
+            db.close().await;
+        }
+        let (db, blobs) = open_migrated(&path, &config).await.unwrap();
+        assert_chunks_moved_intact(&db, &blobs).await;
+        db.close().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_move_without_room_keeps_the_chunks_where_they_were() {
+        let (dir, path) = v3_database_with_inline_chunks().await;
+        let config = StorageConfig {
+            min_free_bytes: u64::MAX,
+            ..storage(&path)
+        };
+        let error = open_migrated(&path, &config).await.expect_err("no room");
+        assert!(error.to_string().contains("bytes free"), "{error}");
+
+        let db = open_db(&path).await.unwrap();
+        let inline: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM attachment_chunks
+             WHERE blob_id IS NULL AND LENGTH(ciphertext) = 4096",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(inline, 2);
+        db.close().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_is_one_self_contained_file() {
+        let (dir, path) = v3_database_with_inline_chunks().await;
+        let (db, _) = open_migrated(&path, &storage(&path)).await.unwrap();
+        let target = dir.join("snapshot");
+        snapshot_database(&db, &target).await.unwrap();
+        // Replacing an earlier snapshot works the same way.
+        snapshot_database(&db, &target).await.unwrap();
+        db.close().await;
+
+        let names: Vec<_> = std::fs::read_dir(&target)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec!["sealbook.db"]);
+        let copy = open_db(target.join("sealbook.db").to_str().unwrap())
+            .await
+            .unwrap();
+        let chunks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM attachment_chunks")
+            .fetch_one(&copy)
+            .await
+            .unwrap();
+        assert_eq!(chunks, 2);
+        copy.close().await;
         let _ = std::fs::remove_dir_all(dir);
     }
 }

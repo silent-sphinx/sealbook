@@ -2,7 +2,7 @@
 //! sweep that bound it.
 //!
 //! Attachments sit apart from the sealed-object store on purpose. Their
-//! ciphertext is chunked and stored in `attachment_chunks`, never committed to a
+//! ciphertext is chunked into files (see `blob_store`), never committed to a
 //! manifest, never re-encrypted by a key rotation, and never pulled by the eager
 //! `/changes` feed. The owning note carries only a small reference — the
 //! attachment key, a content hash, the chunking parameters — inside its ordinary
@@ -10,11 +10,13 @@
 //! exist without every sync decrypting it and every device revocation resending
 //! it.
 //!
-//! Because nothing audits an attachment id that used to exist, these tables keep
-//! no revision log and no tombstones: a delete physically removes the rows in one
-//! transaction. The quota lives in `attachment_totals`, reserved at create time
-//! from the declared size (an upper bound) and reconciled to the actual stored
-//! bytes at commit.
+//! Every query is keyed on the session's account, so another account's id and an
+//! unknown one look the same. Because nothing audits an attachment id that used
+//! to exist, these tables keep no revision log and no tombstones: a delete
+//! physically removes the rows, and with them the key the files were sealed
+//! under. The quota lives in `attachment_totals`, reserved at create time from
+//! the declared size (an upper bound) and reconciled to the actual stored bytes
+//! at commit.
 
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, State};
@@ -23,19 +25,23 @@ use axum::response::Response;
 use axum::Json;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use rand::RngCore;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use sqlx::Row;
 use uuid::Uuid;
 
-use sealbook_crypto::attachment_op_payload;
+use sealbook_crypto::{attachment_op_payload, ct_eq, BlobOwner, NONCE_LEN};
 use sealbook_protocol::{
     AccountChallengeResponse, AttachmentListEntry, AttachmentMetaResponse, AttachmentOpAuth,
     CommitAttachmentResponse, CreateAttachmentRequest, CreateAttachmentResponse, ErrorBody,
     ListAttachmentsResponse, ATTACHMENT_CHUNK_SIZE, ATTACHMENT_CHUNK_TAG_LEN,
-    ATTACHMENT_STATE_COMMITTED, ATTACHMENT_STATE_PENDING, MAX_PADDED_ATTACHMENT_SIZE,
+    ATTACHMENT_STATE_COMMITTED, ATTACHMENT_STATE_PENDING, ATTACHMENT_UPLOAD_HEADER,
+    MAX_PADDED_ATTACHMENT_SIZE,
 };
 
 use crate::account::authorise_account_op;
+use crate::blob_store::STORAGE_KEY_ID;
 use crate::session::require_session;
 use crate::*;
 
@@ -60,6 +66,30 @@ const PENDING_TTL_SECS: i64 = 24 * 60 * 60;
 
 /// Most attachment ids one listing page returns.
 const LIST_PAGE_LIMIT: usize = 500;
+
+const UPLOAD_SECRET_LEN: usize = 32;
+
+/// A fresh upload secret as the client will present it, and the hash kept.
+fn new_upload_secret() -> (String, Vec<u8>) {
+    let mut secret = [0u8; UPLOAD_SECRET_LEN];
+    rand::thread_rng().fill_bytes(&mut secret);
+    (
+        URL_SAFE_NO_PAD.encode(secret),
+        Sha256::digest(secret).to_vec(),
+    )
+}
+
+/// The hash of the upload secret a request carries.
+fn presented_secret_hash(headers: &HeaderMap) -> Option<Vec<u8>> {
+    let secret = headers.get(ATTACHMENT_UPLOAD_HEADER)?.to_str().ok()?;
+    let secret = URL_SAFE_NO_PAD.decode(secret).ok()?;
+    Some(Sha256::digest(secret).to_vec())
+}
+
+fn storage_error(error: impl std::fmt::Display) -> (StatusCode, Json<ErrorBody>) {
+    tracing::error!(%error, "the attachment store failed");
+    err(StatusCode::INTERNAL_SERVER_ERROR, "attachment storage")
+}
 
 /// Whether the session owns the collection, as a plain existence check. Unlike
 /// the object path this needs no key epoch: attachment ciphertext is sealed under
@@ -204,6 +234,12 @@ pub(crate) async fn create_attachment(
     if body.chunk_count > 1 && (body.chunk_size as usize) < MIN_ATTACHMENT_CHUNK_SIZE {
         return Err(err(StatusCode::BAD_REQUEST, "chunk size too small"));
     }
+    if !state.blobs.has_room().map_err(storage_error)? {
+        return Err(err(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "the server is out of attachment storage",
+        ));
+    }
     // An upper-bound reservation: every chunk at full size plus its AEAD tag. The
     // final, shorter chunk makes this a slight over-estimate, reconciled at commit.
     let reserved =
@@ -226,15 +262,33 @@ pub(crate) async fn create_attachment(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
-    // A re-declare of the same id is idempotent, which is what lets an interrupted
-    // upload resume without double-charging the quota.
+    // A re-declare of the same id charges nothing more, which is what lets an
+    // interrupted upload resume. The new secret retires the old one, and only a
+    // device that can sign the create gets it.
     if let Some(state_str) = existing {
+        let mut upload_secret = None;
+        if state_str == ATTACHMENT_STATE_PENDING {
+            let (secret, hash) = new_upload_secret();
+            sqlx::query(
+                "UPDATE attachments SET upload_secret_hash = ?
+                 WHERE account_id = ? AND collection_id = ? AND attachment_id = ?",
+            )
+            .bind(hash)
+            .bind(&session.account_id)
+            .bind(collection_id.to_string())
+            .bind(body.attachment_id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+            upload_secret = Some(secret);
+        }
         tx.commit()
             .await
             .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
         return Ok(Json(CreateAttachmentResponse {
             attachment_id: body.attachment_id,
             state: state_str,
+            upload_secret,
         }));
     }
 
@@ -255,11 +309,22 @@ pub(crate) async fn create_attachment(
         ));
     }
 
+    let wrap = state
+        .blobs
+        .new_key(&BlobOwner {
+            account_id: &session.account_id,
+            collection_id: &collection_id.to_string(),
+            attachment_id: &body.attachment_id.to_string(),
+        })
+        .map_err(storage_error)?;
+    let (upload_secret, upload_secret_hash) = new_upload_secret();
+
     sqlx::query(
         "INSERT INTO attachments
          (account_id, collection_id, attachment_id, state, chunk_size, chunk_count,
-          total_ciphertext_size, created_at, committed_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+          total_ciphertext_size, created_at, committed_at,
+          storage_wrap, storage_key_id, upload_secret_hash)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)",
     )
     .bind(&session.account_id)
     .bind(collection_id.to_string())
@@ -269,6 +334,9 @@ pub(crate) async fn create_attachment(
     .bind(body.chunk_count as i64)
     .bind(reserved)
     .bind(now())
+    .bind(wrap)
+    .bind(STORAGE_KEY_ID)
+    .bind(upload_secret_hash)
     .execute(&mut *tx)
     .await
     .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
@@ -281,6 +349,7 @@ pub(crate) async fn create_attachment(
     Ok(Json(CreateAttachmentResponse {
         attachment_id: body.attachment_id,
         state: ATTACHMENT_STATE_PENDING.to_string(),
+        upload_secret: Some(upload_secret),
     }))
 }
 
@@ -312,6 +381,9 @@ async fn bump_totals(
     Ok(())
 }
 
+/// State, chunk size, chunk count, wrapped blob key and upload secret hash.
+type UploadRow = (String, i64, i64, Vec<u8>, Option<Vec<u8>>);
+
 pub(crate) async fn upload_chunk(
     State(state): State<Shared>,
     AxumPath((collection_id, attachment_id, index)): AxumPath<(Uuid, Uuid, u32)>,
@@ -320,37 +392,40 @@ pub(crate) async fn upload_chunk(
 ) -> Result<StatusCode, (StatusCode, Json<ErrorBody>)> {
     let session = require_session(&state, &headers).await?;
     rate_limit(&state, &session.account_id).await?;
+    crate::recovery::require_rotation_not_owed(&state, &session.account_id).await?;
 
     let nonce = headers
         .get(NONCE_HEADER)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| URL_SAFE_NO_PAD.decode(value).ok())
         .ok_or_else(|| err(StatusCode::BAD_REQUEST, "missing or malformed nonce header"))?;
-    if nonce.len() != sealbook_crypto::NONCE_LEN {
+    if nonce.len() != NONCE_LEN {
         return Err(err(StatusCode::BAD_REQUEST, "wrong nonce length"));
     }
 
-    let mut tx = state
-        .db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
-
-    let row: Option<(String, i64, i64)> = sqlx::query_as(
-        "SELECT state, chunk_size, chunk_count FROM attachments
+    let row: Option<UploadRow> = sqlx::query_as(
+        "SELECT state, chunk_size, chunk_count, storage_wrap, upload_secret_hash
+         FROM attachments
          WHERE account_id = ? AND collection_id = ? AND attachment_id = ?",
     )
     .bind(&session.account_id)
     .bind(collection_id.to_string())
     .bind(attachment_id.to_string())
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&state.db)
     .await
     .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
-    let (state_str, chunk_size, chunk_count) =
+    let (state_str, chunk_size, chunk_count, wrap, secret_hash) =
         row.ok_or_else(|| err(StatusCode::NOT_FOUND, "attachment"))?;
     if state_str != ATTACHMENT_STATE_PENDING {
         return Err(err(StatusCode::CONFLICT, "attachment already committed"));
     }
+    // Not 401: the session is fine, and a client would answer 401 by signing in
+    // again.
+    let secret_hash = presented_secret_hash(&headers)
+        .zip(secret_hash)
+        .filter(|(presented, stored)| ct_eq(presented, stored))
+        .map(|(presented, _)| presented)
+        .ok_or_else(|| err(StatusCode::FORBIDDEN, "missing or wrong upload secret"))?;
     if index as i64 >= chunk_count {
         return Err(err(StatusCode::BAD_REQUEST, "chunk index out of range"));
     }
@@ -373,29 +448,130 @@ pub(crate) async fn upload_chunk(
         return Err(err(StatusCode::BAD_REQUEST, "empty chunk"));
     }
 
+    // Written before the write lock is taken, so that a slow disk does not hold
+    // up every other writer.
+    let (name, size) = {
+        let blobs = state.blobs.clone();
+        let account_id = session.account_id.clone();
+        let wrap = wrap.clone();
+        let size = body.len() as i64;
+        let mut payload = nonce;
+        payload.extend_from_slice(&body);
+        let name = tokio::task::spawn_blocking(move || {
+            let owner = BlobOwner {
+                account_id: &account_id,
+                collection_id: &collection_id.to_string(),
+                attachment_id: &attachment_id.to_string(),
+            };
+            blobs.write(&wrap, &owner, index, &payload)
+        })
+        .await
+        .map_err(storage_error)?
+        .map_err(|error| storage_error(format!("{error:#}")))?;
+        (name, size)
+    };
+
+    let chunk = PendingChunk {
+        account_id: &session.account_id,
+        collection_id,
+        attachment_id,
+        index,
+        wrap: &wrap,
+        secret_hash: &secret_hash,
+        name: &name,
+        size,
+    };
+    // The file a retry replaces was never served and no backup needs it, so it
+    // goes now rather than waiting out the grace period.
+    let (unused, outcome) = match record_chunk(&state.db, &chunk).await {
+        Ok(replaced) => (replaced, Ok(StatusCode::NO_CONTENT)),
+        Err(error) => (Some(name.clone()), Err(error)),
+    };
+    if let Some(unused) = unused {
+        if let Err(error) = state.blobs.remove(&unused) {
+            tracing::warn!(%error, "removing an unused attachment file failed");
+        }
+    }
+    outcome
+}
+
+struct PendingChunk<'a> {
+    account_id: &'a str,
+    collection_id: Uuid,
+    attachment_id: Uuid,
+    index: u32,
+    wrap: &'a [u8],
+    secret_hash: &'a [u8],
+    name: &'a str,
+    size: i64,
+}
+
+/// Points a chunk row at its new file, returning the name of the one it
+/// replaced. The upload is checked again under the write lock: it may have been
+/// committed, deleted or re-declared while the file was being written.
+async fn record_chunk(
+    db: &Pool<Sqlite>,
+    chunk: &PendingChunk<'_>,
+) -> Result<Option<String>, (StatusCode, Json<ErrorBody>)> {
+    let db_error = |_| err(StatusCode::INTERNAL_SERVER_ERROR, "db");
+    let collection_id = chunk.collection_id.to_string();
+    let attachment_id = chunk.attachment_id.to_string();
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await.map_err(db_error)?;
+
+    let current: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM attachments
+         WHERE account_id = ? AND collection_id = ? AND attachment_id = ?
+            AND state = ? AND storage_wrap = ? AND upload_secret_hash = ?",
+    )
+    .bind(chunk.account_id)
+    .bind(&collection_id)
+    .bind(&attachment_id)
+    .bind(ATTACHMENT_STATE_PENDING)
+    .bind(chunk.wrap)
+    .bind(chunk.secret_hash)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    if current.is_none() {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "the upload changed while the chunk was arriving",
+        ));
+    }
+
+    let replaced: Option<String> = sqlx::query_scalar(
+        "SELECT blob_id FROM attachment_chunks
+         WHERE account_id = ? AND collection_id = ? AND attachment_id = ? AND chunk_index = ?",
+    )
+    .bind(chunk.account_id)
+    .bind(&collection_id)
+    .bind(&attachment_id)
+    .bind(chunk.index as i64)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_error)?;
+
     // Overwrite-safe, so a retry after a dropped connection simply re-sends.
     sqlx::query(
         "INSERT INTO attachment_chunks
-         (account_id, collection_id, attachment_id, chunk_index, nonce, ciphertext)
+         (account_id, collection_id, attachment_id, chunk_index, blob_id, ciphertext_size)
          VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(account_id, collection_id, attachment_id, chunk_index) DO UPDATE SET
-            nonce = excluded.nonce,
-            ciphertext = excluded.ciphertext",
+            blob_id = excluded.blob_id,
+            ciphertext_size = excluded.ciphertext_size",
     )
-    .bind(&session.account_id)
-    .bind(collection_id.to_string())
-    .bind(attachment_id.to_string())
-    .bind(index as i64)
-    .bind(&nonce)
-    .bind(body.as_ref())
+    .bind(chunk.account_id)
+    .bind(&collection_id)
+    .bind(&attachment_id)
+    .bind(chunk.index as i64)
+    .bind(chunk.name)
+    .bind(chunk.size)
     .execute(&mut *tx)
     .await
-    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    .map_err(db_error)?;
 
-    tx.commit()
-        .await
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
-    Ok(StatusCode::NO_CONTENT)
+    tx.commit().await.map_err(db_error)?;
+    Ok(replaced)
 }
 
 pub(crate) async fn commit_attachment(
@@ -450,7 +626,7 @@ pub(crate) async fn commit_attachment(
     // every declared chunk index must be present. Content integrity is the
     // client's rolled-up hash, checked on download.
     let (present, actual): (i64, i64) = sqlx::query_as(
-        "SELECT COUNT(*), COALESCE(SUM(LENGTH(ciphertext)), 0) FROM attachment_chunks
+        "SELECT COUNT(*), COALESCE(SUM(ciphertext_size), 0) FROM attachment_chunks
          WHERE account_id = ? AND collection_id = ? AND attachment_id = ?",
     )
     .bind(&session.account_id)
@@ -464,7 +640,8 @@ pub(crate) async fn commit_attachment(
     }
 
     sqlx::query(
-        "UPDATE attachments SET state = ?, total_ciphertext_size = ?, committed_at = ?
+        "UPDATE attachments
+         SET state = ?, total_ciphertext_size = ?, committed_at = ?, upload_secret_hash = NULL
          WHERE account_id = ? AND collection_id = ? AND attachment_id = ?",
     )
     .bind(ATTACHMENT_STATE_COMMITTED)
@@ -532,8 +709,8 @@ pub(crate) async fn download_chunk(
     // Only a committed attachment is served, so a second device never sees a
     // half-uploaded one mid-write. This join of state and chunk also means an
     // id the session does not own is simply not found.
-    let row: Option<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
-        "SELECT c.nonce, c.ciphertext
+    let row: Option<(String, Vec<u8>)> = sqlx::query_as(
+        "SELECT c.blob_id, a.storage_wrap
          FROM attachment_chunks c
          JOIN attachments a ON a.account_id = c.account_id
             AND a.collection_id = c.collection_id
@@ -549,12 +726,32 @@ pub(crate) async fn download_chunk(
     .fetch_optional(&state.db)
     .await
     .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
-    let (nonce, ciphertext) = row.ok_or_else(|| err(StatusCode::NOT_FOUND, "chunk"))?;
+    let (name, wrap) = row.ok_or_else(|| err(StatusCode::NOT_FOUND, "chunk"))?;
+
+    // A missing or altered file is a server fault, not a 404: it must not look
+    // like an attachment that was never there.
+    let blobs = state.blobs.clone();
+    let account_id = session.account_id;
+    let mut payload = tokio::task::spawn_blocking(move || {
+        let owner = BlobOwner {
+            account_id: &account_id,
+            collection_id: &collection_id.to_string(),
+            attachment_id: &attachment_id.to_string(),
+        };
+        blobs.read(&wrap, &owner, index, &name)
+    })
+    .await
+    .map_err(storage_error)?
+    .map_err(|error| storage_error(format!("{error:#}")))?;
+    if payload.len() < NONCE_LEN {
+        return Err(storage_error("an attachment file is too short"));
+    }
+    let ciphertext = payload.split_off(NONCE_LEN);
 
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/octet-stream")
-        .header(NONCE_HEADER, URL_SAFE_NO_PAD.encode(&nonce))
+        .header(NONCE_HEADER, URL_SAFE_NO_PAD.encode(&payload))
         .body(axum::body::Body::from(ciphertext))
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "response"))
 }

@@ -76,9 +76,17 @@ impl SealbookClient {
         )?;
         let created = self.send(&create, Some(&token)).await?;
         sealbook_core::attachment_create_accept(&plan, &text(&created.body))?;
+        let upload_secret = sealbook_core::attachment_upload_secret(&text(&created.body))?;
 
         match self
-            .upload_chunks(&server, collection_id, &plan, data, &token)
+            .upload_chunks(
+                &server,
+                collection_id,
+                &plan,
+                upload_secret.as_deref(),
+                data,
+                &token,
+            )
             .await
         {
             Ok(content_hash_b64) => Ok(UploadedAttachment {
@@ -102,6 +110,7 @@ impl SealbookClient {
         server: &str,
         collection_id: Uuid,
         plan: &sealbook_core::AttachmentPlan,
+        upload_secret: Option<&str>,
         data: &[u8],
         token: &str,
     ) -> Result<String, ClientError> {
@@ -131,6 +140,7 @@ impl SealbookClient {
                     )
                 ),
                 &encode(nonce),
+                upload_secret,
                 ciphertext.to_vec(),
                 token,
             )

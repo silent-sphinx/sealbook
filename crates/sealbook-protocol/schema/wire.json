@@ -353,7 +353,7 @@
       "type": "object"
     },
     "CreateAttachmentRequest": {
-      "description": "Declares an attachment before its chunks are uploaded.\n\nThe server reserves quota from the declared parameters and refuses the whole\nattachment up front if it would not fit, so a client does not stream tens of\nmegabytes only to be rejected at commit. Re-declaring an id already `pending`\nis a no-op, which is what lets an interrupted upload resume.",
+      "description": "Declares an attachment before its chunks are uploaded.\n\nThe server reserves quota from the declared parameters and refuses the whole\nattachment up front if it would not fit, so a client does not stream tens of\nmegabytes only to be rejected at commit. Re-declaring an id already `pending`\ncharges nothing more and issues a new upload secret, which is what lets an\ninterrupted upload resume.",
       "properties": {
         "attachment_id": {
           "format": "uuid",
@@ -390,6 +390,13 @@
         },
         "state": {
           "type": "string"
+        },
+        "upload_secret": {
+          "description": "Base64url secret that every chunk upload must present in\n[`ATTACHMENT_UPLOAD_HEADER`]. Issued by each signed create while the\nattachment is `pending`, replacing any earlier one.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

@@ -58,6 +58,8 @@ uuid = { version = "1", features = ["v4", "v5", "serde"] }
 zeroize = { version = "1", features = ["zeroize_derive"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "logging", "std", "prefer-post-quantum"] }
 rustls-pki-types = "1"
+# statvfs, O_NOFOLLOW and the effective uid for the attachment blob store.
+rustix = { version = "1", features = ["fs", "process"] }
 axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
 rcgen = "0.13"
 time = { version = "0.3", default-features = false, features = ["std", "formatting", "parsing"] }

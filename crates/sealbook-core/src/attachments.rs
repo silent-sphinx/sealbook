@@ -28,7 +28,7 @@ use sealbook_protocol::{
     AttachmentListEntry, AttachmentMetaResponse, AttachmentOpAuth, CommitAttachmentResponse,
     CreateAttachmentRequest, CreateAttachmentResponse, ListAttachmentsResponse,
     ATTACHMENT_CHUNK_SIZE, ATTACHMENT_STATE_COMMITTED, ATTACHMENT_STATE_PENDING,
-    MAX_ATTACHMENT_SIZE,
+    ATTACHMENT_UPLOAD_HEADER, MAX_ATTACHMENT_SIZE,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -310,6 +310,18 @@ pub fn attachment_create_accept(plan: &AttachmentPlan, body: &str) -> Result<(),
     let served: CreateAttachmentResponse = serde_json::from_str(body)?;
     expect_id(plan.attachment_id, served.attachment_id)?;
     expect_state(ATTACHMENT_STATE_PENDING, &served.state)
+}
+
+/// The secret a create response issued, which every chunk upload sends back in
+/// [`attachment_upload_header`]. `None` from a server that issues none.
+pub fn attachment_upload_secret(body: &str) -> Result<Option<String>, CoreError> {
+    let served: CreateAttachmentResponse = serde_json::from_str(body)?;
+    Ok(served.upload_secret)
+}
+
+/// The header a chunk upload carries its upload secret in.
+pub fn attachment_upload_header() -> String {
+    ATTACHMENT_UPLOAD_HEADER.to_string()
 }
 
 /// Where one chunk is put and fetched.
@@ -679,6 +691,16 @@ pub mod ffi {
     #[uniffi::export(name = "attachment_create_accept")]
     pub fn create_accept(plan: AttachmentPlan, body: String) -> Result<(), CoreError> {
         super::attachment_create_accept(&plan, &body)
+    }
+
+    #[uniffi::export(name = "attachment_upload_secret")]
+    pub fn upload_secret(body: String) -> Result<Option<String>, CoreError> {
+        super::attachment_upload_secret(&body)
+    }
+
+    #[uniffi::export(name = "attachment_upload_header")]
+    pub fn upload_header() -> String {
+        super::attachment_upload_header()
     }
 
     #[uniffi::export(name = "attachment_chunk_path")]
