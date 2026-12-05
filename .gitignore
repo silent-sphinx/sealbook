@@ -14,4 +14,9 @@
 cert.pem
 key.pem
 /tls
+/secrets/
+# Created beside the database when the server runs from a checkout.
+/blobs/
+/keys/
+/snapshot/
 /todo/

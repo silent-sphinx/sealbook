@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -5010,7 +5011,8 @@ async fn deleting_an_account_leaves_nothing_in_any_table() {
         .expect("open db");
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master
-         WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'meta'",
+         WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+           AND name NOT IN ('meta', 'blob_gc')",
     )
     .fetch_all(&pool)
     .await
@@ -5041,6 +5043,18 @@ async fn deleting_an_account_leaves_nothing_in_any_table() {
             "{table} still holds {rows} row(s) after the account was deleted"
         );
     }
+
+    // The attachment's file is queued for removal, which shows the cascade
+    // reached it. The queue holds random names only, nothing of the account.
+    let queued: Vec<String> = sqlx::query_scalar("SELECT blob_id FROM blob_gc")
+        .fetch_all(&pool)
+        .await
+        .expect("queue");
+    assert_eq!(
+        queued,
+        blob_files(&dir).into_keys().collect::<Vec<_>>(),
+        "every file of the deleted account must be queued"
+    );
 
     // The server's own secrets are not account data and must survive.
     let secrets: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM meta")
@@ -7862,11 +7876,53 @@ async fn attachment_quota_is_enforced_and_freed_on_delete() {
         .expect("upload fits again after delete freed the quota");
 }
 
-/// The architectural invariant: a key rotation re-encrypts the owning note but
-/// never touches an attachment's chunk ciphertext, and the attachment still
-/// downloads afterward under its own unchanged key.
+/// Every attachment file in the blob store beside `dir`'s database, by name.
+fn blob_files(dir: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
+    fn walk(dir: &std::path::Path, into: &mut BTreeMap<String, Vec<u8>>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                walk(&entry.path(), into);
+            } else if entry.file_name() != "store-id" {
+                into.insert(
+                    entry.file_name().into_string().unwrap(),
+                    std::fs::read(entry.path()).unwrap(),
+                );
+            }
+        }
+    }
+    let mut files = BTreeMap::new();
+    walk(&dir.join("blobs"), &mut files);
+    files
+}
+
+/// The wrapped server keys, as stored.
+async fn storage_wraps(db: &std::path::Path) -> Vec<Vec<u8>> {
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+        .await
+        .unwrap();
+    let wraps = sqlx::query_scalar("SELECT storage_wrap FROM attachments ORDER BY attachment_id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    wraps
+}
+
+fn session_of(client: &SealbookClient) -> (String, Uuid, String) {
+    let state = client.state.as_ref().unwrap();
+    (
+        state.server.clone(),
+        state.collection_id,
+        state.session_token.clone().unwrap(),
+    )
+}
+
+/// The architectural invariant: a revocation or a recovery re-encrypts records
+/// and rewraps keys, but never rewrites an attachment file or its server key,
+/// and the attachment still downloads afterward.
 #[tokio::test]
-async fn rotating_a_device_does_not_touch_attachment_chunks() {
+async fn rotation_and_recovery_never_touch_attachment_files() {
     let dir = std::env::temp_dir().join(format!("sealbook-att-rot-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let db = dir.join("sealbook.db");
@@ -7886,30 +7942,9 @@ async fn rotating_a_device_does_not_touch_attachment_chunks() {
         v
     };
     let reference = owner.upload_attachment(&photo).await.expect("upload");
-
-    // The stored chunk ciphertext, before any rotation.
-    let before: Vec<(i64, Vec<u8>, Vec<u8>)> = {
-        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
-            .await
-            .unwrap();
-        let rows = sqlx::query(
-            "SELECT chunk_index, nonce, ciphertext FROM attachment_chunks ORDER BY chunk_index",
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        pool.close().await;
-        rows.iter()
-            .map(|r| {
-                (
-                    r.get::<i64, _>("chunk_index"),
-                    r.get::<Vec<u8>, _>("nonce"),
-                    r.get::<Vec<u8>, _>("ciphertext"),
-                )
-            })
-            .collect()
-    };
-    assert_eq!(before.len(), 2);
+    let files = blob_files(&dir);
+    let wraps = storage_wraps(&db).await;
+    assert_eq!(files.len(), 2);
 
     // Pair and revoke a second device, which forces a full key rotation.
     let mut joiner = SealbookClient::plaintext_http();
@@ -7918,47 +7953,52 @@ async fn rotating_a_device_does_not_touch_attachment_chunks() {
         .expect("approve");
     joiner.login("correct horse battery").await.expect("login");
     let joiner_device = joiner.state.as_ref().unwrap().device_id;
-    owner.revoke_device(joiner_device).await.expect("revoke");
+    let (server, collection_id, revoked_token) = session_of(&joiner);
+    let phrase = owner.revoke_device(joiner_device).await.expect("revoke");
 
-    // The chunk ciphertext is byte-identical after the rotation.
-    let after: Vec<(i64, Vec<u8>, Vec<u8>)> = {
-        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
-            .await
-            .unwrap();
-        let rows = sqlx::query(
-            "SELECT chunk_index, nonce, ciphertext FROM attachment_chunks ORDER BY chunk_index",
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        pool.close().await;
-        rows.iter()
-            .map(|r| {
-                (
-                    r.get::<i64, _>("chunk_index"),
-                    r.get::<Vec<u8>, _>("nonce"),
-                    r.get::<Vec<u8>, _>("ciphertext"),
-                )
-            })
-            .collect()
-    };
+    assert!(files == blob_files(&dir), "rotation rewrote an attachment");
+    assert_eq!(wraps, storage_wraps(&db).await);
     assert_eq!(
-        before, after,
-        "rotation rewrote attachment chunk ciphertext"
+        owner
+            .download_attachment(&reference)
+            .await
+            .expect("download"),
+        photo
     );
 
-    // And the attachment still downloads under its own unchanged key.
-    let fetched = owner
-        .download_attachment(&reference)
+    // The revoked device is refused, whatever it still remembers.
+    let refused = reqwest::Client::new()
+        .get(format!(
+            "{server}/v2/collections/{collection_id}/attachments/{}/chunks/0",
+            reference.attachment_id
+        ))
+        .bearer_auth(&revoked_token)
+        .send()
         .await
-        .expect("download");
-    assert_eq!(fetched, photo);
+        .unwrap();
+    assert_eq!(refused.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // A recovery, with the rotation it forces and the new phrase it issues.
+    let mut recovered = SealbookClient::plaintext_http();
+    recovered
+        .recover(&base, "attrotalice", &phrase, "correct horse battery")
+        .await
+        .expect("recover");
+    assert!(files == blob_files(&dir), "recovery rewrote an attachment");
+    assert_eq!(wraps, storage_wraps(&db).await);
+    assert_eq!(
+        recovered
+            .download_attachment(&reference)
+            .await
+            .expect("download"),
+        photo
+    );
 }
 
-/// A tampered chunk is caught by the client's content-hash check rather than
-/// returned as data.
+/// An altered or missing file is a server fault, not data and not "not found".
+/// The client's own content hash check stands behind it.
 #[tokio::test]
-async fn a_tampered_chunk_fails_the_download_integrity_check() {
+async fn a_tampered_or_missing_file_is_never_served() {
     let dir = std::env::temp_dir().join(format!("sealbook-att-tamper-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let db = dir.join("sealbook.db");
@@ -7973,29 +8013,347 @@ async fn a_tampered_chunk_fails_the_download_integrity_check() {
     let photo = vec![42u8; 2048];
     let reference = client.upload_attachment(&photo).await.expect("upload");
 
-    // Flip a byte of the stored ciphertext.
-    {
-        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
-            .await
-            .unwrap();
-        sqlx::query(
-            "UPDATE attachment_chunks
-             SET ciphertext = X'00' || SUBSTR(ciphertext, 2)
-             WHERE chunk_index = 0",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        pool.close().await;
-    }
-
-    let result = client.download_attachment(&reference).await;
+    let mut wrong_hash = reference.clone();
+    wrong_hash.content_hash_b64 = URL_SAFE_NO_PAD.encode([0u8; 32]);
+    let result = client.download_attachment(&wrong_hash).await;
     assert!(
         matches!(
             result,
             Err(sealbook_client::ClientError::AttachmentIntegrity(_))
         ),
-        "a tampered chunk was not rejected: {result:?}"
+        "content that does not match the record was accepted: {result:?}"
+    );
+
+    let (server, collection_id, token) = session_of(&client);
+    let chunk = format!(
+        "{server}/v2/collections/{collection_id}/attachments/{}/chunks/0",
+        reference.attachment_id
+    );
+    let status = || async {
+        reqwest::Client::new()
+            .get(&chunk)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+    let (name, mut bytes) = blob_files(&dir).pop_first().unwrap();
+    let path = dir
+        .join("blobs")
+        .join(&name[..2])
+        .join(&name[2..4])
+        .join(&name);
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&path, &bytes).unwrap();
+    assert_eq!(status().await, reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(status().await, reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+/// The files hold nothing the client sent in a readable form, and neither their
+/// names nor their times say whose they are.
+#[tokio::test]
+async fn attachment_files_reveal_neither_content_nor_ownership() {
+    let dir = std::env::temp_dir().join(format!("sealbook-att-opaque-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+
+    let mut client = SealbookClient::plaintext_http();
+    client
+        .register(&base, "opaquealice", "correct horse battery")
+        .await
+        .expect("register");
+    let reference = client
+        .upload_attachment(&[5u8; 4096])
+        .await
+        .expect("upload");
+
+    let (server, collection_id, token) = session_of(&client);
+    let served = reqwest::Client::new()
+        .get(format!(
+            "{server}/v2/collections/{collection_id}/attachments/{}/chunks/0",
+            reference.attachment_id
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let nonce = URL_SAFE_NO_PAD
+        .decode(served.headers()["x-sealbook-nonce"].to_str().unwrap())
+        .unwrap();
+    let ciphertext = served.bytes().await.unwrap().to_vec();
+
+    let (name, bytes) = blob_files(&dir).pop_first().unwrap();
+    for secret in [&nonce[..], &ciphertext[..32]] {
+        assert!(!bytes.windows(secret.len()).any(|window| window == secret));
+    }
+    for id in [collection_id, reference.attachment_id] {
+        assert!(!name.contains(&id.simple().to_string()));
+    }
+    let path = dir
+        .join("blobs")
+        .join(&name[..2])
+        .join(&name[2..4])
+        .join(&name);
+    assert_eq!(
+        std::fs::metadata(path).unwrap().modified().unwrap(),
+        std::time::UNIX_EPOCH
+    );
+}
+
+/// A session reaches only its own account's attachments, and cannot even learn
+/// that another account's id exists.
+#[tokio::test]
+async fn another_account_cannot_reach_an_attachment() {
+    let dir = std::env::temp_dir().join(format!("sealbook-att-other-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+
+    let mut alice = SealbookClient::plaintext_http();
+    alice
+        .register(&base, "ownalice", "correct horse battery")
+        .await
+        .expect("register");
+    let photo = vec![3u8; 2048];
+    let reference = alice.upload_attachment(&photo).await.expect("upload");
+    let (server, alice_collection, _) = session_of(&alice);
+    let files = blob_files(&dir);
+
+    let mut bob = SealbookClient::plaintext_http();
+    bob.register(&base, "otherbob", "correct horse battery")
+        .await
+        .expect("register");
+    let (_, bob_collection, token) = session_of(&bob);
+    let http = reqwest::Client::new();
+    let state = bob.core_state().unwrap();
+
+    for collection in [alice_collection, bob_collection] {
+        let attachments = format!("{server}/v2/collections/{collection}/attachments");
+        for suffix in ["", "/chunks/0"] {
+            let mut answers = Vec::new();
+            for id in [reference.attachment_id, Uuid::new_v4()] {
+                let response = http
+                    .get(format!("{attachments}/{id}{suffix}"))
+                    .bearer_auth(&token)
+                    .send()
+                    .await
+                    .unwrap();
+                answers.push((response.status(), response.bytes().await.unwrap()));
+            }
+            assert_eq!(answers[0].0, reqwest::StatusCode::NOT_FOUND);
+            assert_eq!(
+                answers[0], answers[1],
+                "\"not yours\" must look like \"does not exist\""
+            );
+        }
+        let put = http
+            .put(format!(
+                "{attachments}/{}/chunks/0",
+                reference.attachment_id
+            ))
+            .bearer_auth(&token)
+            .header("x-sealbook-nonce", URL_SAFE_NO_PAD.encode([0u8; 24]))
+            .body(vec![0u8; 32])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put.status(), reqwest::StatusCode::NOT_FOUND);
+
+        let challenge = attachment_challenge(&http, &server, &token).await;
+        let commit = sealbook_core::attachment_commit_request(
+            &state,
+            collection,
+            reference.attachment_id,
+            &challenge,
+        )
+        .unwrap();
+        let committed = http
+            .post(format!("{server}{}", commit.path))
+            .bearer_auth(&token)
+            .header("content-type", "application/json")
+            .body(commit.body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(committed.status(), reqwest::StatusCode::NOT_FOUND);
+
+        // A delete is idempotent, so it answers as for any absent id.
+        let challenge = attachment_challenge(&http, &server, &token).await;
+        let delete = sealbook_core::attachment_delete_request(
+            &state,
+            collection,
+            reference.attachment_id,
+            &challenge,
+        )
+        .unwrap();
+        http.delete(format!("{server}{}", delete.path))
+            .bearer_auth(&token)
+            .header("content-type", "application/json")
+            .body(delete.body)
+            .send()
+            .await
+            .unwrap();
+    }
+
+    assert!(bob.list_attachments().await.expect("list").is_empty());
+    assert!(files == blob_files(&dir));
+    assert_eq!(
+        alice
+            .download_attachment(&reference)
+            .await
+            .expect("download"),
+        photo
+    );
+}
+
+/// A session token alone cannot write into an upload in progress: chunks need
+/// the secret that only a device-signed create is given.
+#[tokio::test]
+async fn a_chunk_upload_needs_the_secret_from_a_signed_create() {
+    let dir = std::env::temp_dir().join(format!("sealbook-att-cap-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+
+    let mut client = SealbookClient::plaintext_http();
+    client
+        .register(&base, "capalice", "correct horse battery")
+        .await
+        .expect("register");
+    let (server, collection_id, token) = session_of(&client);
+    let http = reqwest::Client::new();
+    let state = client.core_state().unwrap();
+    let plan = sealbook_core::attachment_plan(100).unwrap();
+    let create = || async {
+        let challenge = attachment_challenge(&http, &server, &token).await;
+        let request =
+            sealbook_core::attachment_create_request(&state, collection_id, &plan, &challenge)
+                .unwrap();
+        let body = http
+            .post(format!("{server}{}", request.path))
+            .bearer_auth(&token)
+            .header("content-type", "application/json")
+            .body(request.body)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .expect("create")
+            .text()
+            .await
+            .unwrap();
+        sealbook_core::attachment_upload_secret(&body)
+            .unwrap()
+            .expect("a pending create issues a secret")
+    };
+    let chunk = format!(
+        "{server}{}",
+        sealbook_core::attachment_chunk_path(collection_id, plan.attachment_id, 0)
+    );
+    let put = |secret: Option<String>| {
+        let mut request = http
+            .put(&chunk)
+            .bearer_auth(&token)
+            .header("x-sealbook-nonce", URL_SAFE_NO_PAD.encode([1u8; 24]))
+            .body(vec![2u8; 116]);
+        if let Some(secret) = secret {
+            request = request.header(sealbook_core::attachment_upload_header(), secret);
+        }
+        async move { request.send().await.unwrap().status() }
+    };
+
+    let first = create().await;
+    assert_eq!(put(None).await, reqwest::StatusCode::FORBIDDEN);
+    let guess = URL_SAFE_NO_PAD.encode([0u8; 32]);
+    assert_eq!(put(Some(guess)).await, reqwest::StatusCode::FORBIDDEN);
+    assert!(blob_files(&dir).is_empty(), "a refused chunk was written");
+    assert!(put(Some(first.clone())).await.is_success());
+
+    // A retry replaces the file rather than adding one.
+    let written = blob_files(&dir);
+    assert!(put(Some(first.clone())).await.is_success());
+    let rewritten = blob_files(&dir);
+    assert_eq!(rewritten.len(), 1);
+    assert_ne!(written.keys().next(), rewritten.keys().next());
+
+    // Resuming issues a new secret and retires the old one.
+    let second = create().await;
+    assert_ne!(first, second);
+    assert_eq!(put(Some(first)).await, reqwest::StatusCode::FORBIDDEN);
+    assert!(put(Some(second.clone())).await.is_success());
+
+    let challenge = attachment_challenge(&http, &server, &token).await;
+    let commit = sealbook_core::attachment_commit_request(
+        &state,
+        collection_id,
+        plan.attachment_id,
+        &challenge,
+    )
+    .unwrap();
+    http.post(format!("{server}{}", commit.path))
+        .bearer_auth(&token)
+        .header("content-type", "application/json")
+        .body(commit.body)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .expect("commit");
+    assert_eq!(put(Some(second)).await, reqwest::StatusCode::CONFLICT);
+}
+
+/// With the volume nearly full, new attachments are refused before they can
+/// starve the database.
+#[tokio::test]
+async fn a_new_attachment_is_refused_when_the_disk_is_nearly_full() {
+    let dir = std::env::temp_dir().join(format!("sealbook-att-full-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let db_path = db.to_str().unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = sealbook_server::app_with_storage(
+        db_path,
+        sealbook_server::Limits::default(),
+        sealbook_server::Registration::Open,
+        sealbook_server::StorageConfig {
+            min_free_bytes: u64::MAX,
+            ..sealbook_server::StorageConfig::beside(db_path)
+        },
+    )
+    .await
+    .unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    let mut client = SealbookClient::plaintext_http();
+    client
+        .register(
+            &format!("http://{addr}"),
+            "fullalice",
+            "correct horse battery",
+        )
+        .await
+        .expect("register");
+    let error = client
+        .upload_attachment(&[1u8; 100])
+        .await
+        .expect_err("a full disk must refuse the upload");
+    assert!(
+        error.to_string().contains("507") || error.to_string().contains("storage"),
+        "{error}"
     );
 }
 

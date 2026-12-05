@@ -27,6 +27,7 @@ pub mod tls;
 mod account;
 mod attachments;
 mod auth;
+mod blob_store;
 mod client_ip;
 mod db;
 mod decoy;
@@ -40,9 +41,12 @@ mod roster;
 mod session;
 mod validate;
 
+pub use blob_store::StorageConfig;
+
 use account::*;
 use attachments::*;
 use auth::*;
+use blob_store::{BlobStore, ORPHAN_AGE};
 use client_ip::TrustedProxies;
 use db::*;
 use devices::*;
@@ -297,6 +301,8 @@ pub(crate) fn rotation_body_estimate(objects: i64, padded_bytes: i64, tombstones
 
 struct AppState {
     db: Pool<Sqlite>,
+    blobs: Arc<BlobStore>,
+    storage: StorageConfig,
     limits: Limits,
     opaque: OpaqueServerSetup,
     dummy_record: Vec<u8>,
@@ -377,10 +383,22 @@ pub async fn app_with(
     limits: Limits,
     registration: Registration,
 ) -> anyhow::Result<Router> {
-    let db = open_migrated(db_path).await?;
+    let storage = StorageConfig::from_env(db_path)?;
+    app_with_storage(db_path, limits, registration, storage).await
+}
+
+/// Like [`app_with`], with the attachment storage given too.
+pub async fn app_with_storage(
+    db_path: &str,
+    limits: Limits,
+    registration: Registration,
+    storage: StorageConfig,
+) -> anyhow::Result<Router> {
+    let (db, blobs) = open_migrated(db_path, &storage).await?;
     verify_db_integrity(&db).await?;
     db::log_contents(&db).await?;
     db::log_migration_state(&db).await?;
+    report_missing_files(&blobs, &db).await;
     let opaque = load_or_create_setup(&db).await?;
     let dummy_record = load_or_create_dummy(&db, &opaque).await?;
     let dummy_hpke_pk = load_or_create_dummy_hpke(&db).await?;
@@ -388,6 +406,8 @@ pub async fn app_with(
     let dummy_phrase_recovery_pk = load_or_create_dummy_phrase_pk(&db).await?;
     let state = Arc::new(AppState {
         db,
+        blobs: Arc::new(blobs),
+        storage,
         limits,
         opaque,
         dummy_record,
@@ -408,8 +428,55 @@ pub async fn app_with(
     Ok(router(state.clone()).with_state(state))
 }
 
+/// Checks a restored backup: the database is sound, the storage key is the one
+/// it was written under, and every committed attachment file opens. Returns how
+/// many chunks were checked.
+pub async fn verify_storage(db_path: &str) -> anyhow::Result<usize> {
+    let storage = StorageConfig::from_env(db_path)?;
+    // Either would otherwise be created, and an empty database would pass.
+    for required in [Path::new(db_path), storage.key_file.as_path()] {
+        if !required.is_file() {
+            anyhow::bail!("{} does not exist", required.display());
+        }
+    }
+    let (db, blobs) = open_migrated(db_path, &storage).await?;
+    verify_db_integrity(&db).await?;
+    let (checked, failed) = blobs.verify_files(&db).await?;
+    db.close().await;
+    if failed > 0 {
+        anyhow::bail!("{failed} of {checked} attachment chunks are missing or do not open");
+    }
+    Ok(checked)
+}
+
+async fn report_missing_files(blobs: &BlobStore, db: &Pool<Sqlite>) {
+    match blobs.missing_files(db).await {
+        Ok(0) => {}
+        Ok(chunks) => tracing::error!(
+            chunks,
+            "committed attachments have missing files; restore the blob directory from a backup"
+        ),
+        Err(error) => tracing::warn!(%error, "checking the attachment files failed"),
+    }
+}
+
+/// Whether the last snapshot is old enough to replace.
+fn snapshot_due(storage: &StorageConfig) -> bool {
+    if storage.snapshot_interval.is_zero() {
+        return false;
+    }
+    std::fs::metadata(storage.snapshot_dir().join("sealbook.db"))
+        .and_then(|metadata| metadata.modified())
+        .map_or(true, |written| {
+            written
+                .elapsed()
+                .is_ok_and(|age| age >= storage.snapshot_interval)
+        })
+}
+
 /// Interval between sweeps of the sessions table.
 const SESSION_SWEEP_INTERVAL: Duration = Duration::from_secs(900);
+const RECONCILE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Deletes sessions whose expiry has passed.
 ///
@@ -557,6 +624,7 @@ fn spawn_session_sweeper(state: Shared) {
             sweep_interval_secs = SESSION_SWEEP_INTERVAL.as_secs(),
             "housekeeping; a client away longer than the retention window resyncs in full"
         );
+        let mut reconciled: Option<Instant> = None;
         loop {
             match sweep_expired_sessions(&state.db).await {
                 Ok(deleted) if deleted > 0 => {
@@ -567,10 +635,8 @@ fn spawn_session_sweeper(state: Shared) {
                     tracing::warn!(%error, "sweeping expired sessions failed");
                 }
             }
-            let mut pruned = 0;
             match prune_old_revisions(&state.db, retention).await {
                 Ok(deleted) if deleted > 0 => {
-                    pruned += deleted;
                     info!(deleted, "pruned superseded object revisions");
                 }
                 Ok(_) => {}
@@ -583,17 +649,11 @@ fn spawn_session_sweeper(state: Shared) {
             // writes, instead of being bounded only by the retention window.
             match prune_oversized_revision_logs(&state.db, state.limits.max_bytes).await {
                 Ok(deleted) if deleted > 0 => {
-                    pruned += deleted;
                     info!(deleted, "pruned revision logs past their byte budget");
                 }
                 Ok(_) => {}
                 Err(error) => {
                     tracing::warn!(%error, "pruning oversized revision logs failed");
-                }
-            }
-            if pruned > 0 {
-                if let Err(error) = db::checkpoint_wal(&state.db).await {
-                    tracing::warn!(%error, "checkpointing the WAL failed");
                 }
             }
             match attachments::sweep_pending_attachments(&state.db).await {
@@ -603,6 +663,38 @@ fn spawn_session_sweeper(state: Shared) {
                 Ok(_) => {}
                 Err(error) => {
                     tracing::warn!(%error, "sweeping pending attachments failed");
+                }
+            }
+            match state
+                .blobs
+                .collect_garbage(&state.db, state.storage.gc_grace())
+                .await
+            {
+                Ok(removed) if removed > 0 => info!(removed, "removed deleted attachment files"),
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "removing deleted attachment files failed"),
+            }
+            // Every sweep, not only after a prune: a deleted attachment's key
+            // stays readable in the log until it is truncated.
+            if let Err(error) = db::checkpoint_wal(&state.db).await {
+                tracing::warn!(%error, "checkpointing the WAL failed");
+            }
+            if reconciled.is_none_or(|at| at.elapsed() >= RECONCILE_INTERVAL) {
+                match state.blobs.remove_orphans(&state.db, ORPHAN_AGE).await {
+                    Ok(removed) if removed > 0 => info!(removed, "removed orphaned files"),
+                    Ok(_) => {}
+                    Err(error) => tracing::warn!(%error, "removing orphaned files failed"),
+                }
+                // Startup has just reported them, so only later passes do.
+                if reconciled.is_some() {
+                    report_missing_files(&state.blobs, &state.db).await;
+                }
+                reconciled = Some(Instant::now());
+            }
+            if snapshot_due(&state.storage) {
+                let dir = state.storage.snapshot_dir();
+                if let Err(error) = db::snapshot_database(&state.db, &dir).await {
+                    tracing::warn!(error = %format!("{error:#}"), "the database snapshot failed");
                 }
             }
             tokio::time::sleep(SESSION_SWEEP_INTERVAL).await;
@@ -677,6 +769,12 @@ pub async fn serve(db_path: &str, bind: &str) -> anyhow::Result<()> {
         database = %logged_path(db_path),
         tls_dir = %logged_path(&tls_dir),
         "state locations"
+    );
+    let storage = StorageConfig::from_env(db_path)?;
+    info!(
+        blob_dir = %logged_path(&storage.blob_dir),
+        storage_key = %logged_path(&storage.key_file),
+        "attachment storage"
     );
     let tls_mode = tls::TlsMode::from_env(production)?;
     let tls_sans = tls::TlsSans::from_env()?;

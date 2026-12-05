@@ -317,18 +317,21 @@ impl SealbookClient {
         &self,
         url: &str,
         nonce_b64: &str,
+        upload_secret: Option<&str>,
         body: Vec<u8>,
         token: &str,
     ) -> Result<(), ClientError> {
-        let resp = self
+        let mut request = self
             .http
             .put(url)
             .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
             .header(sealbook_core::NONCE_HEADER, nonce_b64)
             .bearer_auth(token)
-            .body(body)
-            .send()
-            .await?;
+            .body(body);
+        if let Some(secret) = upload_secret {
+            request = request.header(sealbook_core::attachment_upload_header(), secret);
+        }
+        let resp = request.send().await?;
         let status = resp.status();
         if !status.is_success() {
             let bytes = resp.bytes().await?;

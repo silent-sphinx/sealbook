@@ -36,12 +36,17 @@ pub const MAX_PADDED_ATTACHMENT_SIZE: usize = MAX_ATTACHMENT_SIZE + MAX_ATTACHME
 /// and the server's per-chunk ciphertext check.
 pub const ATTACHMENT_CHUNK_TAG_LEN: usize = 16;
 
+/// Header carrying [`CreateAttachmentResponse::upload_secret`] on a chunk
+/// upload, so that a session token alone cannot write to an upload in progress.
+pub const ATTACHMENT_UPLOAD_HEADER: &str = "x-sealbook-upload";
+
 /// Declares an attachment before its chunks are uploaded.
 ///
 /// The server reserves quota from the declared parameters and refuses the whole
 /// attachment up front if it would not fit, so a client does not stream tens of
 /// megabytes only to be rejected at commit. Re-declaring an id already `pending`
-/// is a no-op, which is what lets an interrupted upload resume.
+/// charges nothing more and issues a new upload secret, which is what lets an
+/// interrupted upload resume.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct CreateAttachmentRequest {
@@ -72,6 +77,11 @@ pub struct AttachmentOpAuth {
 pub struct CreateAttachmentResponse {
     pub attachment_id: Uuid,
     pub state: String,
+    /// Base64url secret that every chunk upload must present in
+    /// [`ATTACHMENT_UPLOAD_HEADER`]. Issued by each signed create while the
+    /// attachment is `pending`, replacing any earlier one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_secret: Option<String>,
 }
 
 /// An attachment's stored shape, without any chunk bytes.

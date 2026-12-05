@@ -6,11 +6,23 @@ services:
     # The server drains in-flight requests for up to 20s on SIGTERM; give Docker
     # enough patience not to SIGKILL it part way through a key rotation.
     stop_grace_period: 30s
+    # The server writes only to /data. Everything else is read-only, and it
+    # needs no Linux capabilities.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "8443:8443"
     environment:
       SEALBOOK_DATA_DIR: /data
       SEALBOOK_ENV: production
+      # The key attachment files are sealed under, mounted from outside the
+      # data volume. See the secrets section below.
+      SEALBOOK_STORAGE_KEY_FILE: /run/secrets/sealbook_storage_key
       RUST_LOG: sealbook_server=info
       SEALBOOK_CORS_ORIGINS: https://your-frontend-domain.example
       # Uncomment once your accounts exist. Signups are refused; existing
@@ -28,6 +40,8 @@ services:
       # SEALBOOK_TLS_SANS: sealbook.lan,10.88.42.134
     volumes:
       - sealbook-data:/data
+    secrets:
+      - sealbook_storage_key
     logging:
       driver: json-file
       options:
@@ -36,3 +50,12 @@ services:
 
 volumes:
   sealbook-data:
+
+# Create once, before the first start, and keep a copy in a password manager.
+# Attachments cannot be recovered without it.
+#
+#   mkdir -p secrets && (umask 077 && openssl rand -hex 32 > secrets/storage.key)
+#   chmod 400 secrets/storage.key && sudo chown 10001 secrets/storage.key
+secrets:
+  sealbook_storage_key:
+    file: ./secrets/storage.key

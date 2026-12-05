@@ -10,7 +10,8 @@ pub use attachment::{
     AttachmentListEntry, AttachmentMetaResponse, AttachmentOpAuth, CommitAttachmentResponse,
     CreateAttachmentRequest, CreateAttachmentResponse, ListAttachmentsResponse,
     ATTACHMENT_CHUNK_SIZE, ATTACHMENT_CHUNK_TAG_LEN, ATTACHMENT_STATE_COMMITTED,
-    ATTACHMENT_STATE_PENDING, MAX_ATTACHMENT_SIZE, MAX_PADDED_ATTACHMENT_SIZE,
+    ATTACHMENT_STATE_PENDING, ATTACHMENT_UPLOAD_HEADER, MAX_ATTACHMENT_SIZE,
+    MAX_PADDED_ATTACHMENT_SIZE,
 };
 
 use base64url::b64;
