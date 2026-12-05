@@ -24,6 +24,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+axum-server.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net"] }
 sealbook-server = { path = "../sealbook-server" }

@@ -71,9 +71,10 @@ pub(crate) enum NetReport {
     /// The device record changed (a new session token, a pinned roster).
     Device(Box<LocalState>),
     Status(SyncStatus),
-    /// The first sign-in of an unlock finished: online, or not.
+    /// The first sign-in of an unlock finished. `offline` is why it did not
+    /// reach the server, for an unlock with nothing saved to open meanwhile.
     Connected {
-        online: bool,
+        offline: Option<VaultError>,
     },
     SignInNeeded,
     RotationOwed {
@@ -222,6 +223,15 @@ impl Actor {
                     let _ = self.net.send(NetCommand::Reconnect { password, reply });
                 } else {
                     let _ = reply.send(Err(VaultError::NotUnlocked));
+                }
+            }
+            Command::TrustCertificate { pinned, reply } => {
+                self.config.pinned_certificate.set(pinned.clone());
+                if self.session.is_some() {
+                    let _ = self.attachments.send(AttachmentCommand::Trust { pinned });
+                    let _ = self.net.send(NetCommand::Trust { reply });
+                } else {
+                    let _ = reply.send(Ok(()));
                 }
             }
             Command::KeyChange { change, reply } => self.key_change(change, reply),
@@ -600,16 +610,17 @@ impl Actor {
                 }
             }
             NetReport::Status(status) => self.emit(VaultEvent::Sync(status)),
-            NetReport::Connected { online } => {
+            NetReport::Connected { offline } => {
                 if let Some(session) = self.session.as_mut() {
                     if let Some(reply) = session.unlock_reply.take() {
-                        let _ = reply.send(if online {
-                            Ok(session.account.clone())
-                        } else {
-                            Err(VaultError::OfflineAndEmpty)
-                        });
-                        if !online {
-                            self.lock();
+                        match offline {
+                            None => {
+                                let _ = reply.send(Ok(session.account.clone()));
+                            }
+                            Some(error) => {
+                                let _ = reply.send(Err(error));
+                                self.lock();
+                            }
                         }
                     }
                 }

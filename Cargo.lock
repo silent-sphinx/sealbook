@@ -3381,6 +3381,7 @@ name = "sealbook-vault"
 version = "3.0.0"
 dependencies = [
  "axum",
+ "axum-server",
  "directories",
  "fd-lock",
  "jiff",

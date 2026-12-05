@@ -1609,3 +1609,87 @@ async fn waiting_for_a_new_device_does_not_sync() {
     assert_eq!(rounds(), before);
     device.handle.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_certificate_stops_sync_until_it_is_trusted_then_the_session_carries_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("sealbook.db");
+    let first = sealbook_server::tls::generate_self_signed().unwrap();
+    let tls = axum_server::tls_rustls::RustlsConfig::from_config(first.server_config.clone());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let base = format!("https://{}", listener.local_addr().unwrap());
+    let app = sealbook_server::app(db.to_str().unwrap()).await.unwrap();
+    let served = axum_server::from_tcp_rustls(listener, tls.clone()).unwrap();
+    let server = tokio::spawn(async move {
+        let _ = served
+            .serve(app.into_make_service_with_connect_info::<SocketAddr>())
+            .await;
+    });
+
+    let mut owner = SealbookClient::https(Some(first.cert_der.clone())).unwrap();
+    owner.register(&base, "pinned", PASSWORD).await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let events = Events::default();
+    let handle = VaultHandle::spawn(
+        VaultConfig {
+            data_root: root.path().to_path_buf(),
+            pinned_certificate: sealbook_vault::ServerTrust::new(Some(first.cert_der.clone())),
+            device_kind: CoreDeviceKind::Unknown,
+            device_platform: "test".into(),
+            timing: quick(),
+        },
+        events.sink(),
+    );
+    let account = handle
+        .adopt(owner.state.clone().unwrap(), PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("adopt");
+    eventually("the first sync", || {
+        events.any(|e| matches!(e, VaultEvent::Sync(SyncStatus::Synced)))
+    })
+    .await;
+    handle.lock().await.unwrap();
+
+    let second = sealbook_server::tls::generate_self_signed().unwrap();
+    tls.reload_from_config(second.server_config.clone());
+    events.0.lock().unwrap().clear();
+    handle
+        .unlock(account, PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("saved data opens without the server");
+    eventually("sync to stop for the certificate", || {
+        events.any(|e| matches!(e, VaultEvent::Sync(SyncStatus::Untrusted)))
+    })
+    .await;
+    let id = new_id();
+    handle
+        .edit(move |cx| Ok(vec![cx.editor.contact(&id, &contact("Waiting"))?]))
+        .await
+        .unwrap()
+        .unwrap();
+
+    events.0.lock().unwrap().clear();
+    handle
+        .trust_certificate(Some(second.cert_der.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    eventually("the edit to reach the server", || {
+        events.any(|e| matches!(e, VaultEvent::Sync(SyncStatus::Synced)))
+            && events
+                .latest_snapshot()
+                .is_some_and(|(_, pending, _)| pending == 0)
+    })
+    .await;
+    assert!(!events.any(|e| matches!(e, VaultEvent::SignInNeeded)));
+
+    let mut reader = SealbookClient::https(Some(second.cert_der.clone())).unwrap();
+    reader.state = owner.state.clone();
+    reader.login(PASSWORD).await.unwrap();
+    let contacts = reader.list_contacts().await.unwrap();
+    assert!(contacts.iter().any(|(_, card)| card.contains("Waiting")));
+    server.abort();
+}

@@ -43,6 +43,10 @@ pub(crate) enum NetCommand {
         password: Zeroizing<String>,
         reply: oneshot::Sender<Result<(), VaultError>>,
     },
+    /// The certificate to trust has changed: see [`crate::ServerTrust`].
+    Trust {
+        reply: oneshot::Sender<Result<(), VaultError>>,
+    },
     KeyChange {
         change: KeyChange,
         reply: oneshot::Sender<Result<KeyChanged, VaultError>>,
@@ -77,6 +81,8 @@ pub(crate) struct NetWorker {
     /// The collection key is held and the session is believed to be live.
     ready: bool,
     halted: bool,
+    /// The halt is for a certificate this device does not trust.
+    untrusted: bool,
     /// An unfinished rotation: nothing may be written until it is done.
     rotation_owed: bool,
     sign_in_reported: bool,
@@ -84,10 +90,6 @@ pub(crate) struct NetWorker {
     pending: usize,
     pairing: Option<Pairing>,
 }
-
-/// What the person is told when the server's certificate is refused.
-const UNTRUSTED_CERTIFICATE: &str =
-    "this device does not trust the server's certificate. Sign out and add the account again to review it.";
 
 impl NetWorker {
     pub(crate) fn new(config: Arc<VaultConfig>, state: mpsc::UnboundedSender<Message>) -> Self {
@@ -97,6 +99,7 @@ impl NetWorker {
             client: None,
             ready: false,
             halted: false,
+            untrusted: false,
             rotation_owed: false,
             sign_in_reported: false,
             last_print: 0,
@@ -141,6 +144,13 @@ impl NetWorker {
                             }
                             let _ = reply.send(result);
                         }
+                        NetCommand::Trust { reply } => {
+                            let result = self.trust();
+                            if matches!(result, Ok(true)) {
+                                next_round = Some(now);
+                            }
+                            let _ = reply.send(result.map(|_| ()));
+                        }
                         NetCommand::KeyChange { change, reply } => {
                             let result = self.key_change(change).await;
                             let _ = reply.send(result);
@@ -180,6 +190,7 @@ impl NetWorker {
         self.client = None;
         self.ready = false;
         self.halted = false;
+        self.untrusted = false;
         self.rotation_owed = false;
         self.sign_in_reported = false;
         self.pending = 0;
@@ -213,7 +224,9 @@ impl NetWorker {
                 Err(error) => {
                     self.status(SyncStatus::Halted(error.to_string()));
                     self.halted = true;
-                    self.report(NetReport::Connected { online: false });
+                    self.report(NetReport::Connected {
+                        offline: Some(VaultError::OfflineAndEmpty),
+                    });
                     return;
                 }
             };
@@ -249,7 +262,7 @@ impl NetWorker {
                 self.ready = true;
                 self.save_device_if_changed();
                 if first {
-                    self.report(NetReport::Connected { online: true });
+                    self.report(NetReport::Connected { offline: None });
                 }
             }
             Err(
@@ -261,19 +274,23 @@ impl NetWorker {
                 self.ready = false;
                 self.report(NetReport::RotationOwed { upgrade });
                 if first {
-                    self.report(NetReport::Connected { online: true });
+                    self.report(NetReport::Connected { offline: None });
                 }
             }
             Err(error) if error.is_untrusted_certificate() => {
                 self.halt_untrusted();
                 if first {
-                    self.report(NetReport::Connected { online: false });
+                    self.report(NetReport::Connected {
+                        offline: Some(VaultError::UntrustedCertificate),
+                    });
                 }
             }
             Err(error) if error.http_status() == Some(0) => {
                 self.status(SyncStatus::Offline);
                 if first {
-                    self.report(NetReport::Connected { online: false });
+                    self.report(NetReport::Connected {
+                        offline: Some(VaultError::OfflineAndEmpty),
+                    });
                 }
             }
             Err(error) => {
@@ -286,7 +303,23 @@ impl NetWorker {
     /// plain "offline" would hide why.
     fn halt_untrusted(&mut self) {
         self.halted = true;
-        self.status(SyncStatus::Halted(UNTRUSTED_CERTIFICATE.into()));
+        self.untrusted = true;
+        self.status(SyncStatus::Untrusted);
+    }
+
+    /// Builds the client again with the certificate now trusted. Only a halt
+    /// for that certificate is lifted: the others were not about trust.
+    fn trust(&mut self) -> Result<bool, VaultError> {
+        let Some(client) = self.client.as_mut() else {
+            return Err(VaultError::NotUnlocked);
+        };
+        client.set_pinned_certificate(self.config.pinned_certificate.get())?;
+        if !self.untrusted {
+            return Ok(false);
+        }
+        self.untrusted = false;
+        self.halted = false;
+        Ok(true)
     }
 
     fn sign_in_failed(&mut self, error: &ClientError) {

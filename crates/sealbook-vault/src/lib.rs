@@ -116,6 +116,8 @@ pub enum VaultError {
     UnreadReferences(u64),
     #[error("you are offline and nothing is saved on this device yet")]
     OfflineAndEmpty,
+    #[error("this device does not trust the server's certificate, and nothing is saved on this device yet")]
+    UntrustedCertificate,
     #[error("the server could not be reached; some changes are still waiting to be sent")]
     NotSynced,
     #[error("syncing has stopped on this device, so it cannot add another one")]
@@ -140,6 +142,10 @@ pub enum SyncStatus {
     /// Sync stopped and will not resume on its own: a manifest check failed, or
     /// the server speaks another protocol. The message says what.
     Halted(String),
+    /// Sync stopped because the server's certificate is not one this device
+    /// trusts. [`VaultHandle::trust_certificate`] carries on once a person has
+    /// accepted the new one.
+    Untrusted,
 }
 
 #[derive(Clone, Debug)]
@@ -353,6 +359,10 @@ pub(crate) enum Command {
         password: Zeroizing<String>,
         reply: oneshot::Sender<Result<(), VaultError>>,
     },
+    TrustCertificate {
+        pinned: Option<rustls_pki_types::CertificateDer<'static>>,
+        reply: oneshot::Sender<Result<(), VaultError>>,
+    },
     KeyChange {
         change: KeyChange,
         reply: oneshot::Sender<Result<KeyChanged, VaultError>>,
@@ -472,6 +482,17 @@ impl VaultHandle {
             password: Zeroizing::new(password),
             reply,
         })
+    }
+
+    /// Trusts `pinned` for the server from now on, or the public authorities
+    /// alone for `None`, and carries on syncing if an untrusted certificate
+    /// stopped it. The session is kept, so no password is needed unless it has
+    /// expired, which [`VaultEvent::SignInNeeded`] then says.
+    pub fn trust_certificate(
+        &self,
+        pinned: Option<rustls_pki_types::CertificateDer<'static>>,
+    ) -> Reply<Result<(), VaultError>> {
+        self.ask(|reply| Command::TrustCertificate { pinned, reply })
     }
 
     /// Whether `password` is this account's, checked on this device. For

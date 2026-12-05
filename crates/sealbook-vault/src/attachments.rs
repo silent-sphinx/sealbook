@@ -133,6 +133,11 @@ pub(crate) enum AttachmentCommand {
         pinned: Option<rustls_pki_types::CertificateDer<'static>>,
     },
     End,
+    /// The certificate to trust has changed: the next request builds a client
+    /// that trusts the new one.
+    Trust {
+        pinned: Option<rustls_pki_types::CertificateDer<'static>>,
+    },
     Fetch {
         reference: Box<UploadedAttachment>,
         reply: oneshot::Sender<Result<Vec<u8>, VaultError>>,
@@ -193,6 +198,12 @@ pub(crate) async fn run(mut commands: mpsc::UnboundedReceiver<AttachmentCommand>
                 }
             }
             AttachmentCommand::End => live = None,
+            AttachmentCommand::Trust { pinned } => {
+                if let Some(live) = live.as_mut() {
+                    live.client = None;
+                    live.pinned = pinned;
+                }
+            }
             AttachmentCommand::Fetch { reference, reply } => {
                 let result = match live.as_mut() {
                     Some(live) => fetch(live, &reference).await,
