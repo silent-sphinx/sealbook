@@ -22,6 +22,7 @@ use sealbook_protocol::{
 use tokio::sync::{mpsc, oneshot};
 use zeroize::Zeroizing;
 
+use crate::attachment_sweep;
 use crate::attachments::{AttachmentCache, AttachmentCommand, DEFAULT_BUDGET};
 use crate::edits::{now_rfc3339, Editor, NotebookEdit};
 use crate::model::{ChangeSet, VaultModel};
@@ -32,8 +33,8 @@ use crate::store::{
 };
 use crate::trash;
 use crate::{
-    Command, EditContext, EventSink, KeyChange, KeyChanged, SyncStatus, VaultConfig, VaultError,
-    VaultEvent,
+    AccountRequest, Command, EditContext, EventSink, KeyChange, KeyChanged, SyncStatus,
+    VaultConfig, VaultError, VaultEvent,
 };
 
 /// The copies the NetWorker plans a round from.
@@ -70,9 +71,10 @@ pub(crate) enum NetReport {
     /// The device record changed (a new session token, a pinned roster).
     Device(Box<LocalState>),
     Status(SyncStatus),
-    /// The first sign-in of an unlock finished: online, or not.
+    /// The first sign-in of an unlock finished. `offline` is why it did not
+    /// reach the server, for an unlock with nothing saved to open meanwhile.
     Connected {
-        online: bool,
+        offline: Option<VaultError>,
     },
     SignInNeeded,
     RotationOwed {
@@ -81,6 +83,12 @@ pub(crate) enum NetReport {
     /// The model was just read whole: queue the deletes for expired trash.
     SweepTrash {
         reply: oneshot::Sender<Result<usize, VaultError>>,
+    },
+    /// The vault was just read whole: the attachment ids it names, recording
+    /// the sweep as made.
+    AttachmentReferences {
+        now_secs: i64,
+        reply: oneshot::Sender<Result<Vec<uuid::Uuid>, VaultError>>,
     },
     /// Edits are held back while a key change runs.
     Block(bool),
@@ -217,14 +225,32 @@ impl Actor {
                     let _ = reply.send(Err(VaultError::NotUnlocked));
                 }
             }
-            Command::KeyChange { change, reply } => self.key_change(change, reply),
-            Command::Account(request) => {
+            Command::TrustCertificate { pinned, reply } => {
+                self.config.pinned_certificate.set(pinned.clone());
                 if self.session.is_some() {
-                    let _ = self.net.send(NetCommand::Account(request));
+                    let _ = self.attachments.send(AttachmentCommand::Trust { pinned });
+                    let _ = self.net.send(NetCommand::Trust { reply });
                 } else {
-                    request.fail(VaultError::NotUnlocked);
+                    let _ = reply.send(Ok(()));
                 }
             }
+            Command::KeyChange { change, reply } => self.key_change(change, reply),
+            Command::Account(request) => match &self.session {
+                None => request.fail(VaultError::NotUnlocked),
+                Some(session) => match request {
+                    AccountRequest::SweepAttachments { reply }
+                        if !attachment_sweep::due(
+                            session.store.path(),
+                            jiff::Timestamp::now().as_second(),
+                        ) =>
+                    {
+                        let _ = reply.send(Ok(None));
+                    }
+                    request => {
+                        let _ = self.net.send(NetCommand::Account(request));
+                    }
+                },
+            },
             Command::Attachment(command) => {
                 if self.session.is_some() {
                     let _ = self.attachments.send(command);
@@ -518,6 +544,15 @@ impl Actor {
         Ok(purged.load(Ordering::Relaxed))
     }
 
+    fn attachment_references(&self, now_secs: i64) -> Result<Vec<uuid::Uuid>, VaultError> {
+        let session = self.session.as_ref().ok_or(VaultError::NotUnlocked)?;
+        let ids = attachment_sweep::referenced(&session.vault, &session.outbox)
+            .map_err(VaultError::UnreadReferences)?;
+        attachment_sweep::mark_swept(session.store.path(), now_secs)
+            .map_err(|error| StoreError::io("record the attachment sweep", error))?;
+        Ok(ids)
+    }
+
     fn key_change(
         &mut self,
         change: KeyChange,
@@ -575,16 +610,17 @@ impl Actor {
                 }
             }
             NetReport::Status(status) => self.emit(VaultEvent::Sync(status)),
-            NetReport::Connected { online } => {
+            NetReport::Connected { offline } => {
                 if let Some(session) = self.session.as_mut() {
                     if let Some(reply) = session.unlock_reply.take() {
-                        let _ = reply.send(if online {
-                            Ok(session.account.clone())
-                        } else {
-                            Err(VaultError::OfflineAndEmpty)
-                        });
-                        if !online {
-                            self.lock();
+                        match offline {
+                            None => {
+                                let _ = reply.send(Ok(session.account.clone()));
+                            }
+                            Some(error) => {
+                                let _ = reply.send(Err(error));
+                                self.lock();
+                            }
                         }
                     }
                 }
@@ -609,6 +645,9 @@ impl Actor {
             }
             NetReport::SweepTrash { reply } => {
                 let _ = reply.send(self.sweep_trash());
+            }
+            NetReport::AttachmentReferences { now_secs, reply } => {
+                let _ = reply.send(self.attachment_references(now_secs));
             }
             NetReport::Block(on) => {
                 if let Some(session) = self.session.as_mut() {

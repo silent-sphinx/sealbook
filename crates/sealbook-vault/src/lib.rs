@@ -15,6 +15,7 @@
 //! [`VaultHandle::spawn`], which the host forwards with
 //! `slint::invoke_from_event_loop`.
 
+pub mod attachment_sweep;
 pub mod attachments;
 pub mod calendar;
 pub mod edits;
@@ -109,10 +110,14 @@ pub enum VaultError {
     AlreadyUnlocked,
     #[error("the vault is busy with a key change; try again in a moment")]
     EditsBlocked,
-    #[error("{0} item(s) cannot be opened on this device, so the trash was left alone")]
+    #[error("{0} item(s) cannot be opened on this device, so nothing was deleted")]
     Unopened(u64),
+    #[error("{0} photo or file reference(s) could not be read, so no stored files were deleted")]
+    UnreadReferences(u64),
     #[error("you are offline and nothing is saved on this device yet")]
     OfflineAndEmpty,
+    #[error("this device does not trust the server's certificate, and nothing is saved on this device yet")]
+    UntrustedCertificate,
     #[error("the server could not be reached; some changes are still waiting to be sent")]
     NotSynced,
     #[error("syncing has stopped on this device, so it cannot add another one")]
@@ -137,6 +142,10 @@ pub enum SyncStatus {
     /// Sync stopped and will not resume on its own: a manifest check failed, or
     /// the server speaks another protocol. The message says what.
     Halted(String),
+    /// Sync stopped because the server's certificate is not one this device
+    /// trusts. [`VaultHandle::trust_certificate`] carries on once a person has
+    /// accepted the new one.
+    Untrusted,
 }
 
 #[derive(Clone, Debug)]
@@ -247,6 +256,9 @@ pub(crate) enum AccountRequest {
     SweepTrash {
         reply: oneshot::Sender<Result<usize, VaultError>>,
     },
+    SweepAttachments {
+        reply: oneshot::Sender<Result<Option<usize>, VaultError>>,
+    },
     PairRespond {
         code: Zeroizing<String>,
         reply: oneshot::Sender<Result<Uuid, VaultError>>,
@@ -273,6 +285,7 @@ impl AccountRequest {
             Self::Import { reply, .. } => drop(reply.send(Err(error))),
             Self::Delete { reply, .. } => drop(reply.send(Err(error))),
             Self::SweepTrash { reply } => drop(reply.send(Err(error))),
+            Self::SweepAttachments { reply } => drop(reply.send(Err(error))),
             Self::PairRespond { reply, .. } => drop(reply.send(Err(error))),
             Self::PairPoll { reply, .. } => drop(reply.send(Err(error))),
             Self::PairApprove { reply, .. } => drop(reply.send(Err(error))),
@@ -344,6 +357,10 @@ pub(crate) enum Command {
     Focus,
     Reconnect {
         password: Zeroizing<String>,
+        reply: oneshot::Sender<Result<(), VaultError>>,
+    },
+    TrustCertificate {
+        pinned: Option<rustls_pki_types::CertificateDer<'static>>,
         reply: oneshot::Sender<Result<(), VaultError>>,
     },
     KeyChange {
@@ -467,6 +484,17 @@ impl VaultHandle {
         })
     }
 
+    /// Trusts `pinned` for the server from now on, or the public authorities
+    /// alone for `None`, and carries on syncing if an untrusted certificate
+    /// stopped it. The session is kept, so no password is needed unless it has
+    /// expired, which [`VaultEvent::SignInNeeded`] then says.
+    pub fn trust_certificate(
+        &self,
+        pinned: Option<rustls_pki_types::CertificateDer<'static>>,
+    ) -> Reply<Result<(), VaultError>> {
+        self.ask(|reply| Command::TrustCertificate { pinned, reply })
+    }
+
     /// Whether `password` is this account's, checked on this device. For
     /// steps such as an export that should not take one click on a session
     /// someone else is sitting at. False while locked.
@@ -549,6 +577,19 @@ impl VaultHandle {
     /// something about to go.
     pub fn sweep_trash(&self) -> Reply<Result<usize, VaultError>> {
         self.ask(|reply| Command::Account(AccountRequest::SweepTrash { reply }))
+    }
+
+    /// Deletes at the server the stored photos and files no note or contact
+    /// names any more, trashed ones included, at most once a day per device and
+    /// account. Answers `None` when the last sweep was under a day ago, else how
+    /// many were deleted. Core keeps anything uploaded in the last two days,
+    /// since an upload is stored before the item that names it.
+    ///
+    /// Reads like [`Self::sweep_trash`]: offline is [`VaultError::NotSynced`],
+    /// an item this device cannot open is [`VaultError::Unopened`], and an
+    /// attachment entry it cannot read is [`VaultError::UnreadReferences`].
+    pub fn sweep_attachments(&self) -> Reply<Result<Option<usize>, VaultError>> {
+        self.ask(|reply| Command::Account(AccountRequest::SweepAttachments { reply }))
     }
 
     /// Deletes the account from the server. The saved copy on this device stays:

@@ -109,6 +109,22 @@ impl SealbookClient {
         })
     }
 
+    /// Trusts `pinned` from the next request on, keeping the session and keys,
+    /// for a server whose certificate a person has just accepted.
+    pub fn set_pinned_certificate(
+        &mut self,
+        pinned: Option<CertificateDer<'static>>,
+    ) -> Result<(), ClientError> {
+        let https = self
+            .state
+            .as_ref()
+            .is_some_and(|state| state.server.starts_with("https://"));
+        if https {
+            self.http = https_client(pinned, true)?;
+        }
+        Ok(())
+    }
+
     pub fn collection_key(&self) -> Option<&CollectionKey> {
         self.collection_key.as_ref()
     }
