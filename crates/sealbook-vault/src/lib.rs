@@ -15,6 +15,7 @@
 //! [`VaultHandle::spawn`], which the host forwards with
 //! `slint::invoke_from_event_loop`.
 
+pub mod attachment_sweep;
 pub mod attachments;
 pub mod calendar;
 pub mod edits;
@@ -109,8 +110,10 @@ pub enum VaultError {
     AlreadyUnlocked,
     #[error("the vault is busy with a key change; try again in a moment")]
     EditsBlocked,
-    #[error("{0} item(s) cannot be opened on this device, so the trash was left alone")]
+    #[error("{0} item(s) cannot be opened on this device, so nothing was deleted")]
     Unopened(u64),
+    #[error("{0} photo or file reference(s) could not be read, so no stored files were deleted")]
+    UnreadReferences(u64),
     #[error("you are offline and nothing is saved on this device yet")]
     OfflineAndEmpty,
     #[error("the server could not be reached; some changes are still waiting to be sent")]
@@ -247,6 +250,9 @@ pub(crate) enum AccountRequest {
     SweepTrash {
         reply: oneshot::Sender<Result<usize, VaultError>>,
     },
+    SweepAttachments {
+        reply: oneshot::Sender<Result<Option<usize>, VaultError>>,
+    },
     PairRespond {
         code: Zeroizing<String>,
         reply: oneshot::Sender<Result<Uuid, VaultError>>,
@@ -273,6 +279,7 @@ impl AccountRequest {
             Self::Import { reply, .. } => drop(reply.send(Err(error))),
             Self::Delete { reply, .. } => drop(reply.send(Err(error))),
             Self::SweepTrash { reply } => drop(reply.send(Err(error))),
+            Self::SweepAttachments { reply } => drop(reply.send(Err(error))),
             Self::PairRespond { reply, .. } => drop(reply.send(Err(error))),
             Self::PairPoll { reply, .. } => drop(reply.send(Err(error))),
             Self::PairApprove { reply, .. } => drop(reply.send(Err(error))),
@@ -549,6 +556,19 @@ impl VaultHandle {
     /// something about to go.
     pub fn sweep_trash(&self) -> Reply<Result<usize, VaultError>> {
         self.ask(|reply| Command::Account(AccountRequest::SweepTrash { reply }))
+    }
+
+    /// Deletes at the server the stored photos and files no note or contact
+    /// names any more, trashed ones included, at most once a day per device and
+    /// account. Answers `None` when the last sweep was under a day ago, else how
+    /// many were deleted. Core keeps anything uploaded in the last two days,
+    /// since an upload is stored before the item that names it.
+    ///
+    /// Reads like [`Self::sweep_trash`]: offline is [`VaultError::NotSynced`],
+    /// an item this device cannot open is [`VaultError::Unopened`], and an
+    /// attachment entry it cannot read is [`VaultError::UnreadReferences`].
+    pub fn sweep_attachments(&self) -> Reply<Result<Option<usize>, VaultError>> {
+        self.ask(|reply| Command::Account(AccountRequest::SweepAttachments { reply }))
     }
 
     /// Deletes the account from the server. The saved copy on this device stays:

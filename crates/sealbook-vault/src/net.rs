@@ -522,6 +522,10 @@ impl NetWorker {
                 let result = self.sweep_trash().await;
                 let _ = reply.send(result);
             }
+            AccountRequest::SweepAttachments { reply } => {
+                let result = self.sweep_attachments().await.map(Some);
+                let _ = reply.send(result);
+            }
             AccountRequest::Delete { password, reply } => {
                 let result = self.delete(password).await;
                 let _ = reply.send(result);
@@ -653,6 +657,28 @@ impl NetWorker {
     }
 
     async fn sweep_trash(&mut self) -> Result<usize, VaultError> {
+        self.read_all_for_sweep().await?;
+        let (reply, receiver) = oneshot::channel();
+        self.report(NetReport::SweepTrash { reply });
+        receiver.await.map_err(|_| VaultError::Gone)?
+    }
+
+    async fn sweep_attachments(&mut self) -> Result<usize, VaultError> {
+        self.read_all_for_sweep().await?;
+        let now_secs = jiff::Timestamp::now().as_second();
+        let (reply, receiver) = oneshot::channel();
+        self.report(NetReport::AttachmentReferences { now_secs, reply });
+        let referenced = receiver.await.map_err(|_| VaultError::Gone)??;
+        let client = self.client.as_ref().ok_or(VaultError::NotUnlocked)?;
+        Ok(client
+            .sweep_orphaned_attachments(&referenced, now_secs)
+            .await?)
+    }
+
+    /// Sends what is waiting and reads the whole vault again, so a sweep never
+    /// deletes on the word of a stale copy. An item this device cannot open may
+    /// hold anything, so its presence stops the sweep.
+    async fn read_all_for_sweep(&mut self) -> Result<(), VaultError> {
         if self.halted || self.rotation_owed {
             return Err(VaultError::NotSynced);
         }
@@ -667,9 +693,7 @@ impl NetWorker {
         if unopened > 0 {
             return Err(VaultError::Unopened(unopened));
         }
-        let (reply, receiver) = oneshot::channel();
-        self.report(NetReport::SweepTrash { reply });
-        receiver.await.map_err(|_| VaultError::Gone)?
+        Ok(())
     }
 
     async fn export(&mut self) -> Result<AccountExport, VaultError> {

@@ -61,7 +61,7 @@ pub enum StoreError {
 }
 
 impl StoreError {
-    fn io(what: impl Into<String>, source: std::io::Error) -> Self {
+    pub(crate) fn io(what: impl Into<String>, source: std::io::Error) -> Self {
         Self::Io {
             what: what.into(),
             source,
@@ -465,7 +465,7 @@ impl Store {
     }
 
     /// The account's folder, for what the store does not hold itself (the
-    /// attachment cache, `prefs.json`).
+    /// attachment cache and its sweep stamp, `prefs.json`).
     pub fn path(&self) -> &Path {
         &self.dir
     }

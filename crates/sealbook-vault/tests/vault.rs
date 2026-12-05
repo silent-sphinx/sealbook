@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 
 use sealbook_client::{ClientError, JoinPairing, LocalState, PairJoinPoll, SealbookClient};
 use sealbook_core::{
-    trash_restore_write, CoreContactDraft, CoreContactProfile, CoreDeviceKind, CoreNoteDraft,
-    CorePayloadKind, CoreProfilePerson, CoreTaskDraft, CoreTaskListDraft, PairRefusal,
+    trash_restore_write, CoreContactDraft, CoreContactProfile, CoreDeviceKind, CoreNoteAttachment,
+    CoreNoteDraft, CorePayloadKind, CoreProfilePerson, CoreTaskDraft, CoreTaskListDraft,
+    PairRefusal,
 };
 use sealbook_protocol::DEFAULT_NOTEBOOK_ID;
 use sealbook_vault::edits::new_id;
@@ -1213,6 +1214,150 @@ async fn the_sweep_deletes_nothing_offline() {
     server.stop();
     assert!(device.handle.sweep_trash().await.unwrap().is_err());
     assert!(device.model().await.get(&id).is_some());
+}
+
+/// Uploads `data` and answers the entry a note would carry for it.
+async fn upload_photo(device: &Device, data: Vec<u8>) -> CoreNoteAttachment {
+    let uploaded = device
+        .handle
+        .upload_attachment(data)
+        .await
+        .unwrap()
+        .expect("upload");
+    CoreNoteAttachment {
+        id: uploaded.attachment_id.to_string(),
+        filename: "photo.jpg".into(),
+        mime_type: "image/jpeg".into(),
+        byte_size: uploaded.byte_size,
+        adk: uploaded.key_b64,
+        content_hash: uploaded.content_hash_b64,
+        chunk_size: uploaded.chunk_size,
+        chunk_count: uploaded.chunk_count,
+        ..CoreNoteAttachment::default()
+    }
+}
+
+/// The ids of the attachments the server holds, after making every one older
+/// than the grace core gives a fresh upload.
+async fn age_attachments(server: &Server) -> Vec<String> {
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", server.db.display()))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE attachments SET created_at = created_at - ?")
+        .bind(3 * 24 * 60 * 60_i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut ids: Vec<String> = sqlx::query_scalar("SELECT attachment_id FROM attachments")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    ids.sort();
+    ids
+}
+
+async fn stored_attachments(server: &Server) -> Vec<String> {
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", server.db.display()))
+        .await
+        .unwrap();
+    let mut ids: Vec<String> = sqlx::query_scalar("SELECT attachment_id FROM attachments")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    ids.sort();
+    ids
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_attachment_sweep_deletes_only_unnamed_photos_and_then_waits_a_day() {
+    let server = Server::start().await;
+    let (_, state) = register(&server, "photo-sweep").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+
+    let kept = upload_photo(&device, vec![1; 1000]).await;
+    let in_trash = upload_photo(&device, vec![2; 1000]).await;
+    let orphan = upload_photo(&device, vec![3; 1000]).await;
+    let (shown_id, binned_id) = (new_id(), new_id());
+    let (shown, binned) = (shown_id.clone(), binned_id.clone());
+    let (kept_entry, trash_entry) = (kept.clone(), in_trash.clone());
+    device
+        .handle
+        .edit(move |cx| {
+            let mut first = note("Shown", "");
+            first.attachments = vec![kept_entry];
+            let mut second = note("Binned", "");
+            second.attachments = vec![trash_entry];
+            Ok(vec![
+                cx.editor.note(&shown, &first)?,
+                cx.editor.note(&binned, &second)?,
+            ])
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    device.settled().await;
+    let bin = binned_id.clone();
+    device
+        .handle
+        .edit(move |cx| {
+            Ok(trash::trash(&cx.editor, cx.model, &bin, LONG_AGO)?
+                .into_iter()
+                .collect())
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    device.settled().await;
+    assert_eq!(age_attachments(&server).await.len(), 3);
+
+    assert_eq!(
+        device.handle.sweep_attachments().await.unwrap().unwrap(),
+        Some(1)
+    );
+    let mut left = vec![kept.id, in_trash.id];
+    left.sort();
+    assert_eq!(stored_attachments(&server).await, left);
+    assert!(!left.contains(&orphan.id));
+
+    // A day has not passed, so nothing is asked of the server.
+    upload_photo(&device, vec![4; 1000]).await;
+    age_attachments(&server).await;
+    assert_eq!(
+        device.handle.sweep_attachments().await.unwrap().unwrap(),
+        None
+    );
+    assert_eq!(stored_attachments(&server).await.len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_attachment_sweep_deletes_nothing_offline_and_tries_again_once_back() {
+    let mut server = Server::start().await;
+    let (_, state) = register(&server, "photo-offline").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    upload_photo(&device, vec![5; 1000]).await;
+    age_attachments(&server).await;
+
+    server.stop();
+    assert!(device.handle.sweep_attachments().await.unwrap().is_err());
+    server.restart().await;
+    let mut swept = None;
+    for _ in 0..50 {
+        if let Ok(result) = device.handle.sweep_attachments().await.unwrap() {
+            swept = result;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        swept,
+        Some(1),
+        "the failed try did not count as the day's sweep"
+    );
+    assert!(stored_attachments(&server).await.is_empty());
 }
 
 /// A device asking to join, driven by hand while the vault approves it.
