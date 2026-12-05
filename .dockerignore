@@ -3,6 +3,10 @@
 .vscode
 target
 tls
+secrets
+blobs
+keys
+snapshot
 *.db
 *.db-*
 *.db.*

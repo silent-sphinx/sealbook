@@ -23,8 +23,14 @@ device and the server only ever sees ciphertext.
 git clone https://github.com/silent-sphinx/sealbook.git
 cd sealbook
 docker build -t sealbook:local .
+mkdir -p secrets && (umask 077 && openssl rand -hex 32 > secrets/storage.key)
+chmod 400 secrets/storage.key && sudo chown 10001 secrets/storage.key
 docker compose up -d
 ```
+
+`secrets/storage.key` encrypts attachment files on the server. Create it once and
+keep a copy somewhere safe, such as a password manager (`sudo cat` shows it):
+attachments cannot be recovered without it.
 
 ### TLS certificates
 
