@@ -36,8 +36,8 @@ use sealbook_protocol::{
     AccountChallengeResponse, AttachmentListEntry, AttachmentMetaResponse, AttachmentOpAuth,
     CommitAttachmentResponse, CreateAttachmentRequest, CreateAttachmentResponse, ErrorBody,
     ListAttachmentsResponse, ATTACHMENT_CHUNK_SIZE, ATTACHMENT_CHUNK_TAG_LEN,
-    ATTACHMENT_STATE_COMMITTED, ATTACHMENT_STATE_PENDING, ATTACHMENT_UPLOAD_HEADER,
-    MAX_PADDED_ATTACHMENT_SIZE,
+    ATTACHMENT_STATE_COMMITTED, ATTACHMENT_STATE_PENDING, ATTACHMENT_SWEEP_HEADER,
+    ATTACHMENT_SWEEP_VERSION, ATTACHMENT_UPLOAD_HEADER, MAX_PADDED_ATTACHMENT_SIZE,
 };
 
 use crate::account::authorise_account_op;
@@ -89,6 +89,37 @@ fn presented_secret_hash(headers: &HeaderMap) -> Option<Vec<u8>> {
 fn storage_error(error: impl std::fmt::Display) -> (StatusCode, Json<ErrorBody>) {
     tracing::error!(%error, "the attachment store failed");
     err(StatusCode::INTERNAL_SERVER_ERROR, "attachment storage")
+}
+
+/// The orphan sweep a request says its client runs, 1 when it says nothing.
+fn sweep_version(headers: &HeaderMap) -> i64 {
+    headers
+        .get(ATTACHMENT_SWEEP_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1)
+}
+
+/// Raises the account's sweep floor to `version`. It never goes down, so an
+/// older client cannot reopen the listing to itself. Capped at the version this
+/// build knows, so a stray header cannot lock every client out.
+async fn raise_sweep_floor<'e>(
+    db: impl sqlx::Executor<'e, Database = Sqlite>,
+    account_id: &str,
+    version: i64,
+) -> Result<(), (StatusCode, Json<ErrorBody>)> {
+    let version = version.min(ATTACHMENT_SWEEP_VERSION);
+    sqlx::query(
+        "UPDATE accounts SET attachment_sweep_floor = ?
+         WHERE id = ? AND attachment_sweep_floor < ?",
+    )
+    .bind(version)
+    .bind(account_id)
+    .bind(version)
+    .execute(db)
+    .await
+    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    Ok(())
 }
 
 /// Whether the session owns the collection, as a plain existence check. Unlike
@@ -251,6 +282,7 @@ pub(crate) async fn create_attachment(
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
     owns_collection(&mut tx, &session.account_id, collection_id).await?;
+    raise_sweep_floor(&mut *tx, &session.account_id, sweep_version(&headers)).await?;
 
     let existing: Option<String> = sqlx::query_scalar(
         "SELECT state FROM attachments
@@ -834,6 +866,22 @@ pub(crate) async fn list_attachments(
 ) -> Result<Json<ListAttachmentsResponse>, (StatusCode, Json<ErrorBody>)> {
     let session = require_session(&state, &headers).await?;
     require_read_budget(&state, "attachment-list", &session.account_id).await?;
+
+    // The listing is only for sweeping. A client whose sweep reads fewer kinds
+    // than another on this account would delete files the other still uses.
+    let version = sweep_version(&headers);
+    let floor: i64 = sqlx::query_scalar("SELECT attachment_sweep_floor FROM accounts WHERE id = ?")
+        .bind(&session.account_id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    if version < floor {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "sweep-outdated: update this app before it can clean up attachments",
+        ));
+    }
+    raise_sweep_floor(&state.db, &session.account_id, version).await?;
 
     // Ids and age only. The server is content-blind, so it cannot know which
     // attachments a note still references: the orphan sweep is the client's,

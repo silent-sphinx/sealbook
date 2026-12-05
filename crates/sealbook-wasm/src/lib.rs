@@ -1948,14 +1948,17 @@ pub fn core_attachment_create_request(
     plan: Ts<AttachmentPlan>,
     challenge_body: &str,
 ) -> Result<Ts<HttpRequest>, JsError> {
-    Ok(sealbook_core::attachment_create_request(
+    let mut request = sealbook_core::attachment_create_request(
         &state.to_rust()?,
         parse_uuid(collection_id)?,
         &plan.to_rust()?,
         challenge_body,
     )
-    .map_err(core_err)?
-    .into_ts()?)
+    .map_err(core_err)?;
+    request
+        .headers
+        .retain(|header| header.name != sealbook_protocol::ATTACHMENT_SWEEP_HEADER);
+    Ok(request.into_ts()?)
 }
 
 /// The challenge an attachment create, commit or delete is signed over.
@@ -2136,7 +2139,13 @@ pub fn core_attachment_sweep_request(
     collection_id: &str,
     cursor: Ts<SweepCursor>,
 ) -> Result<Ts<HttpRequest>, JsError> {
-    Ok(sealbook_core::sweep_request(parse_uuid(collection_id)?, &cursor.to_rust()?).into_ts()?)
+    let mut request = sealbook_core::sweep_request(parse_uuid(collection_id)?, &cursor.to_rust()?);
+    // The web client's sweep reads only notes and contacts, so it must not claim
+    // to read every kind.
+    request
+        .headers
+        .retain(|header| header.name != sealbook_protocol::ATTACHMENT_SWEEP_HEADER);
+    Ok(request.into_ts()?)
 }
 
 /// One page of the listing, and where to ask next. `next` is absent once the

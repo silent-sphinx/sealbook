@@ -131,6 +131,7 @@ pub(crate) fn cors_layer() -> CorsLayer {
             header::AUTHORIZATION,
             header::CONTENT_TYPE,
             nonce_header.clone(),
+            HeaderName::from_static(sealbook_protocol::ATTACHMENT_SWEEP_HEADER),
         ])
         .expose_headers([nonce_header])
         .max_age(Duration::from_secs(600))

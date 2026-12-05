@@ -976,3 +976,25 @@ fn regenerate() {
     )
     .unwrap();
 }
+
+#[test]
+fn a_record_is_found_in_any_kind_of_payload() {
+    let id = uuid::Uuid::from_u128(1);
+    let other = uuid::Uuid::from_u128(2);
+    let raw = serde_json::json!({
+        "file": {"id": id.to_string(), "adk": "k", "chunkCount": 1},
+        "preview": {"id": other.to_string(), "adk": "k", "chunkCount": 1},
+    })
+    .to_string();
+    let found = sealbook_core::attachment_references("application/sealbook.future+json", &raw);
+    assert_eq!(found.ids, vec![id, other]);
+    assert_eq!(found.unread, 0);
+}
+
+#[test]
+fn a_listing_and_a_create_say_which_sweep_this_build_runs() {
+    let request = sealbook_core::sweep_request(uuid::Uuid::nil(), &sealbook_core::sweep_start());
+    assert!(request.headers.iter().any(|header| {
+        header.name == sealbook_protocol::ATTACHMENT_SWEEP_HEADER && header.value == "2"
+    }));
+}

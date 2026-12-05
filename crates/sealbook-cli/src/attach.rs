@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, bail, Context, Result};
 use clap::Subcommand;
 use sealbook_client::{
-    attachment_limits, contact_parse, contact_write, note_parse, note_write, sweep_orphans,
-    CoreNoteAttachment, CoreNoteDraft, SealbookClient, UploadedAttachment,
+    attachment_limits, attachment_references, contact_parse, contact_write, note_parse, note_write,
+    sweep_orphans, CoreNoteAttachment, CoreNoteDraft, SealbookClient, UploadedAttachment,
 };
 use uuid::Uuid;
 
@@ -57,7 +57,7 @@ pub enum AttachCommand {
         #[arg(long)]
         id: Uuid,
     },
-    /// Delete stored attachments that no note or contact refers to any more.
+    /// Delete stored attachments that nothing in the vault refers to any more.
     ///
     /// Only those older than the server's grace period are touched, so an
     /// upload in progress is safe.
@@ -117,6 +117,29 @@ pub async fn owners(client: &mut SealbookClient) -> Result<Vec<Owner>> {
         });
     }
     Ok(out)
+}
+
+/// Every attachment named by any live object, whatever its kind. A sweep must
+/// not run on a partial answer.
+async fn referenced(client: &mut SealbookClient) -> Result<Vec<Uuid>> {
+    let vault = client.export_objects().await.context("read the vault")?;
+    if vault.unreadable > 0 {
+        bail!(
+            "{} object(s) could not be opened and may refer to attachments: nothing was swept",
+            vault.unreadable
+        );
+    }
+    let mut ids = Vec::new();
+    let mut unread = 0;
+    for object in vault.objects {
+        let found = attachment_references(&object.content_type, &object.payload);
+        ids.extend(found.ids);
+        unread += found.unread;
+    }
+    if unread > 0 {
+        bail!("{unread} attachment reference(s) could not be read: nothing was swept");
+    }
+    Ok(ids)
 }
 
 fn holder(owners: &[Owner], to: Uuid) -> Result<&Owner> {
@@ -456,12 +479,7 @@ pub async fn run(client: &mut SealbookClient, command: AttachCommand, now: &str)
             );
         }
         AttachCommand::Sweep { dry_run } => {
-            let all = owners(client).await?;
-            let referenced: Vec<Uuid> = all
-                .iter()
-                .flat_map(Owner::attachments)
-                .filter_map(|entry| entry.id.parse().ok())
-                .collect();
+            let referenced = referenced(client).await?;
             if dry_run {
                 let rows = client.list_attachments().await.context("list")?;
                 let orphans = sweep_orphans(&rows, &referenced, now_secs());
