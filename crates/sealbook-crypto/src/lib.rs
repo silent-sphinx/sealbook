@@ -11,6 +11,7 @@ pub mod pairing;
 pub mod phrase;
 pub mod roster;
 pub mod sign;
+pub mod storage;
 pub mod transcript;
 
 pub use aead::{
@@ -51,6 +52,11 @@ pub use sign::{
     generate_device_signing, sign, signing_from_seeds, verify, DeviceSigningPublic,
     DeviceSigningSecrets, DualSignature, ED25519_PUBLIC_KEY_LEN, MLDSA65_PUBLIC_KEY_LEN,
     SIGNING_SEED_LEN,
+};
+pub use storage::{
+    open_blob, seal_blob, seal_blob_with_nonce, unwrap_blob_key, wrap_blob_key,
+    wrap_blob_key_with_nonce, BlobKey, BlobOwner, StorageKey, BLOB_ID_LEN, BLOB_KEY_WRAP_LEN,
+    BLOB_OVERHEAD, STORAGE_KEY_LEN,
 };
 pub use transcript::{
     account_op_transcript, attachment_op_payload, content_digest, delete_account_payload,
