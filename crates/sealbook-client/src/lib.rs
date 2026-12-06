@@ -22,7 +22,9 @@ mod sync;
 mod tls;
 mod trash;
 
-pub use attachments::{ChunkSource, TransferProgress, UploadedAttachment};
+pub use attachments::{
+    file_part, verify_download, ChunkSource, SealedChunk, TransferProgress, UploadedAttachment,
+};
 pub use client::SealbookClient;
 pub use error::{ClientError, ManifestError};
 pub use objects::{ExportedObject, ExportedVault, FlushSend, FlushSent};

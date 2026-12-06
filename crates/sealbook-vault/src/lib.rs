@@ -21,6 +21,7 @@ pub mod calendar;
 pub mod edits;
 pub mod model;
 pub mod store;
+pub mod transfers;
 pub mod trash;
 
 mod net;
@@ -126,6 +127,8 @@ pub enum VaultError {
     PairingGone,
     #[error("the server did not answer in time")]
     NoAnswer,
+    #[error("{0}")]
+    File(String),
     #[error("the vault has shut down")]
     Gone,
 }
@@ -173,6 +176,8 @@ pub enum VaultEvent {
     RotationOwed {
         upgrade: bool,
     },
+    /// A drive transfer started, moved on, stopped or finished.
+    Transfer(transfers::TransferInfo),
     /// The vault locked: keys are wiped and the model is empty.
     Locked,
 }
@@ -383,6 +388,7 @@ pub(crate) enum Command {
         reply: oneshot::Sender<Result<Option<Vec<u8>>, VaultError>>,
     },
     Attachment(attachments::AttachmentCommand),
+    Transfer(transfers::TransferCommand),
     /// Wipes keys and the model, keeping the files.
     Lock {
         reply: oneshot::Sender<()>,
@@ -402,6 +408,9 @@ impl VaultHandle {
     /// must not block: forward to the UI thread and return.
     pub fn spawn(config: VaultConfig, sink: EventSink) -> Self {
         let (commands, inbox) = mpsc::unbounded_channel();
+        // Held weakly: a transfer must not keep the vault running once the
+        // host has dropped every handle.
+        let own = commands.downgrade();
         let thread = std::thread::Builder::new()
             .name("sealbook-vault".into())
             .spawn(move || {
@@ -412,7 +421,7 @@ impl VaultHandle {
                 // The client's futures are not `Send` (rotation holds a callback across an
                 // await), so both tasks run on this thread's local set.
                 let local = tokio::task::LocalSet::new();
-                runtime.block_on(local.run_until(state::run(Arc::new(config), sink, inbox)));
+                runtime.block_on(local.run_until(state::run(Arc::new(config), sink, inbox, own)));
             })
             .expect("the vault thread starts");
         Self {
@@ -649,6 +658,76 @@ impl VaultHandle {
             attachments::AttachmentCommand::Delete { id, reply },
         ));
         receiver
+    }
+
+    fn transfer<T>(
+        &self,
+        command: impl FnOnce(oneshot::Sender<T>) -> transfers::TransferCommand,
+    ) -> Reply<T> {
+        self.ask(|reply| Command::Transfer(command(reply)))
+    }
+
+    /// Queues a file for the drive and answers with the transfer's id once it is
+    /// saved to resume. The file is read a chunk at a time, so its size is only
+    /// limited by the server's per-file ceiling. The `DriveFile` is written once
+    /// the bytes are stored, and an upload cut short resumes after a restart.
+    pub fn drive_upload(&self, request: transfers::DriveUpload) -> Reply<Result<Uuid, VaultError>> {
+        self.transfer(|reply| transfers::TransferCommand::Upload {
+            request: Box::new(request),
+            reply,
+        })
+    }
+
+    /// Resumes a transfer that stopped with an error.
+    pub fn drive_retry(&self, id: Uuid) {
+        let _ = self
+            .commands
+            .send(Command::Transfer(transfers::TransferCommand::Retry { id }));
+    }
+
+    /// Stops a transfer. A cancelled upload gives its place at the server back.
+    pub fn drive_cancel(&self, id: Uuid) {
+        let _ = self
+            .commands
+            .send(Command::Transfer(transfers::TransferCommand::Cancel { id }));
+    }
+
+    /// Saves a file or opens a copy of it: decrypted a chunk at a time and
+    /// checked against its hash before it is given a name, so a failed or
+    /// withheld download leaves nothing behind. Answers with where it landed.
+    pub fn drive_download(
+        &self,
+        name: String,
+        reference: sealbook_client::UploadedAttachment,
+        target: transfers::DownloadTarget,
+    ) -> Reply<Result<PathBuf, VaultError>> {
+        self.transfer(|reply| transfers::TransferCommand::Download {
+            name,
+            reference: Box::new(reference),
+            target,
+            reply,
+        })
+    }
+
+    /// The first `max` bytes of a file for a preview. Every chunk is authentic,
+    /// but the whole file is not checked, so this is never a complete file.
+    pub fn drive_preview(
+        &self,
+        reference: sealbook_client::UploadedAttachment,
+        max: usize,
+    ) -> Reply<Result<Vec<u8>, VaultError>> {
+        self.transfer(|reply| transfers::TransferCommand::Preview {
+            reference: Box::new(reference),
+            max,
+            reply,
+        })
+    }
+
+    /// What the account stores and may store.
+    pub fn attachment_usage(
+        &self,
+    ) -> Reply<Result<sealbook_protocol::AttachmentUsageResponse, VaultError>> {
+        self.transfer(|reply| transfers::TransferCommand::Usage { reply })
     }
 
     /// Keeps the forms the person has open, sealed on this device, so that the

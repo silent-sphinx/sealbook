@@ -1693,3 +1693,324 @@ async fn a_changed_certificate_stops_sync_until_it_is_trusted_then_the_session_c
     assert!(contacts.iter().any(|(_, card)| card.contains("Waiting")));
     server.abort();
 }
+
+fn drive_file_bytes(len: usize) -> Vec<u8> {
+    (0..len).map(|n| (n.wrapping_mul(31) % 253) as u8).collect()
+}
+
+fn drive_files(model: &VaultModel) -> Vec<sealbook_core::CoreDriveFile> {
+    model.drive_files().cloned().collect()
+}
+
+fn upload_request(path: &Path, folder: &str) -> sealbook_vault::transfers::DriveUpload {
+    sealbook_vault::transfers::DriveUpload {
+        path: path.to_path_buf(),
+        folder_id: folder.to_string(),
+        name: None,
+        mime_type: "application/octet-stream".into(),
+        preview: None,
+    }
+}
+
+fn drive_reference(file: &sealbook_core::CoreDriveFile) -> sealbook_client::UploadedAttachment {
+    let entry = file.file.as_ref().expect("a stored file");
+    sealbook_client::UploadedAttachment {
+        attachment_id: entry.id.parse().unwrap(),
+        key_b64: entry.adk.clone(),
+        content_hash_b64: entry.content_hash.clone(),
+        chunk_size: entry.chunk_size,
+        chunk_count: entry.chunk_count,
+        byte_size: entry.byte_size,
+    }
+}
+
+async fn wait_for_drive_files(device: &Device, count: usize) -> Vec<sealbook_core::CoreDriveFile> {
+    let events = device.events.clone();
+    eventually("the drive files to appear", || {
+        events
+            .latest_snapshot()
+            .is_some_and(|(model, _, _)| model.drive_files().count() == count)
+    })
+    .await;
+    drive_files(&*device.model().await)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_account_has_the_root_drive_folder() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "rootfolder").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    let root = sealbook_core::default_drive_folder_id();
+    let model = device.model().await;
+    assert_eq!(
+        model
+            .drive_folders()
+            .filter(|folder| folder.id == root)
+            .count(),
+        1
+    );
+    assert_eq!(model.drive_container("not-a-folder"), root);
+    assert_eq!(model.drive_container(&root), root);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_uploaded_file_syncs_to_another_device_and_exports_whole() {
+    let server = Server::start().await;
+    let (mut owner, state) = register(&server, "driveuser").await;
+    let joiner = pair(&server, &mut owner, "driveuser").await;
+    let a = Device::adopt(state).await;
+    let b = Device::adopt(joiner.state.clone().unwrap()).await;
+    a.settled().await;
+
+    let source = tempfile::tempdir().unwrap();
+    let path = source.path().join("report.bin");
+    let data = drive_file_bytes(9 * 1024 * 1024 + 17);
+    std::fs::write(&path, &data).unwrap();
+
+    let root = sealbook_core::default_drive_folder_id();
+    a.handle
+        .drive_upload(upload_request(&path, &root))
+        .await
+        .unwrap()
+        .expect("queued");
+    let files = wait_for_drive_files(&a, 1).await;
+    assert_eq!(files[0].name, "report.bin");
+    assert_eq!(files[0].folder_id, root);
+    a.settled().await;
+
+    let seen = wait_for_drive_files(&b, 1).await;
+    assert_eq!(seen[0].id, files[0].id);
+    let out = tempfile::tempdir().unwrap();
+    let saved = b
+        .handle
+        .drive_download(
+            seen[0].name.clone(),
+            drive_reference(&seen[0]),
+            sealbook_vault::transfers::DownloadTarget::Export {
+                dir: out.path().to_path_buf(),
+            },
+        )
+        .await
+        .unwrap()
+        .expect("export");
+    assert_eq!(std::fs::read(&saved).unwrap(), data);
+    let leftovers: Vec<_> = std::fs::read_dir(out.path())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    assert_eq!(leftovers.len(), 1, "no partial file is left: {leftovers:?}");
+
+    // A second export does not replace the first.
+    let again = b
+        .handle
+        .drive_download(
+            seen[0].name.clone(),
+            drive_reference(&seen[0]),
+            sealbook_vault::transfers::DownloadTarget::Export {
+                dir: out.path().to_path_buf(),
+            },
+        )
+        .await
+        .unwrap()
+        .expect("second export");
+    assert_ne!(again, saved);
+
+    // Only a sealed copy of the queue is ever kept, and it is gone once done.
+    let dir = sealbook_vault::store::Store::account_dir(a.root.path(), a.account.account_id);
+    assert!(!dir.join("transfers.sbx").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tampered_cached_chunk_is_refused_and_fetched_again() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "cachetamper").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    let source = tempfile::tempdir().unwrap();
+    let path = source.path().join("a.bin");
+    let data = drive_file_bytes(300_000);
+    std::fs::write(&path, &data).unwrap();
+    device
+        .handle
+        .drive_upload(upload_request(
+            &path,
+            &sealbook_core::default_drive_folder_id(),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    let file = wait_for_drive_files(&device, 1).await.remove(0);
+    let out = tempfile::tempdir().unwrap();
+    let export = || {
+        device.handle.drive_download(
+            "a.bin".into(),
+            drive_reference(&file),
+            sealbook_vault::transfers::DownloadTarget::Export {
+                dir: out.path().to_path_buf(),
+            },
+        )
+    };
+    let first = export().await.unwrap().expect("first");
+    assert_eq!(std::fs::read(first).unwrap(), data);
+
+    let cache =
+        sealbook_vault::store::Store::account_dir(device.root.path(), device.account.account_id)
+            .join("drive-cache");
+    let chunk = std::fs::read_dir(
+        std::fs::read_dir(&cache)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path(),
+    )
+    .unwrap()
+    .next()
+    .unwrap()
+    .unwrap()
+    .path();
+    let mut bytes = std::fs::read(&chunk).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    std::fs::write(&chunk, bytes).unwrap();
+    let second = export().await.unwrap().expect("second");
+    assert_eq!(std::fs::read(second).unwrap(), data);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opened_copy_is_private_and_gone_after_a_lock() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "opencopy").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    let source = tempfile::tempdir().unwrap();
+    let path = source.path().join("..secret.txt");
+    std::fs::write(&path, b"hello").unwrap();
+    device
+        .handle
+        .drive_upload(upload_request(
+            &path,
+            &sealbook_core::default_drive_folder_id(),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    let file = wait_for_drive_files(&device, 1).await.remove(0);
+    let opened = device
+        .handle
+        .drive_download(
+            "../../escape.txt".into(),
+            drive_reference(&file),
+            sealbook_vault::transfers::DownloadTarget::Open,
+        )
+        .await
+        .unwrap()
+        .expect("open");
+    let account_dir =
+        sealbook_vault::store::Store::account_dir(device.root.path(), device.account.account_id);
+    assert!(opened.starts_with(account_dir.join("open")));
+    assert_eq!(opened.file_name().unwrap(), "_.._escape.txt");
+    assert_eq!(std::fs::read(&opened).unwrap(), b"hello");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&opened), 0o600);
+        assert_eq!(mode(opened.parent().unwrap()), 0o700);
+    }
+    device.handle.lock().await.unwrap();
+    // The worker wipes on its own thread: wait for it.
+    eventually("the open folder to be wiped", || {
+        !account_dir.join("open").exists()
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upload_cut_short_by_a_lock_finishes_after_the_next_unlock() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "restartdrive").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    let source = tempfile::tempdir().unwrap();
+    let path = source.path().join("big.bin");
+    let data = drive_file_bytes(13 * 1024 * 1024);
+    std::fs::write(&path, &data).unwrap();
+    device
+        .handle
+        .drive_upload(upload_request(
+            &path,
+            &sealbook_core::default_drive_folder_id(),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    device.handle.lock().await.unwrap();
+    let dir =
+        sealbook_vault::store::Store::account_dir(device.root.path(), device.account.account_id);
+    let queued = std::fs::read(dir.join("transfers.sbx")).ok();
+    if let Some(sealed) = &queued {
+        // The queue holds the file's key and path: neither may be readable.
+        let path_text = path.to_string_lossy();
+        assert!(!sealed
+            .windows(path_text.len())
+            .any(|window| window == path_text.as_bytes()));
+    }
+    device
+        .handle
+        .unlock(device.account.clone(), PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("unlock");
+    let files = wait_for_drive_files(&device, 1).await;
+    assert_eq!(files[0].name, "big.bin");
+    let reference = drive_reference(&files[0]);
+    let out = tempfile::tempdir().unwrap();
+    let saved = device
+        .handle
+        .drive_download(
+            "big.bin".into(),
+            reference,
+            sealbook_vault::transfers::DownloadTarget::Export {
+                dir: out.path().to_path_buf(),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(std::fs::read(saved).unwrap(), data);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_file_and_a_folder_are_refused_up_front() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "changedfile").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    let source = tempfile::tempdir().unwrap();
+    let path = source.path().join("moving.bin");
+    std::fs::write(&path, drive_file_bytes(50_000)).unwrap();
+    let missing = source.path().join("nope.bin");
+    let error = device
+        .handle
+        .drive_upload(upload_request(
+            &missing,
+            &sealbook_core::default_drive_folder_id(),
+        ))
+        .await
+        .unwrap()
+        .expect_err("a missing file is refused up front");
+    assert!(matches!(error, VaultError::File(_)), "{error}");
+    let error = device
+        .handle
+        .drive_upload(upload_request(
+            source.path(),
+            &sealbook_core::default_drive_folder_id(),
+        ))
+        .await
+        .unwrap()
+        .expect_err("a folder is not a file");
+    assert!(matches!(error, VaultError::File(_)), "{error}");
+}

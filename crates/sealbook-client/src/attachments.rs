@@ -20,7 +20,7 @@ use crate::{ClientError, SealbookClient};
 /// Everything a later download needs: the key to open the chunks, the hash to
 /// verify them against, and the chunking the server was told. The bytes
 /// themselves live only on the server.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct UploadedAttachment {
     pub attachment_id: Uuid,
     /// Base64url of the 32-byte attachment key, as stored in the record.
@@ -269,19 +269,7 @@ impl SealbookClient {
                 skipped: 0,
             });
         }
-        sealbook_core::attachment_verify(
-            reference.attachment_id,
-            &reference.content_hash_b64,
-            &digests,
-        )?;
-        // The digests cover the padded chunks, so the length is checked only
-        // after they matched.
-        sealbook_core::attachment_read_len(
-            reference.attachment_id,
-            reference.byte_size,
-            decrypted,
-        )?;
-        Ok(())
+        verify_download(reference, &digests, decrypted)
     }
 
     /// One chunk's bytes of the file, for a preview that needs only the start.
@@ -304,23 +292,48 @@ impl SealbookClient {
         reference: &UploadedAttachment,
         index: u32,
     ) -> Result<(Vec<u8>, String), ClientError> {
+        let sealed = self.download_sealed_chunk(reference, index).await?;
+        let plaintext = self.open_sealed_chunk(reference, index, &sealed)?;
+        let digest = sealbook_core::attachment_chunk_digest(&plaintext);
+        Ok((plaintext, digest))
+    }
+
+    /// One chunk as the server holds it, for a host that keeps its own copy.
+    pub async fn download_sealed_chunk(
+        &self,
+        reference: &UploadedAttachment,
+        index: u32,
+    ) -> Result<SealedChunk, ClientError> {
         let (server, collection_id, token) = self.attachment_target()?;
         let url = format!(
             "{server}{}",
             sealbook_core::attachment_chunk_path(collection_id, reference.attachment_id, index)
         );
         let (nonce, ciphertext) = retried(|| self.get_bytes(&url, &token)).await?;
-        let plaintext = sealbook_core::open_attachment_chunk(
+        Ok(SealedChunk {
+            nonce: sealbook_core::attachment_chunk_nonce(Some(nonce))?,
+            ciphertext,
+        })
+    }
+
+    /// Opens a chunk, padding included. A chunk that was sealed for another
+    /// attachment, place or count, or altered anywhere, is refused.
+    pub fn open_sealed_chunk(
+        &self,
+        reference: &UploadedAttachment,
+        index: u32,
+        sealed: &SealedChunk,
+    ) -> Result<Vec<u8>, ClientError> {
+        let (_, collection_id, _) = self.attachment_target()?;
+        Ok(sealbook_core::open_attachment_chunk(
             &reference.key_b64,
             reference.attachment_id,
             collection_id,
             index,
             reference.chunk_count,
-            &sealbook_core::attachment_chunk_nonce(Some(nonce))?,
-            &ciphertext,
-        )?;
-        let digest = sealbook_core::attachment_chunk_digest(&plaintext);
-        Ok((plaintext, digest))
+            &sealed.nonce,
+            &sealed.ciphertext,
+        )?)
     }
 
     /// What the account stores and may store.
@@ -406,9 +419,39 @@ impl SealbookClient {
     }
 }
 
+/// Checks a finished download: the digests of its padded chunks against the
+/// record's content hash, then the length. Chunks are authentic one by one, so
+/// only this says the whole is the file.
+pub fn verify_download(
+    reference: &UploadedAttachment,
+    digests: &[String],
+    decrypted_len: u64,
+) -> Result<(), ClientError> {
+    sealbook_core::attachment_verify(
+        reference.attachment_id,
+        &reference.content_hash_b64,
+        digests,
+    )?;
+    // The digests cover the padded chunks, so the length is checked only after
+    // they matched.
+    sealbook_core::attachment_read_len(
+        reference.attachment_id,
+        reference.byte_size,
+        decrypted_len,
+    )?;
+    Ok(())
+}
+
+/// A chunk's ciphertext and the nonce it was sealed with, as the server serves it.
+#[derive(Debug, Clone)]
+pub struct SealedChunk {
+    pub nonce: String,
+    pub ciphertext: Vec<u8>,
+}
+
 /// The bytes of the file in chunk `index`: the decrypted chunk without the
 /// padding after the file's last byte.
-fn file_part<'a>(reference: &UploadedAttachment, index: u32, chunk: &'a [u8]) -> &'a [u8] {
+pub fn file_part<'a>(reference: &UploadedAttachment, index: u32, chunk: &'a [u8]) -> &'a [u8] {
     let start = u64::from(index) * u64::from(reference.chunk_size);
     let wanted = reference.byte_size.saturating_sub(start);
     &chunk[..chunk

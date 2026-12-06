@@ -16,8 +16,8 @@ use sealbook_core::{
 use sealbook_protocol::{
     DEFAULT_ADDRESS_BOOK_ID, DEFAULT_ADDRESS_BOOK_NAME, DEFAULT_BOOKMARK_COLLECTION_ID,
     DEFAULT_BOOKMARK_COLLECTION_NAME, DEFAULT_CALENDAR_COLOR, DEFAULT_CALENDAR_ID,
-    DEFAULT_CALENDAR_NAME, DEFAULT_NOTEBOOK_ID, DEFAULT_NOTEBOOK_NAME, DEFAULT_TASK_LIST_ID,
-    DEFAULT_TASK_LIST_NAME,
+    DEFAULT_CALENDAR_NAME, DEFAULT_DRIVE_FOLDER_ID, DEFAULT_DRIVE_FOLDER_NAME, DEFAULT_NOTEBOOK_ID,
+    DEFAULT_NOTEBOOK_NAME, DEFAULT_TASK_LIST_ID, DEFAULT_TASK_LIST_NAME,
 };
 use tokio::sync::{mpsc, oneshot};
 use zeroize::Zeroizing;
@@ -31,6 +31,7 @@ use crate::store::{
     self, AccountEntry, Identity, Store, StoreError, DEVICE_RECORD, DRAFTS_RECORD, OUTBOX_RECORD,
     VAULT_RECORD,
 };
+use crate::transfers::TransferCommand;
 use crate::trash;
 use crate::{
     AccountRequest, Command, EditContext, EventSink, KeyChange, KeyChanged, SyncStatus,
@@ -123,6 +124,7 @@ struct Actor {
     sink: EventSink,
     net: mpsc::UnboundedSender<NetCommand>,
     attachments: mpsc::UnboundedSender<AttachmentCommand>,
+    transfers: mpsc::UnboundedSender<TransferCommand>,
     session: Option<Session>,
 }
 
@@ -131,6 +133,7 @@ pub(crate) async fn run(
     config: Arc<VaultConfig>,
     sink: EventSink,
     mut commands: mpsc::UnboundedReceiver<Command>,
+    own: mpsc::WeakUnboundedSender<Command>,
 ) {
     let (state_tx, mut inbox) = mpsc::unbounded_channel::<Message>();
     let (net_tx, net_rx) = mpsc::unbounded_channel::<NetCommand>();
@@ -138,6 +141,9 @@ pub(crate) async fn run(
     let net_task = tokio::task::spawn_local(worker.run(net_rx));
     let (attachment_tx, attachment_rx) = mpsc::unbounded_channel::<AttachmentCommand>();
     let attachment_task = tokio::task::spawn_local(crate::attachments::run(attachment_rx));
+    let (transfer_tx, transfer_rx) = mpsc::unbounded_channel::<TransferCommand>();
+    let transfer_task =
+        tokio::task::spawn_local(crate::transfers::run(sink.clone(), own, transfer_rx));
 
     let forward = {
         let state_tx = state_tx.clone();
@@ -155,6 +161,7 @@ pub(crate) async fn run(
         sink,
         net: net_tx.clone(),
         attachments: attachment_tx,
+        transfers: transfer_tx,
         session: None,
     };
     while let Some(message) = inbox.recv().await {
@@ -179,6 +186,7 @@ pub(crate) async fn run(
     }
     forward.abort();
     attachment_task.abort();
+    transfer_task.abort();
 }
 
 impl Actor {
@@ -228,7 +236,10 @@ impl Actor {
             Command::TrustCertificate { pinned, reply } => {
                 self.config.pinned_certificate.set(pinned.clone());
                 if self.session.is_some() {
-                    let _ = self.attachments.send(AttachmentCommand::Trust { pinned });
+                    let _ = self.attachments.send(AttachmentCommand::Trust {
+                        pinned: pinned.clone(),
+                    });
+                    let _ = self.transfers.send(TransferCommand::Trust { pinned });
                     let _ = self.net.send(NetCommand::Trust { reply });
                 } else {
                     let _ = reply.send(Ok(()));
@@ -256,6 +267,13 @@ impl Actor {
                     let _ = self.attachments.send(command);
                 } else {
                     fail_attachment(command);
+                }
+            }
+            Command::Transfer(command) => {
+                if self.session.is_some() {
+                    let _ = self.transfers.send(command);
+                } else {
+                    command.fail(VaultError::NotUnlocked);
                 }
             }
             Command::CheckPassword { password, reply } => {
@@ -463,10 +481,17 @@ impl Actor {
             ),
             pinned: self.config.pinned_certificate.get(),
         });
+        let _ = self.transfers.send(TransferCommand::Session {
+            state: Box::new(session.device.clone()),
+            account_dir: session.store.path().to_path_buf(),
+            sealer: session.store.blob_sealer(),
+            pinned: self.config.pinned_certificate.get(),
+        });
     }
 
     fn close_session(&mut self) {
         let _ = self.attachments.send(AttachmentCommand::End);
+        let _ = self.transfers.send(TransferCommand::End);
         if let Some(mut session) = self.session.take() {
             let _ = save_vault(&session.store, &session.vault);
             let _ = save_outbox(&session.store, &session.outbox);
@@ -789,7 +814,8 @@ fn merge_changes(into: &mut ChangeSet, more: ChangeSet) {
 /// set up is not overwritten.
 fn queue_defaults(session: &mut Session, config: &VaultConfig) -> Result<ChangeSet, VaultError> {
     use sealbook_core::{
-        CoreAddressBookDraft, CoreBookmarkCollectionDraft, CoreCalendarDraft, CoreTaskListDraft,
+        CoreAddressBookDraft, CoreBookmarkCollectionDraft, CoreCalendarDraft, CoreDriveFolderDraft,
+        CoreTaskListDraft,
     };
     let now = now_rfc3339();
     let has = |id: &uuid::Uuid| session.model.get(&id.to_string()).is_some();
@@ -835,6 +861,15 @@ fn queue_defaults(session: &mut Session, config: &VaultConfig) -> Result<ChangeS
                 &DEFAULT_BOOKMARK_COLLECTION_ID.to_string(),
                 &CoreBookmarkCollectionDraft {
                     name: DEFAULT_BOOKMARK_COLLECTION_NAME.into(),
+                    ..Default::default()
+                },
+            )?);
+        }
+        if !has(&DEFAULT_DRIVE_FOLDER_ID) {
+            writes.push(editor.drive_folder(
+                &DEFAULT_DRIVE_FOLDER_ID.to_string(),
+                &CoreDriveFolderDraft {
+                    name: DEFAULT_DRIVE_FOLDER_NAME.into(),
                     ..Default::default()
                 },
             )?);
