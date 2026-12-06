@@ -185,13 +185,14 @@ impl Default for Limits {
             // rotation doubles the server's peak memory to buy throughput on the
             // rarest request it serves.
             max_concurrent_rotations: 1,
-            // Generous headroom for original-quality photos — a few hundred at
-            // 200 MiB each — while still an explicit, loud ceiling rather than
-            // unbounded growth. Unlike object storage this is pure disk: it is
-            // never buffered whole in memory, so it does not feed the rotation
-            // budget and can be raised independently.
-            max_attachment_bytes: 2 * 1024 * 1024 * 1024,
-            max_attachment_count: 20_000,
+            // No ceiling: a drive holds whatever its owner puts in it, and the
+            // free-space floor on the volume is what stops a disk filling. A
+            // server shared by several accounts should set both, and starting
+            // one without them says so. Unlike object storage this is pure
+            // disk: it is never buffered whole in memory, so it does not feed
+            // the rotation budget and can be set independently.
+            max_attachment_bytes: i64::MAX,
+            max_attachment_count: i64::MAX,
         }
     }
 }
@@ -399,6 +400,7 @@ pub async fn app_with_storage(
     db::log_contents(&db).await?;
     db::log_migration_state(&db).await?;
     report_missing_files(&blobs, &db).await;
+    report_unlimited_attachments(&db, &limits).await;
     let opaque = load_or_create_setup(&db).await?;
     let dummy_record = load_or_create_dummy(&db, &opaque).await?;
     let dummy_hpke_pk = load_or_create_dummy_hpke(&db).await?;
@@ -447,6 +449,25 @@ pub async fn verify_storage(db_path: &str) -> anyhow::Result<usize> {
         anyhow::bail!("{failed} of {checked} attachment chunks are missing or do not open");
     }
     Ok(checked)
+}
+
+/// Says so when accounts share a server that sets no attachment quota: the
+/// free-space floor protects the machine, not one account from another.
+async fn report_unlimited_attachments(db: &Pool<Sqlite>, limits: &Limits) {
+    if limits.max_attachment_bytes != i64::MAX && limits.max_attachment_count != i64::MAX {
+        return;
+    }
+    let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts")
+        .fetch_one(db)
+        .await
+        .unwrap_or(0);
+    if accounts > 1 {
+        tracing::warn!(
+            accounts,
+            "attachments have no quota and this server has several accounts, so one can fill \
+             the disk for all; set SEALBOOK_MAX_ATTACHMENT_BYTES and SEALBOOK_MAX_ATTACHMENT_COUNT"
+        );
+    }
 }
 
 async fn report_missing_files(blobs: &BlobStore, db: &Pool<Sqlite>) {
@@ -1073,6 +1094,10 @@ fn router(state: Shared) -> Router<Shared> {
         .route(
             "/v2/collections/{id}/attachments",
             post(create_attachment).get(list_attachments),
+        )
+        .route(
+            "/v2/collections/{id}/attachments/usage",
+            get(attachment_usage),
         )
         .route(
             "/v2/collections/{id}/attachments/{attachment_id}",

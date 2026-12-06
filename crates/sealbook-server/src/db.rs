@@ -163,7 +163,7 @@ async fn truncate_wal(conn: &mut sqlx::SqliteConnection) -> anyhow::Result<()> {
 /// Stored in SQLite's `user_version` header field, which is transactional, so a
 /// migration and the version bump that records it commit together or not at all.
 /// Bump this and add a step to `migrate` when the schema changes.
-pub(crate) const SCHEMA_VERSION: i64 = 6;
+pub(crate) const SCHEMA_VERSION: i64 = 7;
 
 /// Brings the database up to `SCHEMA_VERSION`.
 ///
@@ -204,7 +204,10 @@ pub(crate) async fn migrate(
         move_chunks_to_disk(db, &blobs).await?;
         migrate_to_v5(db).await?;
     }
-    migrate_to_v6(db).await?;
+    if version < 6 {
+        migrate_to_v6(db).await?;
+    }
+    migrate_to_v7(db).await?;
     Ok(blobs)
 }
 
@@ -873,6 +876,21 @@ async fn migrate_to_v6(db: &Pool<Sqlite>) -> anyhow::Result<()> {
         .await?;
     tx.commit().await?;
     tracing::info!(version = 6, "database schema upgraded");
+    Ok(())
+}
+
+/// Records when a pending upload last received a chunk, so a large upload that
+/// is still moving is not reclaimed for its age. `NULL` reads as `created_at`.
+async fn migrate_to_v7(db: &Pool<Sqlite>) -> anyhow::Result<()> {
+    let mut tx = db.begin().await?;
+    sqlx::query("ALTER TABLE attachments ADD COLUMN last_activity_at INTEGER")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("PRAGMA user_version = 7")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    tracing::info!(version = 7, "database schema upgraded");
     Ok(())
 }
 

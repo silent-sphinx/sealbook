@@ -23,14 +23,20 @@ pub const ATTACHMENT_CHUNK_SIZE: usize = 4 * 1024 * 1024;
 
 /// Largest plaintext a single attachment may carry, before padding.
 ///
-/// Not a padding bucket and need not be a power of two. It bounds one photo, not
+/// Not a padding bucket and need not be a power of two. It bounds one file, not
 /// a whole account; the per-account ceiling is the server's attachment quota,
-/// which counts the padded ciphertext.
-pub const MAX_ATTACHMENT_SIZE: usize = 200 * 1024 * 1024;
+/// which counts the padded ciphertext. A `u64`, since it does not fit the
+/// 32-bit `usize` of a wasm build.
+pub const MAX_ATTACHMENT_SIZE: u64 = 4 * 1024 * 1024 * 1024;
+
+/// Largest plaintext an attachment inside a note or a contact may carry. These
+/// are read whole into memory by every client, so they stay at the old ceiling;
+/// only a drive file may go up to [`MAX_ATTACHMENT_SIZE`].
+pub const MAX_EMBEDDED_ATTACHMENT_SIZE: u64 = 200 * 1024 * 1024;
 
 /// Largest padded attachment the server accepts: the plaintext ceiling plus the
 /// most Padme adds, an eighth.
-pub const MAX_PADDED_ATTACHMENT_SIZE: usize = MAX_ATTACHMENT_SIZE + MAX_ATTACHMENT_SIZE / 8;
+pub const MAX_PADDED_ATTACHMENT_SIZE: u64 = MAX_ATTACHMENT_SIZE + MAX_ATTACHMENT_SIZE / 8;
 
 /// AEAD tag bytes added to each sealed chunk, used to size the upload body limit
 /// and the server's per-chunk ciphertext check.
@@ -102,6 +108,28 @@ pub struct AttachmentMetaResponse {
     pub chunk_count: u32,
     pub total_ciphertext_size: u64,
     pub created_at: i64,
+    /// The chunk indexes a `pending` upload already holds, so an interrupted
+    /// upload sends only the rest. Empty once committed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub received_chunks: Vec<u32>,
+}
+
+/// What an account stores and what it may store, for a usage line and for a
+/// client to check a file's size before it starts.
+///
+/// A limit is absent when the server sets none.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct AttachmentUsageResponse {
+    /// Stored ciphertext, with what pending uploads have reserved.
+    pub bytes: u64,
+    pub count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_count: Option<u64>,
+    /// Largest plaintext one attachment may carry.
+    pub max_file_size: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
