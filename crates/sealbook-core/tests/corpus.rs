@@ -562,6 +562,13 @@ fn regenerate_the_fuzz_fixture() {
                         let Some(result) = call_quietly(op, &call_args) else {
                             continue;
                         };
+                        // A refusal is core's wording, which no host reproduces.
+                        if result
+                            .as_str()
+                            .is_some_and(|text| text.starts_with("error: "))
+                        {
+                            continue;
+                        }
                         next["case"] = Value::String(format!("{} (mutant {index})", row["case"]));
                         next[expect] = result;
                         rows.push(next);

@@ -93,10 +93,6 @@ fn written() -> Vec<(String, Value)> {
             }
             for (index, row) in rows.as_array().expect("a table").iter().enumerate() {
                 let payload = row["payload"].as_str().expect("a write has a payload");
-                // A refused write produced no payload to check.
-                if payload.starts_with("error: ") {
-                    continue;
-                }
                 let payload: Value =
                     serde_json::from_str(payload).expect("a written payload is JSON");
                 if carries_an_unreadable_entry(&payload) {
