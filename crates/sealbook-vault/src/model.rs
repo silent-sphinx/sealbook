@@ -265,6 +265,17 @@ typed_getters! {
 }
 
 impl VaultModel {
+    /// The folder a file shows in: `folder_id` when that folder exists, else the
+    /// root. A purge can leave a file naming a folder that is gone, and such a
+    /// file must stay reachable.
+    pub fn drive_container(&self, folder_id: &str) -> String {
+        let root = sealbook_core::default_drive_folder_id();
+        match self.get(folder_id) {
+            Some(entry) if matches!(entry.item, Item::DriveFolder(_)) => folder_id.to_string(),
+            _ => root,
+        }
+    }
+
     /// The account settings, which are the defaults until one is written.
     pub fn settings(&self) -> CoreAccountSettings {
         self.entries

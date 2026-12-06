@@ -169,7 +169,7 @@ fn private_options() -> OpenOptions {
 }
 
 /// [`File::create`] for a file only this user can read.
-fn create_private_file(path: &Path) -> std::io::Result<File> {
+pub(crate) fn create_private_file(path: &Path) -> std::io::Result<File> {
     let file = private_options().create(true).truncate(true).open(path)?;
     // The mode above only applies to a new file, and a crash can leave one
     // behind. A file system that refuses must not stop the write.
