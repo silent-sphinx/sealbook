@@ -210,6 +210,12 @@ pub fn trash_node(id: &str, kind: CorePayloadKind, raw: &str) -> Option<TrashNod
     })
 }
 
+/// The containers that nest inside their own kind.
+fn is_folder(kind: CorePayloadKind) -> bool {
+    use CorePayloadKind::*;
+    matches!(kind, Notebook | TaskList | BookmarkCollection | DriveFolder)
+}
+
 /// The links a node is hidden through: its parent, then its container.
 struct Graph<'a> {
     nodes: HashMap<&'a str, &'a TrashNode>,
@@ -220,10 +226,20 @@ impl<'a> Graph<'a> {
     fn new(nodes: &'a [TrashNode]) -> Self {
         let by_id: HashMap<&str, &TrashNode> =
             nodes.iter().map(|node| (node.id.as_str(), node)).collect();
+        // Two devices can each move a folder into the other. Screens then show
+        // both at the top level, so neither may take the other into the trash.
+        let folders: Vec<_> = nodes
+            .iter()
+            .filter(|node| is_folder(node.kind))
+            .map(|node| (node.id.clone(), node.parent_id.clone()))
+            .collect();
+        let resolved = crate::resolved_parents(&folders);
         let mut ups = HashMap::new();
         for node in nodes {
             let mut links = Vec::new();
-            if let Some(parent) = node.parent_id.as_deref() {
+            let looped =
+                is_folder(node.kind) && resolved.get(&node.id).is_some_and(Option::is_none);
+            if let Some(parent) = node.parent_id.as_deref().filter(|_| !looped) {
                 if parent != node.id && by_id.contains_key(parent) {
                     links.push(parent);
                 }
@@ -570,7 +586,7 @@ mod tests {
             node("x", TaskList, Some("y"), None, Some(T)),
             node("y", TaskList, Some("x"), None, None),
         ];
-        assert_eq!(trash_hidden(&nodes).len(), 2);
+        assert_eq!(trash_hidden(&nodes), ["x".to_string()].into());
     }
 
     #[test]

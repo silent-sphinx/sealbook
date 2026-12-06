@@ -166,8 +166,7 @@
         }
       ],
       "hidden": [
-        "x",
-        "y"
+        "x"
       ]
     },
     {
@@ -208,6 +207,146 @@
           "kind": "drive_folder",
           "parent_id": "x"
         }
+      ]
+    },
+    {
+      "case": "a trashed one of two looped notebooks hides only what is filed in it",
+      "nodes": [
+        {
+          "id": "a",
+          "kind": "notebook",
+          "parent_id": "b",
+          "trashed_at": "2026-11-01T00:00:00Z"
+        },
+        {
+          "id": "b",
+          "kind": "notebook",
+          "parent_id": "a"
+        },
+        {
+          "id": "under",
+          "kind": "notebook",
+          "parent_id": "a"
+        },
+        {
+          "id": "in-a",
+          "kind": "note",
+          "container_id": "a"
+        },
+        {
+          "id": "in-b",
+          "kind": "note",
+          "container_id": "b"
+        }
+      ],
+      "hidden": [
+        "a",
+        "in-a"
+      ]
+    },
+    {
+      "case": "a trashed one of two looped task lists hides only what is filed in it",
+      "nodes": [
+        {
+          "id": "a",
+          "kind": "task_list",
+          "parent_id": "b",
+          "trashed_at": "2026-11-01T00:00:00Z"
+        },
+        {
+          "id": "b",
+          "kind": "task_list",
+          "parent_id": "a"
+        },
+        {
+          "id": "under",
+          "kind": "task_list",
+          "parent_id": "a"
+        },
+        {
+          "id": "in-a",
+          "kind": "task",
+          "container_id": "a"
+        },
+        {
+          "id": "in-b",
+          "kind": "task",
+          "container_id": "b"
+        }
+      ],
+      "hidden": [
+        "a",
+        "in-a"
+      ]
+    },
+    {
+      "case": "a trashed one of two looped bookmark collections hides only what is filed in it",
+      "nodes": [
+        {
+          "id": "a",
+          "kind": "bookmark_collection",
+          "parent_id": "b",
+          "trashed_at": "2026-11-01T00:00:00Z"
+        },
+        {
+          "id": "b",
+          "kind": "bookmark_collection",
+          "parent_id": "a"
+        },
+        {
+          "id": "under",
+          "kind": "bookmark_collection",
+          "parent_id": "a"
+        },
+        {
+          "id": "in-a",
+          "kind": "bookmark",
+          "container_id": "a"
+        },
+        {
+          "id": "in-b",
+          "kind": "bookmark",
+          "container_id": "b"
+        }
+      ],
+      "hidden": [
+        "a",
+        "in-a"
+      ]
+    },
+    {
+      "case": "a trashed one of two looped drive folders hides only what is filed in it",
+      "nodes": [
+        {
+          "id": "a",
+          "kind": "drive_folder",
+          "parent_id": "b",
+          "trashed_at": "2026-11-01T00:00:00Z"
+        },
+        {
+          "id": "b",
+          "kind": "drive_folder",
+          "parent_id": "a"
+        },
+        {
+          "id": "under",
+          "kind": "drive_folder",
+          "parent_id": "a"
+        },
+        {
+          "id": "in-a",
+          "kind": "drive_file",
+          "container_id": "a"
+        },
+        {
+          "id": "in-b",
+          "kind": "drive_file",
+          "container_id": "b"
+        }
+      ],
+      "hidden": [
+        "a",
+        "in-a"
       ]
     }
   ],
@@ -569,6 +708,158 @@
       "purged": [
         "f",
         "b",
+        "a"
+      ]
+    },
+    {
+      "case": "purging one of two looped notebooks leaves the other",
+      "nodes": [
+        {
+          "id": "a",
+          "kind": "notebook",
+          "parent_id": "b",
+          "trashed_at": "2026-11-01T00:00:00Z"
+        },
+        {
+          "id": "b",
+          "kind": "notebook",
+          "parent_id": "a"
+        },
+        {
+          "id": "under",
+          "kind": "notebook",
+          "parent_id": "a"
+        },
+        {
+          "id": "in-a",
+          "kind": "note",
+          "container_id": "a"
+        },
+        {
+          "id": "in-b",
+          "kind": "note",
+          "container_id": "b"
+        }
+      ],
+      "ids": [
+        "a"
+      ],
+      "purged": [
+        "in-a",
+        "a"
+      ]
+    },
+    {
+      "case": "purging one of two looped task lists leaves the other",
+      "nodes": [
+        {
+          "id": "a",
+          "kind": "task_list",
+          "parent_id": "b",
+          "trashed_at": "2026-11-01T00:00:00Z"
+        },
+        {
+          "id": "b",
+          "kind": "task_list",
+          "parent_id": "a"
+        },
+        {
+          "id": "under",
+          "kind": "task_list",
+          "parent_id": "a"
+        },
+        {
+          "id": "in-a",
+          "kind": "task",
+          "container_id": "a"
+        },
+        {
+          "id": "in-b",
+          "kind": "task",
+          "container_id": "b"
+        }
+      ],
+      "ids": [
+        "a"
+      ],
+      "purged": [
+        "in-a",
+        "a"
+      ]
+    },
+    {
+      "case": "purging one of two looped bookmark collections leaves the other",
+      "nodes": [
+        {
+          "id": "a",
+          "kind": "bookmark_collection",
+          "parent_id": "b",
+          "trashed_at": "2026-11-01T00:00:00Z"
+        },
+        {
+          "id": "b",
+          "kind": "bookmark_collection",
+          "parent_id": "a"
+        },
+        {
+          "id": "under",
+          "kind": "bookmark_collection",
+          "parent_id": "a"
+        },
+        {
+          "id": "in-a",
+          "kind": "bookmark",
+          "container_id": "a"
+        },
+        {
+          "id": "in-b",
+          "kind": "bookmark",
+          "container_id": "b"
+        }
+      ],
+      "ids": [
+        "a"
+      ],
+      "purged": [
+        "in-a",
+        "a"
+      ]
+    },
+    {
+      "case": "purging one of two looped drive folders leaves the other",
+      "nodes": [
+        {
+          "id": "a",
+          "kind": "drive_folder",
+          "parent_id": "b",
+          "trashed_at": "2026-11-01T00:00:00Z"
+        },
+        {
+          "id": "b",
+          "kind": "drive_folder",
+          "parent_id": "a"
+        },
+        {
+          "id": "under",
+          "kind": "drive_folder",
+          "parent_id": "a"
+        },
+        {
+          "id": "in-a",
+          "kind": "drive_file",
+          "container_id": "a"
+        },
+        {
+          "id": "in-b",
+          "kind": "drive_file",
+          "container_id": "b"
+        }
+      ],
+      "ids": [
+        "a"
+      ],
+      "purged": [
+        "in-a",
         "a"
       ]
     }

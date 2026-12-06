@@ -45,7 +45,7 @@ fn two_devices_replacing_a_file_keep_both_contents() {
 }
 
 #[test]
-fn folders_moved_into_each_other_do_not_loop() {
+fn trashing_one_of_two_folders_moved_into_each_other_leaves_the_other() {
     let folder = |parent: &str| {
         drive_folder_write(
             &CoreDriveFolderDraft {
@@ -68,9 +68,8 @@ fn folders_moved_into_each_other_do_not_loop() {
     let trashed = trash_write(CorePayloadKind::DriveFolder, &a, NOW).unwrap();
     let nodes = [("a", &trashed), ("b", &b)]
         .map(|(id, raw)| trash_node(id, CorePayloadKind::DriveFolder, raw).unwrap());
-    // The walk ends, and the trashed folder is still listed once.
-    assert!(trash_hidden(&nodes).contains("a"));
-    assert_eq!(trash_roots(&nodes, 0).len(), 1);
+    assert_eq!(trash_hidden(&nodes), ["a".to_string()].into());
+    assert_eq!(trash_purge_plan(&nodes, &["a".to_string()]), ["a"]);
 }
 
 #[test]
