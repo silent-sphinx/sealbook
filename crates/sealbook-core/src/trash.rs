@@ -98,6 +98,7 @@ fn default_container(kind: CorePayloadKind) -> Option<String> {
         Note => DEFAULT_NOTEBOOK_ID,
         Task => DEFAULT_TASK_LIST_ID,
         Bookmark => DEFAULT_BOOKMARK_COLLECTION_ID,
+        DriveFile => DEFAULT_DRIVE_FOLDER_ID,
         _ => return None,
     };
     Some(id.to_string())
@@ -189,6 +190,14 @@ pub fn trash_node(id: &str, kind: CorePayloadKind, raw: &str) -> Option<TrashNod
         Bookmark => {
             let bookmark = crate::bookmark_parse(id, raw);
             (None, Some(bookmark.collection_id), bookmark.trashed_at)
+        }
+        DriveFolder => {
+            let folder = crate::drive_folder_parse(id, raw);
+            (folder.parent_id, None, folder.trashed_at)
+        }
+        DriveFile => {
+            let file = crate::drive_file_parse(id, raw);
+            (None, Some(file.folder_id), file.trashed_at)
         }
         AccountSettings | DeviceLabel | Unknown => return None,
     };

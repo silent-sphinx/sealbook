@@ -83,6 +83,7 @@ fn written() -> Vec<(String, Value)> {
         "payloads/calendars.json",
         "payloads/contacts.json",
         "payloads/settings.json",
+        "payloads/drive.json",
         "payloads/fuzz.json",
     ] {
         let fixture = read(name);
@@ -92,7 +93,15 @@ fn written() -> Vec<(String, Value)> {
             }
             for (index, row) in rows.as_array().expect("a table").iter().enumerate() {
                 let payload = row["payload"].as_str().expect("a write has a payload");
-                let payload = serde_json::from_str(payload).expect("a written payload is JSON");
+                // A refused write produced no payload to check.
+                if payload.starts_with("error: ") {
+                    continue;
+                }
+                let payload: Value =
+                    serde_json::from_str(payload).expect("a written payload is JSON");
+                if carries_an_unreadable_entry(&payload) {
+                    continue;
+                }
                 out.push((format!("{name} {table}[{index}]"), payload));
             }
         }
@@ -105,6 +114,11 @@ fn written() -> Vec<(String, Value)> {
         out.push((name.to_string(), read(name)));
     }
     out
+}
+
+/// A drive file keeps a stored entry it cannot read, which no writer produced.
+fn carries_an_unreadable_entry(payload: &Value) -> bool {
+    payload["@type"] == "DriveFile" && payload["file"].get("filename").is_none()
 }
 
 #[test]

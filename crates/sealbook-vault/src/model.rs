@@ -10,11 +10,11 @@ use std::sync::Arc;
 
 use sealbook_core::{
     address_book_parse, bookmark_collection_parse, bookmark_parse, calendar_parse, contact_parse,
-    device_label_parse, event_parse, note_parse, notebook_parse, payload_kind, settings_parse,
-    task_list_parse, task_parse, CoreAccountSettings, CoreAddressBook, CoreBookmark,
-    CoreBookmarkCollection, CoreCalendar, CoreCalendarEvent, CoreContact, CoreDeviceLabel,
-    CoreNote, CoreNotebook, CorePayloadKind, CoreTask, CoreTaskList, LocalObject, LocalVault,
-    Outbox,
+    device_label_parse, drive_file_parse, drive_folder_parse, event_parse, note_parse,
+    notebook_parse, payload_kind, settings_parse, task_list_parse, task_parse, CoreAccountSettings,
+    CoreAddressBook, CoreBookmark, CoreBookmarkCollection, CoreCalendar, CoreCalendarEvent,
+    CoreContact, CoreDeviceLabel, CoreDriveFile, CoreDriveFolder, CoreNote, CoreNotebook,
+    CorePayloadKind, CoreTask, CoreTaskList, LocalObject, LocalVault, Outbox,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,6 +31,8 @@ pub enum Item {
     Event(Box<CoreCalendarEvent>),
     Settings(Box<CoreAccountSettings>),
     DeviceLabel(Box<CoreDeviceLabel>),
+    DriveFolder(Box<CoreDriveFolder>),
+    DriveFile(Box<CoreDriveFile>),
 }
 
 /// One object: what it parsed to, and the stored payload it came from, which an
@@ -105,6 +107,8 @@ fn parse_entry(object: &LocalObject) -> Option<Entry> {
         CorePayloadKind::CalendarEvent => Item::Event(Box::new(event_parse(id, raw))),
         CorePayloadKind::AccountSettings => Item::Settings(Box::new(settings_parse(raw))),
         CorePayloadKind::DeviceLabel => Item::DeviceLabel(Box::new(device_label_parse(raw)?)),
+        CorePayloadKind::DriveFolder => Item::DriveFolder(Box::new(drive_folder_parse(id, raw))),
+        CorePayloadKind::DriveFile => Item::DriveFile(Box::new(drive_file_parse(id, raw))),
         CorePayloadKind::Unknown => return None,
     };
     Some(Entry {
@@ -256,6 +260,8 @@ typed_getters! {
     calendars, Calendar, CoreCalendar;
     events, Event, CoreCalendarEvent;
     device_labels, DeviceLabel, CoreDeviceLabel;
+    drive_folders, DriveFolder, CoreDriveFolder;
+    drive_files, DriveFile, CoreDriveFile;
 }
 
 impl VaultModel {

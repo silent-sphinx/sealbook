@@ -13,6 +13,12 @@
       "kind": "contact",
       "raw": "{\"@type\":\"Card\",\"name\":{\"full\":\"Ada\"},\"sealbook:addressBookId\":\"gone\",\"version\":\"1.0\"}",
       "payload": "{\"@type\":\"Card\",\"name\":{\"full\":\"Ada\"},\"sealbook:addressBookId\":\"gone\",\"sealbook:trashedAt\":\"2026-11-18T12:00:00Z\",\"version\":\"1.0\"}"
+    },
+    {
+      "case": "a drive file is stamped and keeps its content",
+      "kind": "drive_file",
+      "payload": "{\"@type\":\"DriveFile\",\"createdAt\":\"2026-12-01T00:00:00Z\",\"file\":{\"adk\":\"a2V5\",\"byteSize\":5000000,\"chunkCount\":2,\"chunkSize\":4194304,\"contentHash\":\"aGFzaA\",\"filename\":\"report.pdf\",\"id\":\"3b1f5c0a-0000-4000-8000-000000000001\",\"mimeType\":\"application/pdf\"},\"folderId\":\"3b1f5c0a-0000-4000-8000-000000000010\",\"name\":\"Report.pdf\",\"trashedAt\":\"2026-11-18T12:00:00Z\",\"updatedAt\":\"2026-12-01T00:00:00Z\",\"version\":\"1.1\"}",
+      "raw": "{\"@type\":\"DriveFile\",\"version\":\"1.1\",\"name\":\"Report.pdf\",\"folderId\":\"3b1f5c0a-0000-4000-8000-000000000010\",\"file\":{\"id\":\"3b1f5c0a-0000-4000-8000-000000000001\",\"filename\":\"report.pdf\",\"mimeType\":\"application/pdf\",\"byteSize\":5000000,\"adk\":\"a2V5\",\"contentHash\":\"aGFzaA\",\"chunkSize\":4194304,\"chunkCount\":2},\"createdAt\":\"2026-12-01T00:00:00Z\",\"updatedAt\":\"2026-12-01T00:00:00Z\"}"
     }
   ],
   "restores": [
@@ -42,6 +48,16 @@
         "container_id": "00000000-0000-0000-0000-000000000001"
       },
       "payload": "{\"@type\":\"Card\",\"name\":{\"full\":\"Ada\"},\"sealbook:addressBookId\":\"00000000-0000-0000-0000-000000000001\",\"version\":\"1.0\"}"
+    },
+    {
+      "case": "a file whose folder is still trashed comes back at the top level",
+      "kind": "drive_file",
+      "payload": "{\"@type\":\"DriveFile\",\"createdAt\":\"2026-12-01T00:00:00Z\",\"file\":{\"adk\":\"a2V5\",\"byteSize\":5000000,\"chunkCount\":2,\"chunkSize\":4194304,\"contentHash\":\"aGFzaA\",\"filename\":\"report.pdf\",\"id\":\"3b1f5c0a-0000-4000-8000-000000000001\",\"mimeType\":\"application/pdf\"},\"folderId\":\"00000000-0000-0000-0000-000000000007\",\"name\":\"Report.pdf\",\"updatedAt\":\"2026-12-01T00:00:00Z\",\"version\":\"1.1\"}",
+      "raw": "{\"@type\":\"DriveFile\",\"version\":\"1.1\",\"name\":\"Report.pdf\",\"folderId\":\"3b1f5c0a-0000-4000-8000-000000000010\",\"file\":{\"id\":\"3b1f5c0a-0000-4000-8000-000000000001\",\"filename\":\"report.pdf\",\"mimeType\":\"application/pdf\",\"byteSize\":5000000,\"adk\":\"a2V5\",\"contentHash\":\"aGFzaA\",\"chunkSize\":4194304,\"chunkCount\":2},\"createdAt\":\"2026-12-01T00:00:00Z\",\"updatedAt\":\"2026-12-01T00:00:00Z\",\"trashedAt\":\"2026-12-05T12:00:00Z\"}",
+      "rehome": {
+        "clear_parent": false,
+        "container_id": "00000000-0000-0000-0000-000000000007"
+      }
     }
   ],
   "hidden": [
@@ -152,6 +168,46 @@
       "hidden": [
         "x",
         "y"
+      ]
+    },
+    {
+      "case": "a trashed drive folder hides the folders and files inside it",
+      "hidden": [
+        "a",
+        "b",
+        "f"
+      ],
+      "nodes": [
+        {
+          "id": "a",
+          "kind": "drive_folder",
+          "trashed_at": "2026-11-01T00:00:00Z"
+        },
+        {
+          "id": "b",
+          "kind": "drive_folder",
+          "parent_id": "a"
+        },
+        {
+          "container_id": "b",
+          "id": "f",
+          "kind": "drive_file"
+        },
+        {
+          "container_id": "gone",
+          "id": "g",
+          "kind": "drive_file"
+        },
+        {
+          "id": "x",
+          "kind": "drive_folder",
+          "parent_id": "y"
+        },
+        {
+          "id": "y",
+          "kind": "drive_folder",
+          "parent_id": "x"
+        }
       ]
     }
   ],
@@ -267,6 +323,51 @@
           "trashed_at": "2026-11-01T00:00:00Z",
           "days_left": 30,
           "contained": 0
+        }
+      ]
+    },
+    {
+      "case": "a trashed drive folder is listed once",
+      "nodes": [
+        {
+          "id": "a",
+          "kind": "drive_folder",
+          "trashed_at": "2026-11-01T00:00:00Z"
+        },
+        {
+          "id": "b",
+          "kind": "drive_folder",
+          "parent_id": "a"
+        },
+        {
+          "container_id": "b",
+          "id": "f",
+          "kind": "drive_file"
+        },
+        {
+          "container_id": "gone",
+          "id": "g",
+          "kind": "drive_file"
+        },
+        {
+          "id": "x",
+          "kind": "drive_folder",
+          "parent_id": "y"
+        },
+        {
+          "id": "y",
+          "kind": "drive_folder",
+          "parent_id": "x"
+        }
+      ],
+      "now_secs": 1793491200,
+      "roots": [
+        {
+          "contained": 2,
+          "days_left": 30,
+          "id": "a",
+          "kind": "drive_folder",
+          "trashed_at": "2026-11-01T00:00:00Z"
         }
       ]
     }
@@ -426,6 +527,49 @@
       ],
       "purged": [
         "gone"
+      ]
+    },
+    {
+      "case": "purging a drive folder takes its files first",
+      "ids": [
+        "a"
+      ],
+      "nodes": [
+        {
+          "id": "a",
+          "kind": "drive_folder",
+          "trashed_at": "2026-11-01T00:00:00Z"
+        },
+        {
+          "id": "b",
+          "kind": "drive_folder",
+          "parent_id": "a"
+        },
+        {
+          "container_id": "b",
+          "id": "f",
+          "kind": "drive_file"
+        },
+        {
+          "container_id": "gone",
+          "id": "g",
+          "kind": "drive_file"
+        },
+        {
+          "id": "x",
+          "kind": "drive_folder",
+          "parent_id": "y"
+        },
+        {
+          "id": "y",
+          "kind": "drive_folder",
+          "parent_id": "x"
+        }
+      ],
+      "purged": [
+        "f",
+        "b",
+        "a"
       ]
     }
   ],

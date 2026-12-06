@@ -39,7 +39,14 @@ pub const ACCOUNT_SETTINGS_KEYS: &[&str] =
     &["@type", "version", "features", "contactMode", "accent"];
 
 /// Also the order the features appear in the UI.
-pub const FEATURES: &[&str] = &["contacts", "calendar", "notes", "bookmarks", "tasks"];
+pub const FEATURES: &[&str] = &[
+    "contacts",
+    "calendar",
+    "notes",
+    "bookmarks",
+    "tasks",
+    "drive",
+];
 
 pub const CONTACT_MODES: &[&str] = &["basic", "detailed"];
 pub const DEFAULT_CONTACT_MODE: &str = "basic";

@@ -151,7 +151,7 @@ fn parse_cases() -> Vec<(String, String)> {
         ("an empty object", "{}"),
         (
             "every flag present",
-            r#"{"features":{"contacts":false,"calendar":true,"notes":false,"bookmarks":true,"tasks":true},"contactMode":"detailed","accent":"purple"}"#,
+            r#"{"features":{"contacts":false,"calendar":true,"notes":false,"bookmarks":true,"tasks":true,"drive":true},"contactMode":"detailed","accent":"purple"}"#,
         ),
         (
             "a flag that is not a boolean is on",
@@ -159,7 +159,7 @@ fn parse_cases() -> Vec<(String, String)> {
         ),
         (
             "every feature off reads as the first on",
-            r#"{"features":{"contacts":false,"calendar":false,"notes":false,"bookmarks":false,"tasks":false}}"#,
+            r#"{"features":{"contacts":false,"calendar":false,"notes":false,"bookmarks":false,"tasks":false,"drive":false}}"#,
         ),
         (
             "unknown boolean flags are kept, others are not read",
@@ -189,7 +189,7 @@ fn parse_cases() -> Vec<(String, String)> {
 }
 
 fn toggle_cases() -> Vec<(String, String, String, bool)> {
-    let some_off = r#"{"features":{"contacts":true,"calendar":false,"notes":false,"bookmarks":false,"tasks":false,"journal":true}}"#;
+    let some_off = r#"{"features":{"contacts":true,"calendar":false,"notes":false,"bookmarks":false,"tasks":false,"drive":false,"journal":true}}"#;
     [
         ("switch a feature off", "{}", "notes", false),
         ("switch a feature on", some_off, "calendar", true),

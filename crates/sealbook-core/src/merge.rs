@@ -23,8 +23,8 @@ use uuid::Uuid;
 use crate::messages::conflict_copy_title;
 use crate::payload::{as_object, natural_json};
 use sealbook_protocol::{
-    BOOKMARK_CONTENT_TYPE, CALENDAR_EVENT_CONTENT_TYPE, JSCONTACT_CONTENT_TYPE, NOTE_CONTENT_TYPE,
-    TASK_CONTENT_TYPE,
+    BOOKMARK_CONTENT_TYPE, CALENDAR_EVENT_CONTENT_TYPE, DRIVE_FILE_CONTENT_TYPE,
+    JSCONTACT_CONTENT_TYPE, NOTE_CONTENT_TYPE, TASK_CONTENT_TYPE,
 };
 
 use crate::contacts::CONTACT_ATTACHMENTS_PROP;
@@ -60,6 +60,7 @@ pub(crate) fn copies_on_conflict(content_type: &str) -> bool {
             | BOOKMARK_CONTENT_TYPE
             | CALENDAR_EVENT_CONTENT_TYPE
             | JSCONTACT_CONTENT_TYPE
+            | DRIVE_FILE_CONTENT_TYPE
     )
 }
 
@@ -473,7 +474,12 @@ pub fn conflict_copy(content_type: &str, payload: &str, date: &str) -> String {
     let Some(mut object) = as_object(payload) else {
         return payload.to_string();
     };
-    let title = conflict_copy_title(&item_title(content_type, payload), date);
+    let original = item_title(content_type, payload);
+    let title = if content_type == DRIVE_FILE_CONTENT_TYPE {
+        copied_file_name(&original, date)
+    } else {
+        conflict_copy_title(&original, date)
+    };
     if let Some(key) = attachment_key(content_type) {
         object.remove(key);
     }
@@ -500,6 +506,16 @@ pub fn conflict_copy(content_type: &str, payload: &str, date: &str) -> String {
         object.insert(key.into(), json!(title));
     }
     natural_json(&Value::Object(object))
+}
+
+/// A file name keeps its extension last, so the copy still opens as what it is.
+fn copied_file_name(name: &str, date: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => {
+            format!("{}.{extension}", conflict_copy_title(stem, date))
+        }
+        _ => conflict_copy_title(name, date),
+    }
 }
 
 /// The id a conflicted copy is written under. Derived from the original and
@@ -545,6 +561,7 @@ pub(crate) fn item_title(content_type: &str, payload: &str) -> String {
         BOOKMARK_CONTENT_TYPE => crate::bookmarks::UNTITLED_BOOKMARK_TITLE,
         CALENDAR_EVENT_CONTENT_TYPE => crate::calendars::UNTITLED_EVENT_TITLE,
         JSCONTACT_CONTENT_TYPE => crate::contacts::UNNAMED_CONTACT_NAME,
+        DRIVE_FILE_CONTENT_TYPE => crate::drive::UNTITLED_FILE_NAME,
         _ => crate::notes::UNTITLED_NOTEBOOK_NAME,
     }
     .to_string()
