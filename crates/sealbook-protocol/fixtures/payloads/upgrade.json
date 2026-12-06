@@ -143,6 +143,11 @@
       "case": "JSON that is not an object",
       "content_type": "application/sealbook.note+json",
       "raw": "[1,2]"
+    },
+    {
+      "case": "a drive file",
+      "content_type": "application/sealbook.drive-file+json",
+      "raw": "{\"@type\":\"DriveFile\",\"version\":\"1.1\",\"name\":\"a\"}"
     }
   ]
 }

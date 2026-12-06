@@ -15,9 +15,9 @@ use sealbook_protocol::{
     DEFAULT_ADDRESS_BOOK_ID, DEFAULT_ADDRESS_BOOK_NAME, DEFAULT_BOOKMARK_COLLECTION_ID,
     DEFAULT_BOOKMARK_COLLECTION_NAME, DEFAULT_CALENDAR_COLOR, DEFAULT_CALENDAR_ID,
     DEFAULT_CALENDAR_NAME, DEFAULT_NOTEBOOK_ID, DEFAULT_NOTEBOOK_NAME, DEFAULT_TASK_LIST_ID,
-    DEFAULT_TASK_LIST_NAME, DEVICE_LABEL_CONTENT_TYPE, JSCONTACT_CONTENT_TYPE,
-    NOTEBOOK_CONTENT_TYPE, NOTE_CONTENT_TYPE, SEALED_CONTENT_TYPE, TASK_CONTENT_TYPE,
-    TASK_LIST_CONTENT_TYPE,
+    DEFAULT_TASK_LIST_NAME, DEVICE_LABEL_CONTENT_TYPE, DRIVE_FILE_CONTENT_TYPE,
+    DRIVE_FOLDER_CONTENT_TYPE, JSCONTACT_CONTENT_TYPE, NOTEBOOK_CONTENT_TYPE, NOTE_CONTENT_TYPE,
+    SEALED_CONTENT_TYPE, TASK_CONTENT_TYPE, TASK_LIST_CONTENT_TYPE,
 };
 
 use crate::{ClientError, SealbookClient};
@@ -463,6 +463,26 @@ impl SealbookClient {
         let mut out = Vec::new();
         for obj in self.listed_objects().await? {
             if obj.content_type == NOTEBOOK_CONTENT_TYPE {
+                out.push((obj.id, obj.plaintext));
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn list_drive_folder_payloads(&mut self) -> Result<Vec<(Uuid, String)>, ClientError> {
+        let mut out = Vec::new();
+        for obj in self.listed_objects().await? {
+            if obj.content_type == DRIVE_FOLDER_CONTENT_TYPE {
+                out.push((obj.id, obj.plaintext));
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn list_drive_files(&mut self) -> Result<Vec<(Uuid, String)>, ClientError> {
+        let mut out = Vec::new();
+        for obj in self.listed_objects().await? {
+            if obj.content_type == DRIVE_FILE_CONTENT_TYPE {
                 out.push((obj.id, obj.plaintext));
             }
         }

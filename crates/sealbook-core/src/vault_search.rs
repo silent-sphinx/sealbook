@@ -1,8 +1,8 @@
 //! Search across the whole vault: one index a client builds when its search
 //! opens and asks per keystroke.
 //!
-//! Contacts are ranked by [`ContactIndex`], unchanged. Notes, tasks, bookmarks
-//! and events are read from their stored payloads, and each whitespace-separated
+//! Contacts are ranked by [`ContactIndex`], unchanged. Notes, tasks, bookmarks,
+//! events and drive files are read from their stored payloads, and each whitespace-separated
 //! word of the query has to be found somewhere on the item. A hit in the title
 //! ranks before one in a tag, address or place, which ranks before one in the
 //! body, which ranks before the container's name. Case and accents are folded.
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::contact_search::{ContactIndex, CoreBookName, CoreContactSource};
 use crate::order::{name_key, stamp_millis};
-use crate::{bookmark_parse, contact_parse, event_parse, note_parse, task_parse};
+use crate::{bookmark_parse, contact_parse, drive_file_parse, event_parse, note_parse, task_parse};
 
 /// What a search result is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -30,9 +30,10 @@ pub enum CoreSearchKind {
     Note,
     Bookmark,
     Task,
+    File,
 }
 
-/// A stored note, task, bookmark or event, as a host holds it.
+/// A stored note, task, bookmark, event or drive file, as a host holds it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -42,8 +43,8 @@ pub struct CoreSearchSource {
     pub raw: String,
 }
 
-/// A notebook, task list, collection or calendar name, shown beside a result
-/// and searched last.
+/// A notebook, task list, collection or calendar name, or a drive folder's path,
+/// shown beside a result and searched last.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -142,6 +143,11 @@ fn item(source: &CoreSearchSource, containers: &HashMap<(CoreSearchKind, &str), 
                 event.notes.unwrap_or_default(),
                 Some(event.start),
             )
+        }
+        CoreSearchKind::File => {
+            let file = drive_file_parse(&source.id, &source.raw);
+            let stamp = file.updated_at.or(file.created_at);
+            (file.name, file.folder_id, Vec::new(), String::new(), stamp)
         }
         CoreSearchKind::Contact => unreachable!("contacts are indexed by ContactIndex"),
     };
@@ -277,7 +283,7 @@ impl VaultIndex {
     }
 
     /// The best `per_kind` matches of each kind, contacts first, then events,
-    /// notes, bookmarks and tasks, each best first. An empty query finds
+    /// notes, bookmarks, tasks and files, each best first. An empty query finds
     /// nothing.
     pub fn search(&self, query: &str, per_kind: u32) -> Vec<CoreSearchHit> {
         let folded = name_key(query.trim());

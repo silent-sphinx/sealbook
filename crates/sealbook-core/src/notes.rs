@@ -451,7 +451,7 @@ fn fallback_notebook_name(id: &str) -> String {
 /// broken photo with no way to tell which. Dropping it is also a write, since the
 /// array is rewritten from what was parsed, and that is the honest outcome for an
 /// entry that cannot name its own bytes.
-fn parse_attachment(value: &Value) -> Option<CoreNoteAttachment> {
+pub(crate) fn parse_attachment(value: &Value) -> Option<CoreNoteAttachment> {
     let object = value.as_object()?;
     let string = |key: &str| {
         object

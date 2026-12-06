@@ -45,6 +45,11 @@
       "kind": "event",
       "id": "e-lunch",
       "raw": "{\"title\":\"Lunch\",\"start\":\"2026-11-10T12:00:00Z\",\"location\":\"Café Rouge\",\"participants\":[\"Ada Lovelace\"],\"calendarId\":\"cal-personal\"}"
+    },
+    {
+      "kind": "file",
+      "id": "d-invoice",
+      "raw": "{\"@type\":\"DriveFile\",\"name\":\"Invoice March.pdf\",\"folderId\":\"df-tax\"}"
     }
   ],
   "containers": [
@@ -67,6 +72,11 @@
       "kind": "event",
       "id": "cal-personal",
       "name": "Personal"
+    },
+    {
+      "kind": "file",
+      "id": "df-tax",
+      "name": "Paperwork/Tax"
     }
   ],
   "queries": [
@@ -215,6 +225,32 @@
       "query": "   ",
       "per_kind": 5,
       "hits": []
+    },
+    {
+      "case": "a file is found by its name",
+      "query": "invoice",
+      "per_kind": 5,
+      "hits": [
+        {
+          "kind": "file",
+          "id": "d-invoice",
+          "title": "Invoice March.pdf",
+          "context": "Paperwork/Tax"
+        }
+      ]
+    },
+    {
+      "case": "a file is found by its folder path",
+      "query": "paperwork",
+      "per_kind": 5,
+      "hits": [
+        {
+          "kind": "file",
+          "id": "d-invoice",
+          "title": "Invoice March.pdf",
+          "context": "Paperwork/Tax"
+        }
+      ]
     }
   ]
 }

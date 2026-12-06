@@ -19,7 +19,8 @@ use crate::{
     BOOKMARK_KEYS, CALENDAR_CONTENT_TYPE, CALENDAR_EVENT_CONTENT_TYPE, CALENDAR_EVENT_KEYS,
     CALENDAR_KEYS, CARD_SCHEMA_PROP, CONTACT_ARCHIVED_PROP, CONTACT_ATTACHMENTS_PROP, CONTACT_KEYS,
     CONTACT_MODES, CONTACT_PROFILE_PROP, CONTACT_TRASHED_AT_PROP, DEVICE_KINDS,
-    DEVICE_LABEL_CONTENT_TYPE, DEVICE_LABEL_KEYS, FEATURES, JSCONTACT_CONTENT_TYPE,
+    DEVICE_LABEL_CONTENT_TYPE, DEVICE_LABEL_KEYS, DRIVE_FILE_CONTENT_TYPE, DRIVE_FILE_KEYS,
+    DRIVE_FOLDER_CONTENT_TYPE, DRIVE_FOLDER_KEYS, FEATURES, JSCONTACT_CONTENT_TYPE,
     MAX_ALERT_MINUTES_BEFORE, MAX_BOOKMARK_TAGS, MAX_DEVICE_NAME_CHARS, MAX_DEVICE_PLATFORM_CHARS,
     MAX_PROFILE_ENTRIES, MAX_TASK_COMPLETIONS, MIN_ALERT_MINUTES_BEFORE, NOTEBOOK_CONTENT_TYPE,
     NOTEBOOK_KEYS, NOTES_EXPORT_TYPE, NOTES_EXPORT_VERSION, NOTE_CONTENT_TYPE, NOTE_KEYS,
@@ -57,6 +58,8 @@ pub const PAYLOAD_TYPES: &[(&str, &str, &[&str])] = &[
         ACCOUNT_SETTINGS_KEYS,
     ),
     ("DeviceLabel", DEVICE_LABEL_CONTENT_TYPE, DEVICE_LABEL_KEYS),
+    ("DriveFolder", DRIVE_FOLDER_CONTENT_TYPE, DRIVE_FOLDER_KEYS),
+    ("DriveFile", DRIVE_FILE_CONTENT_TYPE, DRIVE_FILE_KEYS),
 ];
 
 const RULES: &[&str] = &[
@@ -118,6 +121,8 @@ pub fn payload_schema() -> Value {
         ("AddressBook", trashable(address_book(), TRASHED_AT_KEY)),
         ("AccountSettings", account_settings()),
         ("DeviceLabel", device_label()),
+        ("DriveFolder", trashable(drive_folder(), TRASHED_AT_KEY)),
+        ("DriveFile", trashable(drive_file(), TRASHED_AT_KEY)),
     ] {
         defs.insert(name.into(), schema);
     }
@@ -298,6 +303,35 @@ fn notebook() -> Value {
             "updatedAt": timestamp_note("Absent as for createdAt."),
         }),
         &["name", "createdAt", "updatedAt"],
+    )
+}
+
+fn drive_folder() -> Value {
+    payload(
+        "DriveFolder",
+        json!({
+            "name": string(),
+            "parentId": id("The folder this one sits under. Absent at the top level."),
+            "color": text("An accent key or a CSS colour."),
+            "createdAt": timestamp(),
+            "updatedAt": timestamp(),
+        }),
+        &["name", "createdAt", "updatedAt"],
+    )
+}
+
+fn drive_file() -> Value {
+    payload(
+        "DriveFile",
+        json!({
+            "name": string(),
+            "folderId": id("Carried as stored when it is not a UUID. A folder that is gone reads as the root."),
+            "file": { "$ref": "#/$defs/Attachment" },
+            "preview": { "$ref": "#/$defs/Attachment" },
+            "createdAt": timestamp(),
+            "updatedAt": timestamp(),
+        }),
+        &["name", "folderId", "file", "createdAt", "updatedAt"],
     )
 }
 

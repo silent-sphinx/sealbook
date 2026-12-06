@@ -31,6 +31,7 @@ mod contact_search;
 mod contacts;
 mod csv;
 mod devices;
+mod drive;
 mod error;
 mod flush;
 mod http;
@@ -161,6 +162,13 @@ pub use devices::{
     CoreDeviceEntry, CoreDeviceKind, CoreDeviceLabel, CoreDeviceLabelObject, DEVICE_KINDS,
     DEVICE_LABEL_CONTENT_TYPE, DEVICE_LABEL_KEYS, MAX_DEVICE_NAME_CHARS, MAX_DEVICE_PLATFORM_CHARS,
     UNREPORTED_DEVICE_DETAIL,
+};
+pub use drive::{
+    default_drive_folder_id, drive_file_parse, drive_file_write, drive_folder_parse,
+    drive_folder_write, resolve_drive_folder_id, CoreDriveFile, CoreDriveFileDraft,
+    CoreDriveFolder, CoreDriveFolderDraft, DEFAULT_DRIVE_FOLDER_NAME, DRIVE_FILE_CONTENT_TYPE,
+    DRIVE_FILE_KEYS, DRIVE_FOLDER_CONTENT_TYPE, DRIVE_FOLDER_KEYS, UNREADABLE_FILE_NAME,
+    UNTITLED_FILE_NAME, UNTITLED_FOLDER_NAME,
 };
 pub use error::CoreError;
 pub use flush::{

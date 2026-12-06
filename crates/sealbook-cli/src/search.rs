@@ -13,11 +13,12 @@ use std::collections::HashSet;
 use anyhow::{Context, Result};
 use clap::ValueEnum;
 use sealbook_client::{
-    address_book_parse, bookmark_collection_parse, bookmark_parse, calendar_parse, contact_parse,
-    event_parse, note_parse, notebook_parse, resolve_address_book_id, resolve_collection_id,
-    task_list_parse, task_parse, trash_hidden, trash_node, CoreAccountSettings, CoreBookName,
-    CoreContactSource, CorePayloadKind, CoreSearchContainer, CoreSearchHit, CoreSearchKind,
-    CoreSearchSource, SealbookClient, VaultIndex,
+    address_book_parse, ancestor_ids, bookmark_collection_parse, bookmark_parse, calendar_parse,
+    contact_parse, drive_folder_parse, event_parse, note_parse, notebook_parse,
+    resolve_address_book_id, resolve_collection_id, task_list_parse, task_parse, trash_hidden,
+    trash_node, CoreAccountSettings, CoreBookName, CoreContactSource, CorePayloadKind,
+    CoreSearchContainer, CoreSearchHit, CoreSearchKind, CoreSearchSource, SealbookClient,
+    VaultIndex,
 };
 use uuid::Uuid;
 
@@ -28,6 +29,7 @@ pub enum Kind {
     Note,
     Bookmark,
     Task,
+    File,
 }
 
 impl Kind {
@@ -38,6 +40,7 @@ impl Kind {
             Kind::Note => CoreSearchKind::Note,
             Kind::Bookmark => CoreSearchKind::Bookmark,
             Kind::Task => CoreSearchKind::Task,
+            Kind::File => CoreSearchKind::File,
         }
     }
 }
@@ -49,6 +52,7 @@ fn kind_name(kind: CoreSearchKind) -> &'static str {
         CoreSearchKind::Note => "note",
         CoreSearchKind::Bookmark => "bookmark",
         CoreSearchKind::Task => "task",
+        CoreSearchKind::File => "file",
     }
 }
 
@@ -65,6 +69,8 @@ pub struct Stored {
     pub collections: Vec<(Uuid, String)>,
     pub tasks: Vec<(Uuid, String)>,
     pub task_lists: Vec<(Uuid, String)>,
+    pub files: Vec<(Uuid, String)>,
+    pub folders: Vec<(Uuid, String)>,
 }
 
 pub async fn load(client: &mut SealbookClient) -> Result<Stored> {
@@ -85,6 +91,11 @@ pub async fn load(client: &mut SealbookClient) -> Result<Stored> {
             .list_task_list_payloads()
             .await
             .context("task lists")?,
+        files: client.list_drive_files().await.context("files")?,
+        folders: client
+            .list_drive_folder_payloads()
+            .await
+            .context("folders")?,
     }))
 }
 
@@ -103,6 +114,8 @@ fn without_trash(mut stored: Stored) -> Stored {
         (BookmarkCollection, &stored.collections),
         (Task, &stored.tasks),
         (TaskList, &stored.task_lists),
+        (DriveFolder, &stored.folders),
+        (DriveFile, &stored.files),
     ] {
         nodes.extend(
             rows.iter()
@@ -121,6 +134,8 @@ fn without_trash(mut stored: Stored) -> Stored {
         &mut stored.collections,
         &mut stored.tasks,
         &mut stored.task_lists,
+        &mut stored.files,
+        &mut stored.folders,
     ] {
         rows.retain(|(id, _)| !hidden.contains(&id.to_string()));
     }
@@ -295,7 +310,54 @@ pub fn inputs(stored: &Stored, settings: &CoreAccountSettings) -> Inputs {
         );
     }
 
+    if settings.is_enabled("drive") {
+        sources.extend(
+            stored
+                .files
+                .iter()
+                .map(|entry| source(CoreSearchKind::File, entry)),
+        );
+        containers.extend(folder_paths(&stored.folders));
+    }
+
     (contacts, books, sources, containers)
+}
+
+/// Each drive folder as the path to it. The root is left out, since naming it
+/// would match every file.
+fn folder_paths(stored: &[(Uuid, String)]) -> Vec<CoreSearchContainer> {
+    let root = sealbook_client::DEFAULT_DRIVE_FOLDER_ID;
+    let folders: Vec<_> = stored
+        .iter()
+        .filter(|(id, _)| *id != root)
+        .map(|(id, raw)| drive_folder_parse(&id.to_string(), raw))
+        .collect();
+    let links: Vec<_> = folders
+        .iter()
+        .map(|folder| (folder.id.clone(), folder.parent_id.clone()))
+        .collect();
+    let name = |id: &str| {
+        folders
+            .iter()
+            .find(|folder| folder.id == id)
+            .map(|folder| folder.name.as_str())
+    };
+    folders
+        .iter()
+        .map(|folder| {
+            let mut path: Vec<_> = ancestor_ids(&links, &folder.id)
+                .iter()
+                .rev()
+                .filter_map(|id| name(id))
+                .collect();
+            path.push(&folder.name);
+            CoreSearchContainer {
+                kind: CoreSearchKind::File,
+                id: folder.id.clone(),
+                name: path.join("/"),
+            }
+        })
+        .collect()
 }
 
 /// The flagged items, and everything nested under one, from `(id, parent, flag)`.
@@ -373,6 +435,29 @@ mod tests {
 
     fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)
+    }
+
+    #[test]
+    fn a_file_is_shown_with_the_path_to_its_folder() {
+        let folder = |name: &str, parent: Option<Uuid>| {
+            json!({"@type":"DriveFolder","name":name,"parentId":parent.map(|id| id.to_string())})
+                .to_string()
+        };
+        let stored = Stored {
+            folders: vec![
+                (id(1), folder("Paperwork", None)),
+                (id(2), folder("Tax", Some(id(1)))),
+            ],
+            files: vec![(
+                id(3),
+                json!({"@type":"DriveFile","name":"Return.pdf","folderId":id(2).to_string()})
+                    .to_string(),
+            )],
+            ..Default::default()
+        };
+        let hits = search(&stored, &default_account_settings(), "paperwork", &[], 5);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].context.as_deref(), Some("Paperwork/Tax"));
     }
 
     fn stored() -> Stored {

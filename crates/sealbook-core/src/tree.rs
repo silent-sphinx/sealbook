@@ -137,6 +137,45 @@ pub fn flagged_with_descendants(items: &[(String, Option<String>, bool)]) -> Has
         .collect()
 }
 
+#[cfg(feature = "uniffi")]
+pub mod ffi {
+    use std::collections::HashMap;
+
+    /// One item of a parent-pointer tree.
+    #[derive(uniffi::Record)]
+    pub struct CoreTreeItem {
+        pub id: String,
+        pub parent_id: Option<String>,
+    }
+
+    fn pairs(items: Vec<CoreTreeItem>) -> Vec<(String, Option<String>)> {
+        items
+            .into_iter()
+            .map(|item| (item.id, item.parent_id))
+            .collect()
+    }
+
+    #[uniffi::export(name = "may_reparent")]
+    pub fn may_reparent(items: Vec<CoreTreeItem>, id: String, parent_id: Option<String>) -> bool {
+        super::may_reparent(&pairs(items), &id, parent_id.as_deref())
+    }
+
+    #[uniffi::export(name = "resolved_parents")]
+    pub fn resolved_parents(items: Vec<CoreTreeItem>) -> HashMap<String, Option<String>> {
+        super::resolved_parents(&pairs(items))
+    }
+
+    #[uniffi::export(name = "subtree_ids")]
+    pub fn subtree_ids(items: Vec<CoreTreeItem>, id: String) -> Vec<String> {
+        super::subtree_ids(&pairs(items), &id)
+    }
+
+    #[uniffi::export(name = "ancestor_ids")]
+    pub fn ancestor_ids(items: Vec<CoreTreeItem>, id: String) -> Vec<String> {
+        super::ancestor_ids(&pairs(items), &id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

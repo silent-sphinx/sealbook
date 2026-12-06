@@ -57,6 +57,13 @@
                   "const": true
                 }
               }
+            },
+            {
+              "properties": {
+                "drive": {
+                  "const": true
+                }
+              }
             }
           ],
           "description": "One flag per feature, at least one on. A flag from a later build rides through as stored.",
@@ -68,6 +75,9 @@
               "type": "boolean"
             },
             "contacts": {
+              "type": "boolean"
+            },
+            "drive": {
               "type": "boolean"
             },
             "notes": {
@@ -82,7 +92,8 @@
             "calendar",
             "notes",
             "bookmarks",
-            "tasks"
+            "tasks",
+            "drive"
           ],
           "type": "object"
         },
@@ -924,6 +935,104 @@
       "type": "object",
       "x-sealbook-content-type": "application/sealbook.device+json"
     },
+    "DriveFile": {
+      "properties": {
+        "@type": {
+          "const": "DriveFile"
+        },
+        "createdAt": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "file": {
+          "$ref": "#/$defs/Attachment"
+        },
+        "folderId": {
+          "description": "Carried as stored when it is not a UUID. A folder that is gone reads as the root.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "preview": {
+          "$ref": "#/$defs/Attachment"
+        },
+        "trashedAt": {
+          "description": "When it went into the trash. Set and cleared only by the trash writes.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "updatedAt": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "version": {
+          "$ref": "#/$defs/Version"
+        }
+      },
+      "required": [
+        "@type",
+        "version",
+        "name",
+        "folderId",
+        "file",
+        "createdAt",
+        "updatedAt"
+      ],
+      "type": "object",
+      "x-sealbook-conditionally-owned": [
+        "trashedAt"
+      ],
+      "x-sealbook-content-type": "application/sealbook.drive-file+json"
+    },
+    "DriveFolder": {
+      "properties": {
+        "@type": {
+          "const": "DriveFolder"
+        },
+        "color": {
+          "description": "An accent key or a CSS colour.",
+          "type": "string"
+        },
+        "createdAt": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "parentId": {
+          "description": "The folder this one sits under. Absent at the top level.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "trashedAt": {
+          "description": "When it went into the trash. Set and cleared only by the trash writes.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "updatedAt": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "version": {
+          "$ref": "#/$defs/Version"
+        }
+      },
+      "required": [
+        "@type",
+        "version",
+        "name",
+        "createdAt",
+        "updatedAt"
+      ],
+      "type": "object",
+      "x-sealbook-conditionally-owned": [
+        "trashedAt"
+      ],
+      "x-sealbook-content-type": "application/sealbook.drive-folder+json"
+    },
     "Note": {
       "properties": {
         "@type": {
@@ -1502,6 +1611,6 @@
     "A writer refuses to edit a payload whose version declares a major it does not read, and keeps a later minor of its own major.",
     "Keys of the JSContact maps (e1, e2, ...) are read in natural order, so e2 precedes e10.",
     "format is an annotation: core writes the timestamps and ids it is given without checking them.",
-    "Container link: required on every item, under a key that depends on the type: Note notebookId, Bookmark collectionId, Task taskListId, CalendarEvent calendarId, Card sealbook:addressBookId."
+    "Container link: required on every item, under a key that depends on the type: Note notebookId, Bookmark collectionId, Task taskListId, CalendarEvent calendarId, Card sealbook:addressBookId, DriveFile folderId."
   ]
 }

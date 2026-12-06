@@ -33,12 +33,13 @@ pub enum TrashCommand {
     Expire {},
 }
 
-const DEFAULT_CONTAINERS: [Uuid; 5] = [
+const DEFAULT_CONTAINERS: [Uuid; 6] = [
     sealbook_client::DEFAULT_ADDRESS_BOOK_ID,
     sealbook_client::DEFAULT_NOTEBOOK_ID,
     sealbook_client::DEFAULT_CALENDAR_ID,
     sealbook_client::DEFAULT_BOOKMARK_COLLECTION_ID,
     sealbook_client::DEFAULT_TASK_LIST_ID,
+    sealbook_client::DEFAULT_DRIVE_FOLDER_ID,
 ];
 
 /// Moves `id` to the trash, taking everything inside it along, or with
@@ -176,6 +177,8 @@ fn describe(object: &TrashObject) -> String {
             sealbook_client::bookmark_collection_parse(&id, raw).name,
         ),
         Bookmark => ("bookmark", sealbook_client::bookmark_parse(&id, raw).title),
+        DriveFolder => ("folder", sealbook_client::drive_folder_parse(&id, raw).name),
+        DriveFile => ("file", sealbook_client::drive_file_parse(&id, raw).name),
         AccountSettings | DeviceLabel | Unknown => ("object", id.clone()),
     };
     format!("{kind} \"{title}\"")

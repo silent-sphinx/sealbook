@@ -532,16 +532,18 @@ pub struct AttachmentReferences {
 ///
 /// A record is any object with a data key, whatever kind holds it, so a kind
 /// added later is covered. Notes and contacts also count every entry of their
-/// attachment list, with a key or without.
+/// attachment list, with a key or without. A drive file that is not JSON counts
+/// as unread.
 pub fn attachment_references(content_type: &str, raw: &str) -> AttachmentReferences {
-    let list_key = match payload_kind(content_type, raw) {
+    let kind = payload_kind(content_type, raw);
+    let list_key = match kind {
         CorePayloadKind::Note => Some("attachments"),
         CorePayloadKind::Contact => Some(CONTACT_ATTACHMENTS_PROP),
         _ => None,
     };
     let mut found = AttachmentReferences::default();
     let Ok(payload) = serde_json::from_str::<Value>(raw) else {
-        found.unread = u32::from(list_key.is_some());
+        found.unread = u32::from(list_key.is_some() || kind == CorePayloadKind::DriveFile);
         return found;
     };
     if let Some(key) = list_key {

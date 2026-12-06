@@ -165,6 +165,16 @@ fn call(op: &str, args: &[Value]) -> Value {
             &arg::<Vec<TrashNode>>(args, 0),
             arg(args, 1),
         ))),
+        "drive_file.write" => out(drive_file_write(&arg(args, 0), &arg::<String>(args, 1))),
+        "drive_file.parse" => out::<_, String>(Ok(drive_file_parse(
+            &arg::<String>(args, 0),
+            &arg::<String>(args, 1),
+        ))),
+        "drive_folder.write" => out(drive_folder_write(&arg(args, 0), &arg::<String>(args, 1))),
+        "drive_folder.parse" => out::<_, String>(Ok(drive_folder_parse(
+            &arg::<String>(args, 0),
+            &arg::<String>(args, 1),
+        ))),
         "payload.upgrade" => out::<_, String>(Ok(payload_upgrade(
             &arg::<String>(args, 0),
             &arg::<String>(args, 1),
@@ -552,6 +562,13 @@ fn regenerate_the_fuzz_fixture() {
                         let Some(result) = call_quietly(op, &call_args) else {
                             continue;
                         };
+                        // A refusal is core's wording, which no host reproduces.
+                        if result
+                            .as_str()
+                            .is_some_and(|text| text.starts_with("error: "))
+                        {
+                            continue;
+                        }
                         next["case"] = Value::String(format!("{} (mutant {index})", row["case"]));
                         next[expect] = result;
                         rows.push(next);

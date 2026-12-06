@@ -203,6 +203,11 @@ fn untouched_cases() -> Vec<(&'static str, &'static str, String)> {
         ),
         ("text that is not JSON", NOTE, "not json".into()),
         ("JSON that is not an object", NOTE, "[1,2]".into()),
+        (
+            "a drive file",
+            "application/sealbook.drive-file+json",
+            r#"{"@type":"DriveFile","version":"1.1","name":"a"}"#.into(),
+        ),
     ]
 }
 

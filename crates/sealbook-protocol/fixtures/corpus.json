@@ -339,6 +339,47 @@
       ]
     },
     {
+      "file": "payloads/drive.json",
+      "tables": [
+        {
+          "table": "writes",
+          "op": "drive_file.write",
+          "args": [
+            "draft",
+            "$now"
+          ],
+          "expect": "payload"
+        },
+        {
+          "table": "parses",
+          "op": "drive_file.parse",
+          "args": [
+            "id",
+            "raw"
+          ],
+          "expect": "file"
+        },
+        {
+          "table": "folder_writes",
+          "op": "drive_folder.write",
+          "args": [
+            "draft",
+            "$now"
+          ],
+          "expect": "payload"
+        },
+        {
+          "table": "folder_parses",
+          "op": "drive_folder.parse",
+          "args": [
+            "id",
+            "raw"
+          ],
+          "expect": "folder"
+        }
+      ]
+    },
+    {
       "file": "payloads/fuzz.json",
       "tables": [
         {
@@ -539,6 +580,42 @@
             "row"
           ],
           "expect": "outcome"
+        },
+        {
+          "args": [
+            "draft",
+            "now"
+          ],
+          "expect": "payload",
+          "op": "drive_file.write",
+          "table": "drive_writes"
+        },
+        {
+          "args": [
+            "id",
+            "raw"
+          ],
+          "expect": "file",
+          "op": "drive_file.parse",
+          "table": "drive_parses"
+        },
+        {
+          "args": [
+            "draft",
+            "now"
+          ],
+          "expect": "payload",
+          "op": "drive_folder.write",
+          "table": "drive_folder_writes"
+        },
+        {
+          "args": [
+            "id",
+            "raw"
+          ],
+          "expect": "folder",
+          "op": "drive_folder.parse",
+          "table": "drive_folder_parses"
         }
       ]
     },

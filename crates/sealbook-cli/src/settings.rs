@@ -21,7 +21,7 @@ pub enum Switch {
 pub enum SettingsCommand {
     /// Show which features are on, and the display preferences.
     Show,
-    /// Turn a feature on or off: contacts, calendar, notes, bookmarks or tasks.
+    /// Turn a feature on or off: contacts, calendar, notes, bookmarks, tasks or drive.
     ///
     /// Switching one off hides it in the web and Android apps; its data stays.
     /// The last feature left on cannot be switched off.
@@ -146,7 +146,7 @@ mod tests {
 
     #[test]
     fn the_last_feature_on_cannot_be_switched_off() {
-        let raw = r#"{"@type":"AccountSettings","version":"1.0","features":{"contacts":false,"calendar":false,"notes":false,"bookmarks":false,"tasks":true}}"#;
+        let raw = r#"{"@type":"AccountSettings","version":"1.0","features":{"contacts":false,"calendar":false,"notes":false,"bookmarks":false,"tasks":true,"drive":false}}"#;
         let err = changed(&parsed(raw), "tasks", false)
             .unwrap_err()
             .to_string();
@@ -157,7 +157,7 @@ mod tests {
     fn an_unknown_feature_is_refused_with_the_names() {
         let err = changed(&parsed(""), "mail", true).unwrap_err().to_string();
         assert!(
-            err.contains("contacts, calendar, notes, bookmarks, tasks"),
+            err.contains("contacts, calendar, notes, bookmarks, tasks, drive"),
             "{err}"
         );
     }
