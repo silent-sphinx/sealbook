@@ -34,6 +34,34 @@ pub struct UploadedAttachment {
     pub byte_size: u64,
 }
 
+/// Where an upload reads the file from, a range at a time.
+///
+/// The client never holds more than one chunk, so the file is not read whole.
+/// Padding is the client's: a source returns exactly the bytes asked for.
+#[allow(async_fn_in_trait)]
+pub trait ChunkSource {
+    /// The bytes `start..end` of the file.
+    async fn read(&mut self, start: u64, end: u64) -> std::io::Result<Vec<u8>>;
+}
+
+impl ChunkSource for &[u8] {
+    async fn read(&mut self, start: u64, end: u64) -> std::io::Result<Vec<u8>> {
+        self.get(start as usize..end as usize)
+            .map(<[u8]>::to_vec)
+            .ok_or_else(|| std::io::ErrorKind::UnexpectedEof.into())
+    }
+}
+
+/// How far a transfer has got, after each chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransferProgress {
+    /// Chunks handled so far.
+    pub done: u32,
+    pub total: u32,
+    /// Of those, the ones an upload did not send because the server held them.
+    pub skipped: u32,
+}
+
 impl SealbookClient {
     fn attachment_target(&self) -> Result<(String, Uuid, String), ClientError> {
         let local = self.state.as_ref().ok_or(ClientError::NoState)?;
@@ -56,8 +84,8 @@ impl SealbookClient {
     /// attachment. Returns the reference the record must keep.
     ///
     /// The whole payload is held in memory, which the per-attachment ceiling
-    /// bounds; a caller streaming a file larger than that should chunk at the
-    /// file boundary instead.
+    /// bounds; a caller with a file larger than that streams it through
+    /// [`SealbookClient::upload_file`].
     ///
     /// A failure part way through deletes the reservation rather than leaving a
     /// pending row for the sweep to find two days later.
@@ -65,38 +93,10 @@ impl SealbookClient {
         &mut self,
         data: &[u8],
     ) -> Result<UploadedAttachment, ClientError> {
-        let (server, collection_id, token) = self.attachment_target()?;
         let plan = sealbook_core::attachment_plan(data.len() as u64)?;
-        let challenge = self.attachment_challenge(&token).await?;
-        let create = sealbook_core::attachment_create_request(
-            &self.core_state()?,
-            collection_id,
-            &plan,
-            &challenge,
-        )?;
-        let created = self.send(&create, Some(&token)).await?;
-        sealbook_core::attachment_create_accept(&plan, &text(&created.body))?;
-        let upload_secret = sealbook_core::attachment_upload_secret(&text(&created.body))?;
-
-        match self
-            .upload_chunks(
-                &server,
-                collection_id,
-                &plan,
-                upload_secret.as_deref(),
-                data,
-                &token,
-            )
-            .await
-        {
-            Ok(content_hash_b64) => Ok(UploadedAttachment {
-                attachment_id: plan.attachment_id,
-                key_b64: plan.key,
-                content_hash_b64,
-                chunk_size: plan.chunk_size,
-                chunk_count: plan.chunk_count,
-                byte_size: plan.byte_size,
-            }),
+        let mut source = data;
+        match self.upload_file(&plan, &mut source, |_| {}).await {
+            Ok(uploaded) => Ok(uploaded),
             Err(err) => {
                 // The orphan sweep is the backstop if this also fails.
                 let _ = self.delete_attachment(plan.attachment_id).await;
@@ -105,109 +105,232 @@ impl SealbookClient {
         }
     }
 
-    async fn upload_chunks(
-        &self,
-        server: &str,
-        collection_id: Uuid,
+    /// Uploads the file `source` holds under `plan`, one chunk in memory at a
+    /// time, and commits it.
+    ///
+    /// Calling it again with the same plan resumes: the server says which chunks
+    /// it holds, and only the rest are sent. The source is read in full either
+    /// way, since the content hash covers every chunk, so a resumed upload must
+    /// be given the same bytes as before.
+    ///
+    /// A failure leaves the reservation in place for that resume, and nothing
+    /// here deletes it. The caller cancels with [`SealbookClient::delete_attachment`],
+    /// or by dropping the future between chunks and then doing the same.
+    pub async fn upload_file<S: ChunkSource>(
+        &mut self,
         plan: &sealbook_core::AttachmentPlan,
-        upload_secret: Option<&str>,
-        data: &[u8],
-        token: &str,
-    ) -> Result<String, ClientError> {
-        let nonce_len = sealbook_core::attachment_limits().nonce_len as usize;
-        let mut digests = Vec::with_capacity(plan.chunk_count as usize);
-        for range in sealbook_core::attachment_ranges(plan) {
-            let mut plaintext = data[range.start as usize..range.end as usize].to_vec();
-            plaintext.resize(range.len as usize, 0);
-            let plaintext = plaintext.as_slice();
-            digests.push(sealbook_core::attachment_chunk_digest(plaintext));
-            let sealed = sealbook_core::seal_attachment_chunk(
-                &plan.key,
-                plan.attachment_id,
-                collection_id,
-                range.index,
-                plan.chunk_count,
-                plaintext,
-            )?;
-            let (nonce, ciphertext) = sealed.split_at(nonce_len);
-            self.put_bytes(
-                &format!(
-                    "{server}{}",
-                    sealbook_core::attachment_chunk_path(
-                        collection_id,
-                        plan.attachment_id,
-                        range.index
-                    )
-                ),
-                &encode(nonce),
-                upload_secret,
-                ciphertext.to_vec(),
-                token,
-            )
-            .await?;
-        }
-
-        let challenge = self.attachment_challenge(token).await?;
-        let commit = sealbook_core::attachment_commit_request(
+        source: &mut S,
+        mut progress: impl FnMut(TransferProgress),
+    ) -> Result<UploadedAttachment, ClientError> {
+        let (server, collection_id, token) = self.attachment_target()?;
+        let challenge = self.attachment_challenge(&token).await?;
+        let create = sealbook_core::attachment_create_request(
             &self.core_state()?,
             collection_id,
-            plan.attachment_id,
+            plan,
             &challenge,
         )?;
-        let committed = self.send(&commit, Some(token)).await?;
-        sealbook_core::attachment_commit_accept(plan.attachment_id, &text(&committed.body))?;
-        Ok(sealbook_core::attachment_content_hash(&digests)?)
+        let created = self.send(&create, Some(&token)).await?;
+        let committed = sealbook_core::attachment_create_resumed(plan, &text(&created.body))?;
+        let upload_secret = sealbook_core::attachment_upload_secret(&text(&created.body))?;
+
+        let meta = sealbook_core::attachment_meta_request(collection_id, plan.attachment_id);
+        let held = sealbook_core::attachment_received_chunks(
+            plan.attachment_id,
+            plan.chunk_count,
+            &text(&self.send(&meta, Some(&token)).await?.body),
+        )?;
+        let held: std::collections::HashSet<u32> = held.into_iter().collect();
+
+        let nonce_len = sealbook_core::attachment_limits().nonce_len as usize;
+        let mut digests = Vec::with_capacity(plan.chunk_count as usize);
+        let mut skipped = 0;
+        for range in sealbook_core::attachment_ranges(plan) {
+            let mut plaintext = if range.end > range.start {
+                source.read(range.start, range.end).await?
+            } else {
+                Vec::new()
+            };
+            if plaintext.len() as u64 != range.end - range.start {
+                return Err(ClientError::File(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "the file changed size while it was being uploaded",
+                )));
+            }
+            plaintext.resize(range.len as usize, 0);
+            digests.push(sealbook_core::attachment_chunk_digest(&plaintext));
+            if held.contains(&range.index) {
+                skipped += 1;
+            } else {
+                let sealed = sealbook_core::seal_attachment_chunk(
+                    &plan.key,
+                    plan.attachment_id,
+                    collection_id,
+                    range.index,
+                    plan.chunk_count,
+                    &plaintext,
+                )?;
+                let (nonce, ciphertext) = sealed.split_at(nonce_len);
+                let (nonce, url) = (
+                    encode(nonce),
+                    format!(
+                        "{server}{}",
+                        sealbook_core::attachment_chunk_path(
+                            collection_id,
+                            plan.attachment_id,
+                            range.index
+                        )
+                    ),
+                );
+                retried(|| {
+                    self.put_bytes(
+                        &url,
+                        &nonce,
+                        upload_secret.as_deref(),
+                        ciphertext.to_vec(),
+                        &token,
+                    )
+                })
+                .await?;
+            }
+            progress(TransferProgress {
+                done: range.index + 1,
+                total: plan.chunk_count,
+                skipped,
+            });
+        }
+
+        if !committed {
+            let challenge = self.attachment_challenge(&token).await?;
+            let commit = sealbook_core::attachment_commit_request(
+                &self.core_state()?,
+                collection_id,
+                plan.attachment_id,
+                &challenge,
+            )?;
+            let done = self.send(&commit, Some(&token)).await?;
+            sealbook_core::attachment_commit_accept(plan.attachment_id, &text(&done.body))?;
+        }
+        Ok(UploadedAttachment {
+            attachment_id: plan.attachment_id,
+            key_b64: plan.key.clone(),
+            content_hash_b64: sealbook_core::attachment_content_hash(&digests)?,
+            chunk_size: plan.chunk_size,
+            chunk_count: plan.chunk_count,
+            byte_size: plan.byte_size,
+        })
     }
 
     /// Fetches and decrypts every chunk, verifying the result against the
     /// record's committed content hash before returning it.
+    ///
+    /// The file is assembled in memory: use [`SealbookClient::download_file`]
+    /// for one that may be large.
     pub async fn download_attachment(
         &self,
         reference: &UploadedAttachment,
     ) -> Result<Vec<u8>, ClientError> {
-        let (server, collection_id, token) = self.attachment_target()?;
         let mut out = Vec::new();
+        self.download_file(
+            reference,
+            |bytes| {
+                out.extend_from_slice(bytes);
+                Ok(())
+            },
+            |_| {},
+        )
+        .await?;
+        Ok(out)
+    }
+
+    /// Streams a file to `sink`, one chunk in memory at a time, and verifies it
+    /// against the record's content hash once the last chunk is in.
+    ///
+    /// Every chunk is authentic when `sink` gets it, but only the whole is known
+    /// to be the file: a chunk may be withheld or the file cut short. A caller
+    /// that got `Err` discards what the sink was given, and keeps it only on
+    /// `Ok`.
+    pub async fn download_file(
+        &self,
+        reference: &UploadedAttachment,
+        mut sink: impl FnMut(&[u8]) -> std::io::Result<()>,
+        mut progress: impl FnMut(TransferProgress),
+    ) -> Result<(), ClientError> {
         let mut digests = Vec::with_capacity(reference.chunk_count as usize);
+        let mut decrypted = 0u64;
         for index in 0..reference.chunk_count {
-            let (nonce, ciphertext) = self
-                .get_bytes(
-                    &format!(
-                        "{server}{}",
-                        sealbook_core::attachment_chunk_path(
-                            collection_id,
-                            reference.attachment_id,
-                            index
-                        )
-                    ),
-                    &token,
-                )
-                .await?;
-            let plaintext = sealbook_core::open_attachment_chunk(
-                &reference.key_b64,
-                reference.attachment_id,
-                collection_id,
-                index,
-                reference.chunk_count,
-                &sealbook_core::attachment_chunk_nonce(Some(nonce))?,
-                &ciphertext,
-            )?;
-            digests.push(sealbook_core::attachment_chunk_digest(&plaintext));
-            out.extend_from_slice(&plaintext);
+            let (plaintext, digest) = self.fetch_chunk(reference, index).await?;
+            digests.push(digest);
+            decrypted += plaintext.len() as u64;
+            sink(file_part(reference, index, &plaintext))?;
+            progress(TransferProgress {
+                done: index + 1,
+                total: reference.chunk_count,
+                skipped: 0,
+            });
         }
         sealbook_core::attachment_verify(
             reference.attachment_id,
             &reference.content_hash_b64,
             &digests,
         )?;
-        // The digests cover the padded chunks, so the length is checked and the
-        // padding cut off only after they matched.
-        let len = sealbook_core::attachment_read_len(
+        // The digests cover the padded chunks, so the length is checked only
+        // after they matched.
+        sealbook_core::attachment_read_len(
             reference.attachment_id,
             reference.byte_size,
-            out.len() as u64,
+            decrypted,
         )?;
-        out.truncate(len as usize);
-        Ok(out)
+        Ok(())
+    }
+
+    /// One chunk's bytes of the file, for a preview that needs only the start.
+    ///
+    /// The chunk is authentic: it was sealed for this attachment, in this place
+    /// in it. It is not known to belong to a complete file, so it is never
+    /// treated as one.
+    pub async fn download_chunk(
+        &self,
+        reference: &UploadedAttachment,
+        index: u32,
+    ) -> Result<Vec<u8>, ClientError> {
+        let (plaintext, _) = self.fetch_chunk(reference, index).await?;
+        Ok(file_part(reference, index, &plaintext).to_vec())
+    }
+
+    /// One chunk fetched and opened, with its digest over the padded bytes.
+    async fn fetch_chunk(
+        &self,
+        reference: &UploadedAttachment,
+        index: u32,
+    ) -> Result<(Vec<u8>, String), ClientError> {
+        let (server, collection_id, token) = self.attachment_target()?;
+        let url = format!(
+            "{server}{}",
+            sealbook_core::attachment_chunk_path(collection_id, reference.attachment_id, index)
+        );
+        let (nonce, ciphertext) = retried(|| self.get_bytes(&url, &token)).await?;
+        let plaintext = sealbook_core::open_attachment_chunk(
+            &reference.key_b64,
+            reference.attachment_id,
+            collection_id,
+            index,
+            reference.chunk_count,
+            &sealbook_core::attachment_chunk_nonce(Some(nonce))?,
+            &ciphertext,
+        )?;
+        let digest = sealbook_core::attachment_chunk_digest(&plaintext);
+        Ok((plaintext, digest))
+    }
+
+    /// What the account stores and may store.
+    pub async fn attachment_usage(
+        &self,
+    ) -> Result<sealbook_protocol::AttachmentUsageResponse, ClientError> {
+        let (_, collection_id, token) = self.attachment_target()?;
+        let request = sealbook_core::attachment_usage_request(collection_id);
+        let served = self.send(&request, Some(&token)).await?;
+        Ok(sealbook_core::attachment_usage_accept(&text(&served.body))?)
     }
 
     /// The server's own record of an attachment, checked against the chunk count
@@ -280,6 +403,49 @@ impl SealbookClient {
             }
         }
         Ok(removed)
+    }
+}
+
+/// The bytes of the file in chunk `index`: the decrypted chunk without the
+/// padding after the file's last byte.
+fn file_part<'a>(reference: &UploadedAttachment, index: u32, chunk: &'a [u8]) -> &'a [u8] {
+    let start = u64::from(index) * u64::from(reference.chunk_size);
+    let wanted = reference.byte_size.saturating_sub(start);
+    &chunk[..chunk
+        .len()
+        .min(usize::try_from(wanted).unwrap_or(usize::MAX))]
+}
+
+/// Tries `op` again after a pause when the failure is the network's or the
+/// server's rate limit, which pass. Anything else is the caller's to handle.
+async fn retried<T, Fut>(mut op: impl FnMut() -> Fut) -> Result<T, ClientError>
+where
+    Fut: std::future::Future<Output = Result<T, ClientError>>,
+{
+    const ATTEMPTS: u32 = 6;
+    let mut attempt = 0;
+    loop {
+        match op().await {
+            Err(error) if attempt + 1 < ATTEMPTS && passes(&error) => {
+                let base = if matches!(error, ClientError::Status { status: 429, .. }) {
+                    5
+                } else {
+                    1
+                };
+                let pause = (base << attempt).min(30);
+                tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
+                attempt += 1;
+            }
+            other => return other,
+        }
+    }
+}
+
+fn passes(error: &ClientError) -> bool {
+    match error {
+        ClientError::Http(_) => true,
+        ClientError::Status { status, .. } => matches!(status, 408 | 425 | 429 | 500..=504),
+        _ => false,
     }
 }
 

@@ -60,6 +60,15 @@
           "format": "int64",
           "type": "integer"
         },
+        "received_chunks": {
+          "description": "The chunk indexes a `pending` upload already holds, so an interrupted\nupload sends only the rest. Empty once committed.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
         "state": {
           "type": "string"
         },
@@ -97,6 +106,50 @@
         "challenge_id",
         "challenge",
         "signature"
+      ],
+      "type": "object"
+    },
+    "AttachmentUsageResponse": {
+      "description": "What an account stores and what it may store, for a usage line and for a\nclient to check a file's size before it starts.\n\nA limit is absent when the server sets none.",
+      "properties": {
+        "bytes": {
+          "description": "Stored ciphertext, with what pending uploads have reserved.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_file_size": {
+          "description": "Largest plaintext one attachment may carry.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "bytes",
+        "count",
+        "max_file_size"
       ],
       "type": "object"
     },

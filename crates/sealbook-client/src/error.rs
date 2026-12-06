@@ -102,6 +102,10 @@ pub enum ClientError {
     WrongCollectionKey(u64),
     #[error("tls: {0}")]
     Tls(String),
+    /// Reading the file to upload or writing the download failed. Not retried:
+    /// the host owns the file.
+    #[error("the file could not be read or written: {0}")]
+    File(#[from] std::io::Error),
     /// Typed, so a host can word each refusal itself.
     #[error(transparent)]
     Pair(#[from] sealbook_core::PairRefusal),

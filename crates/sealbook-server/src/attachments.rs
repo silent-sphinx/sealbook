@@ -34,10 +34,11 @@ use uuid::Uuid;
 use sealbook_crypto::{attachment_op_payload, ct_eq, BlobOwner, NONCE_LEN};
 use sealbook_protocol::{
     AccountChallengeResponse, AttachmentListEntry, AttachmentMetaResponse, AttachmentOpAuth,
-    CommitAttachmentResponse, CreateAttachmentRequest, CreateAttachmentResponse, ErrorBody,
-    ListAttachmentsResponse, ATTACHMENT_CHUNK_SIZE, ATTACHMENT_CHUNK_TAG_LEN,
-    ATTACHMENT_STATE_COMMITTED, ATTACHMENT_STATE_PENDING, ATTACHMENT_SWEEP_HEADER,
-    ATTACHMENT_SWEEP_VERSION, ATTACHMENT_UPLOAD_HEADER, MAX_PADDED_ATTACHMENT_SIZE,
+    AttachmentUsageResponse, CommitAttachmentResponse, CreateAttachmentRequest,
+    CreateAttachmentResponse, ErrorBody, ListAttachmentsResponse, ATTACHMENT_CHUNK_SIZE,
+    ATTACHMENT_CHUNK_TAG_LEN, ATTACHMENT_STATE_COMMITTED, ATTACHMENT_STATE_PENDING,
+    ATTACHMENT_SWEEP_HEADER, ATTACHMENT_SWEEP_VERSION, ATTACHMENT_UPLOAD_HEADER,
+    MAX_ATTACHMENT_SIZE, MAX_PADDED_ATTACHMENT_SIZE,
 };
 
 use crate::account::authorise_account_op;
@@ -57,12 +58,19 @@ const ATTACHMENT_OPS_PER_MINUTE: usize = 6_000;
 /// `ATTACHMENT_CHUNK_SIZE`, so this only turns away deliberately tiny chunks.
 const MIN_ATTACHMENT_CHUNK_SIZE: usize = 64 * 1024;
 
-/// Longest a `pending` attachment lives before the sweep reclaims it.
+/// Longest a `pending` attachment lives without receiving a chunk before the
+/// sweep reclaims it.
 ///
 /// An upload that was interrupted leaves chunks and reserved quota behind; this
-/// is the abandoned-multipart cleanup. Long enough that a slow but live upload is
-/// never cut off.
+/// is the abandoned-multipart cleanup. It counts from the last chunk, not from
+/// the create, so a multi-gigabyte upload on a slow link is never cut off while
+/// it is still moving.
 const PENDING_TTL_SECS: i64 = 24 * 60 * 60;
+
+/// Uploads one account may have pending at once. Activity keeps an upload alive,
+/// so without a cap a stolen session could hold the whole disk reserved by
+/// trickling a chunk into each of many.
+const MAX_PENDING_UPLOADS: i64 = 16;
 
 /// Most attachment ids one listing page returns.
 const LIST_PAGE_LIMIT: usize = 500;
@@ -84,6 +92,13 @@ fn presented_secret_hash(headers: &HeaderMap) -> Option<Vec<u8>> {
     let secret = headers.get(ATTACHMENT_UPLOAD_HEADER)?.to_str().ok()?;
     let secret = URL_SAFE_NO_PAD.decode(secret).ok()?;
     Some(Sha256::digest(secret).to_vec())
+}
+
+fn out_of_storage() -> (StatusCode, Json<ErrorBody>) {
+    err(
+        StatusCode::INSUFFICIENT_STORAGE,
+        "the server is out of attachment storage",
+    )
 }
 
 fn storage_error(error: impl std::fmt::Display) -> (StatusCode, Json<ErrorBody>) {
@@ -253,7 +268,7 @@ pub(crate) async fn create_attachment(
     }
     // Only the final chunk may be short, so every chunk before it is a full one.
     // The server never sees the plaintext size; this is the bound it can enforce.
-    if (body.chunk_count as u64 - 1) * body.chunk_size as u64 >= MAX_PADDED_ATTACHMENT_SIZE as u64 {
+    if (body.chunk_count as u64 - 1) * body.chunk_size as u64 >= MAX_PADDED_ATTACHMENT_SIZE {
         return Err(err(StatusCode::PAYLOAD_TOO_LARGE, "attachment too large"));
     }
     if body.chunk_size as usize > ATTACHMENT_CHUNK_SIZE {
@@ -265,11 +280,10 @@ pub(crate) async fn create_attachment(
     if body.chunk_count > 1 && (body.chunk_size as usize) < MIN_ATTACHMENT_CHUNK_SIZE {
         return Err(err(StatusCode::BAD_REQUEST, "chunk size too small"));
     }
-    if !state.blobs.has_room().map_err(storage_error)? {
-        return Err(err(
-            StatusCode::INSUFFICIENT_STORAGE,
-            "the server is out of attachment storage",
-        ));
+    // The floor alone for now: a re-declare of an upload already reserved needs
+    // no room beyond what it holds, and only a new one is checked for its size.
+    if !state.blobs.has_room(0).map_err(storage_error)? {
+        return Err(out_of_storage());
     }
     // An upper-bound reservation: every chunk at full size plus its AEAD tag. The
     // final, shorter chunk makes this a slight over-estimate, reconciled at commit.
@@ -302,10 +316,11 @@ pub(crate) async fn create_attachment(
         if state_str == ATTACHMENT_STATE_PENDING {
             let (secret, hash) = new_upload_secret();
             sqlx::query(
-                "UPDATE attachments SET upload_secret_hash = ?
+                "UPDATE attachments SET upload_secret_hash = ?, last_activity_at = ?
                  WHERE account_id = ? AND collection_id = ? AND attachment_id = ?",
             )
             .bind(hash)
+            .bind(now())
             .bind(&session.account_id)
             .bind(collection_id.to_string())
             .bind(body.attachment_id.to_string())
@@ -332,12 +347,33 @@ pub(crate) async fn create_attachment(
     .await
     .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?
     .unwrap_or((0, 0));
-    if bytes + reserved > state.limits.max_attachment_bytes
-        || count + 1 > state.limits.max_attachment_count
+    if bytes.saturating_add(reserved) > state.limits.max_attachment_bytes
+        || count.saturating_add(1) > state.limits.max_attachment_count
     {
         return Err(err(
             StatusCode::INSUFFICIENT_STORAGE,
             "account attachment quota exceeded",
+        ));
+    }
+
+    if !state
+        .blobs
+        .has_room(reserved as u64)
+        .map_err(storage_error)?
+    {
+        return Err(out_of_storage());
+    }
+    let pending: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM attachments WHERE account_id = ? AND state = ?")
+            .bind(&session.account_id)
+            .bind(ATTACHMENT_STATE_PENDING)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    if pending >= MAX_PENDING_UPLOADS {
+        return Err(err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many uploads in progress; finish or cancel one first",
         ));
     }
 
@@ -355,8 +391,8 @@ pub(crate) async fn create_attachment(
         "INSERT INTO attachments
          (account_id, collection_id, attachment_id, state, chunk_size, chunk_count,
           total_ciphertext_size, created_at, committed_at,
-          storage_wrap, storage_key_id, upload_secret_hash)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)",
+          storage_wrap, storage_key_id, upload_secret_hash, last_activity_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)",
     )
     .bind(&session.account_id)
     .bind(collection_id.to_string())
@@ -369,6 +405,7 @@ pub(crate) async fn create_attachment(
     .bind(wrap)
     .bind(STORAGE_KEY_ID)
     .bind(upload_secret_hash)
+    .bind(now())
     .execute(&mut *tx)
     .await
     .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
@@ -602,6 +639,18 @@ async fn record_chunk(
     .await
     .map_err(db_error)?;
 
+    sqlx::query(
+        "UPDATE attachments SET last_activity_at = ?
+         WHERE account_id = ? AND collection_id = ? AND attachment_id = ?",
+    )
+    .bind(now())
+    .bind(chunk.account_id)
+    .bind(&collection_id)
+    .bind(&attachment_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_error)?;
+
     tx.commit().await.map_err(db_error)?;
     Ok(replaced)
 }
@@ -720,6 +769,26 @@ pub(crate) async fn get_attachment_meta(
     .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
     let (state_str, chunk_size, chunk_count, total_ciphertext_size, created_at) =
         row.ok_or_else(|| err(StatusCode::NOT_FOUND, "attachment"))?;
+    // What a resumed upload need not send again. Only the owner's session gets
+    // here, and a committed attachment has nothing left to send.
+    let received_chunks: Vec<u32> = if state_str == ATTACHMENT_STATE_PENDING {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT chunk_index FROM attachment_chunks
+             WHERE account_id = ? AND collection_id = ? AND attachment_id = ?
+             ORDER BY chunk_index",
+        )
+        .bind(&session.account_id)
+        .bind(collection_id.to_string())
+        .bind(attachment_id.to_string())
+        .fetch_all(&state.db)
+        .await
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?
+        .into_iter()
+        .filter_map(|index| u32::try_from(index).ok())
+        .collect()
+    } else {
+        Vec::new()
+    };
     Ok(Json(AttachmentMetaResponse {
         attachment_id,
         state: state_str,
@@ -727,6 +796,40 @@ pub(crate) async fn get_attachment_meta(
         chunk_count: chunk_count as u32,
         total_ciphertext_size: total_ciphertext_size as u64,
         created_at,
+        received_chunks,
+    }))
+}
+
+/// What the account stores and what it may. A limit that is not set is left out.
+pub(crate) async fn attachment_usage(
+    State(state): State<Shared>,
+    AxumPath(collection_id): AxumPath<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<AttachmentUsageResponse>, (StatusCode, Json<ErrorBody>)> {
+    let session = require_session(&state, &headers).await?;
+    require_read_budget(&state, "attachment-usage", &session.account_id).await?;
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    owns_collection(&mut tx, &session.account_id, collection_id).await?;
+    let (bytes, count): (i64, i64) = sqlx::query_as(
+        "SELECT attachment_bytes, attachment_count FROM attachment_totals WHERE account_id = ?",
+    )
+    .bind(&session.account_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?
+    .unwrap_or((0, 0));
+    // The unset limit is `i64::MAX`, which the usage line reads as no limit.
+    let limit = |max: i64| (max != i64::MAX).then_some(max as u64);
+    Ok(Json(AttachmentUsageResponse {
+        bytes: bytes as u64,
+        count: count as u64,
+        max_bytes: limit(state.limits.max_attachment_bytes),
+        max_count: limit(state.limits.max_attachment_count),
+        max_file_size: MAX_ATTACHMENT_SIZE,
     }))
 }
 
@@ -926,7 +1029,7 @@ pub(crate) async fn list_attachments(
     }))
 }
 
-/// Deletes `pending` attachments older than `PENDING_TTL_SECS`, releasing their
+/// Deletes `pending` attachments idle for longer than `PENDING_TTL_SECS`, releasing their
 /// reserved quota. The reservation per account is recomputed from what remains
 /// rather than decremented per row, so a crash mid-sweep cannot drift the total.
 pub async fn sweep_pending_attachments(db: &Pool<Sqlite>) -> Result<u64, sqlx::Error> {
@@ -937,19 +1040,22 @@ pub async fn sweep_pending_attachments(db: &Pool<Sqlite>) -> Result<u64, sqlx::E
     // recomputed afterwards.
     let touched: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT account_id FROM attachments
-         WHERE state = ? AND created_at < ?",
+         WHERE state = ? AND COALESCE(last_activity_at, created_at) < ?",
     )
     .bind(ATTACHMENT_STATE_PENDING)
     .bind(cutoff)
     .fetch_all(&mut *tx)
     .await?;
 
-    let deleted = sqlx::query("DELETE FROM attachments WHERE state = ? AND created_at < ?")
-        .bind(ATTACHMENT_STATE_PENDING)
-        .bind(cutoff)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+    let deleted = sqlx::query(
+        "DELETE FROM attachments
+         WHERE state = ? AND COALESCE(last_activity_at, created_at) < ?",
+    )
+    .bind(ATTACHMENT_STATE_PENDING)
+    .bind(cutoff)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
 
     for account_id in &touched {
         sqlx::query(

@@ -25,11 +25,11 @@ use sealbook_crypto::{
     AttachmentHasher, AttachmentKey, EncryptedChunk, ATTACHMENT_KEY_LEN, NONCE_LEN,
 };
 use sealbook_protocol::{
-    AttachmentListEntry, AttachmentMetaResponse, AttachmentOpAuth, CommitAttachmentResponse,
-    CreateAttachmentRequest, CreateAttachmentResponse, ListAttachmentsResponse,
-    ATTACHMENT_CHUNK_SIZE, ATTACHMENT_STATE_COMMITTED, ATTACHMENT_STATE_PENDING,
-    ATTACHMENT_SWEEP_HEADER, ATTACHMENT_SWEEP_VERSION, ATTACHMENT_UPLOAD_HEADER,
-    MAX_ATTACHMENT_SIZE,
+    AttachmentListEntry, AttachmentMetaResponse, AttachmentOpAuth, AttachmentUsageResponse,
+    CommitAttachmentResponse, CreateAttachmentRequest, CreateAttachmentResponse,
+    ListAttachmentsResponse, ATTACHMENT_CHUNK_SIZE, ATTACHMENT_STATE_COMMITTED,
+    ATTACHMENT_STATE_PENDING, ATTACHMENT_SWEEP_HEADER, ATTACHMENT_SWEEP_VERSION,
+    ATTACHMENT_UPLOAD_HEADER, MAX_ATTACHMENT_SIZE, MAX_EMBEDDED_ATTACHMENT_SIZE,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -117,14 +117,15 @@ pub struct ChunkRange {
 
 /// The ceilings and shapes a host needs to police its own input.
 ///
-/// `max_size` is the protocol's. A host that wants a lower one of its own, as
-/// the web does because it assembles a download in memory, applies it before
-/// calling [`attachment_plan`].
+/// `max_size` is the ceiling for an attachment inside a note or a contact, which
+/// every host reads whole into memory. `max_file_size` is the ceiling for a
+/// drive file, which is streamed: see [`file_attachment_plan`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AttachmentLimits {
     pub max_size: u64,
+    pub max_file_size: u64,
     pub chunk_size: u32,
     pub nonce_header: String,
     pub nonce_len: u32,
@@ -170,7 +171,8 @@ pub struct SweepPage {
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn attachment_limits() -> AttachmentLimits {
     AttachmentLimits {
-        max_size: MAX_ATTACHMENT_SIZE as u64,
+        max_size: MAX_EMBEDDED_ATTACHMENT_SIZE,
+        max_file_size: MAX_ATTACHMENT_SIZE,
         chunk_size: ATTACHMENT_CHUNK_SIZE as u32,
         nonce_header: NONCE_HEADER.to_string(),
         nonce_len: NONCE_LEN as u32,
@@ -186,13 +188,23 @@ pub fn attachment_limits() -> AttachmentLimits {
 /// size, rounded up, with no floor of one: an empty attachment is refused here
 /// instead of becoming a protocol error nobody can act on.
 pub fn attachment_plan(byte_size: u64) -> Result<AttachmentPlan, CoreError> {
+    plan_within(byte_size, MAX_EMBEDDED_ATTACHMENT_SIZE)
+}
+
+/// [`attachment_plan`] for a drive file, which a host streams a chunk at a time
+/// and so may take up to the protocol's ceiling.
+pub fn file_attachment_plan(byte_size: u64) -> Result<AttachmentPlan, CoreError> {
+    plan_within(byte_size, MAX_ATTACHMENT_SIZE)
+}
+
+fn plan_within(byte_size: u64, max: u64) -> Result<AttachmentPlan, CoreError> {
     if byte_size == 0 {
         return Err(refuse(AttachmentRefusal::Empty));
     }
-    if byte_size > MAX_ATTACHMENT_SIZE as u64 {
+    if byte_size > max {
         return Err(refuse(AttachmentRefusal::TooLarge {
             size: byte_size,
-            max: MAX_ATTACHMENT_SIZE as u64,
+            max,
         }));
     }
     let chunk_size = ATTACHMENT_CHUNK_SIZE as u64;
@@ -314,6 +326,22 @@ pub fn attachment_create_accept(plan: &AttachmentPlan, body: &str) -> Result<(),
     let served: CreateAttachmentResponse = serde_json::from_str(body)?;
     expect_id(plan.attachment_id, served.attachment_id)?;
     expect_state(ATTACHMENT_STATE_PENDING, &served.state)
+}
+
+/// [`attachment_create_accept`] for an upload that may be resumed, which says
+/// whether the server already holds the attachment committed: a commit whose
+/// answer was lost leaves it so, and there is then nothing more to send.
+pub fn attachment_create_resumed(plan: &AttachmentPlan, body: &str) -> Result<bool, CoreError> {
+    let served: CreateAttachmentResponse = serde_json::from_str(body)?;
+    expect_id(plan.attachment_id, served.attachment_id)?;
+    match served.state.as_str() {
+        ATTACHMENT_STATE_PENDING => Ok(false),
+        ATTACHMENT_STATE_COMMITTED => Ok(true),
+        other => Err(refuse(AttachmentRefusal::State {
+            expected: ATTACHMENT_STATE_PENDING.into(),
+            served: other.into(),
+        })),
+    }
 }
 
 /// The secret a create response issued, which every chunk upload sends back in
@@ -458,6 +486,55 @@ pub fn attachment_meta_accept(
         }));
     }
     Ok(served)
+}
+
+/// Which chunks of a pending upload the server already holds, from its answer
+/// to [`attachment_meta_request`].
+///
+/// A committed attachment holds them all. The count is checked as for a
+/// download, since the chunks of a differently shaped attachment are not these.
+/// An index past the count is dropped rather than trusted.
+pub fn attachment_received_chunks(
+    attachment_id: Uuid,
+    chunk_count: u32,
+    body: &str,
+) -> Result<Vec<u32>, CoreError> {
+    let served: AttachmentMetaResponse = serde_json::from_str(body)?;
+    expect_id(attachment_id, served.attachment_id)?;
+    if served.chunk_count != chunk_count {
+        return Err(refuse(AttachmentRefusal::ChunkCount {
+            expected: chunk_count,
+            served: served.chunk_count,
+        }));
+    }
+    match served.state.as_str() {
+        ATTACHMENT_STATE_COMMITTED => Ok((0..chunk_count).collect()),
+        ATTACHMENT_STATE_PENDING => {
+            let mut held: Vec<u32> = served
+                .received_chunks
+                .into_iter()
+                .filter(|index| *index < chunk_count)
+                .collect();
+            held.sort_unstable();
+            held.dedup();
+            Ok(held)
+        }
+        other => Err(refuse(AttachmentRefusal::State {
+            expected: ATTACHMENT_STATE_PENDING.into(),
+            served: other.into(),
+        })),
+    }
+}
+
+pub fn attachment_usage_request(collection_id: Uuid) -> HttpRequest {
+    empty_request(
+        Method::Get,
+        format!("{}/usage", attachment_base(collection_id)),
+    )
+}
+
+pub fn attachment_usage_accept(body: &str) -> Result<AttachmentUsageResponse, CoreError> {
+    Ok(serde_json::from_str(body)?)
 }
 
 pub fn attachment_delete_request(
@@ -766,6 +843,20 @@ pub mod ffi {
     #[uniffi::export(name = "attachment_plan")]
     pub fn plan(byte_size: u64) -> Result<AttachmentPlan, CoreError> {
         super::attachment_plan(byte_size)
+    }
+
+    #[uniffi::export(name = "file_attachment_plan")]
+    pub fn file_plan(byte_size: u64) -> Result<AttachmentPlan, CoreError> {
+        super::file_attachment_plan(byte_size)
+    }
+
+    #[uniffi::export(name = "attachment_received_chunks")]
+    pub fn received_chunks(
+        attachment_id: Uuid,
+        chunk_count: u32,
+        body: String,
+    ) -> Result<Vec<u32>, CoreError> {
+        super::attachment_received_chunks(attachment_id, chunk_count, &body)
     }
 
     #[uniffi::export(name = "attachment_ranges")]

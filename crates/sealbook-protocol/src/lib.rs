@@ -7,11 +7,12 @@ pub mod schema;
 pub mod version;
 
 pub use attachment::{
-    AttachmentListEntry, AttachmentMetaResponse, AttachmentOpAuth, CommitAttachmentResponse,
-    CreateAttachmentRequest, CreateAttachmentResponse, ListAttachmentsResponse,
-    ATTACHMENT_CHUNK_SIZE, ATTACHMENT_CHUNK_TAG_LEN, ATTACHMENT_STATE_COMMITTED,
-    ATTACHMENT_STATE_PENDING, ATTACHMENT_SWEEP_HEADER, ATTACHMENT_SWEEP_VERSION,
-    ATTACHMENT_UPLOAD_HEADER, MAX_ATTACHMENT_SIZE, MAX_PADDED_ATTACHMENT_SIZE,
+    AttachmentListEntry, AttachmentMetaResponse, AttachmentOpAuth, AttachmentUsageResponse,
+    CommitAttachmentResponse, CreateAttachmentRequest, CreateAttachmentResponse,
+    ListAttachmentsResponse, ATTACHMENT_CHUNK_SIZE, ATTACHMENT_CHUNK_TAG_LEN,
+    ATTACHMENT_STATE_COMMITTED, ATTACHMENT_STATE_PENDING, ATTACHMENT_SWEEP_HEADER,
+    ATTACHMENT_SWEEP_VERSION, ATTACHMENT_UPLOAD_HEADER, MAX_ATTACHMENT_SIZE,
+    MAX_EMBEDDED_ATTACHMENT_SIZE, MAX_PADDED_ATTACHMENT_SIZE,
 };
 
 use base64url::b64;

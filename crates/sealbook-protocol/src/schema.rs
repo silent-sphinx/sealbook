@@ -81,6 +81,7 @@ pub fn wire_schema() -> Value {
         AttachmentOpAuth,
         CreateAttachmentResponse,
         AttachmentMetaResponse,
+        AttachmentUsageResponse,
         CommitAttachmentResponse,
         AttachmentListEntry,
         ListAttachmentsResponse,

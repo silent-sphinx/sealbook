@@ -292,8 +292,10 @@ impl BlobStore {
         free_space(&self.root)
     }
 
-    pub(crate) fn has_room(&self) -> io::Result<bool> {
-        Ok(self.free_space()? >= self.min_free_bytes)
+    /// Whether the volume can take `reserved` more bytes and still keep its
+    /// floor of free space.
+    pub(crate) fn has_room(&self, reserved: u64) -> io::Result<bool> {
+        Ok(self.free_space()? >= self.min_free_bytes.saturating_add(reserved))
     }
 
     pub(crate) fn min_free_bytes(&self) -> u64 {
@@ -828,6 +830,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(queued(&f.db).await, vec![name]);
+    }
+
+    #[tokio::test]
+    async fn an_upload_still_receiving_chunks_is_not_swept_for_its_age() {
+        let f = fixture().await;
+        attachment(&f, "pending").await;
+        let now = crate::now();
+        sqlx::query("UPDATE attachments SET created_at = 1, last_activity_at = ?")
+            .bind(now)
+            .execute(&f.db)
+            .await
+            .unwrap();
+        let swept = crate::attachments::sweep_pending_attachments(&f.db)
+            .await
+            .unwrap();
+        assert_eq!(swept, 0, "an old upload with recent activity was swept");
+
+        sqlx::query("UPDATE attachments SET last_activity_at = 1")
+            .execute(&f.db)
+            .await
+            .unwrap();
+        let swept = crate::attachments::sweep_pending_attachments(&f.db)
+            .await
+            .unwrap();
+        assert_eq!(swept, 1, "an idle upload was kept");
     }
 
     #[tokio::test]
