@@ -53,6 +53,9 @@ const NONCE_HEADER: &str = "x-sealbook-nonce";
 /// Attachment operations an account may run per minute. Generous: a large photo
 /// is tens of chunk PUTs, and a client may upload several at once.
 const ATTACHMENT_OPS_PER_MINUTE: usize = 6_000;
+/// Signed-operation challenges per account per five minutes. A file takes two
+/// and its thumbnail two more, so this must cover a folder of small files.
+const ATTACHMENT_CHALLENGES_PER_WINDOW: usize = 3_000;
 
 /// Smallest chunk size a multi-chunk attachment may declare. Clients always use
 /// `ATTACHMENT_CHUNK_SIZE`, so this only turns away deliberately tiny chunks.
@@ -185,13 +188,12 @@ pub(crate) async fn attachment_challenge(
     headers: HeaderMap,
 ) -> Result<Json<AccountChallengeResponse>, (StatusCode, Json<ErrorBody>)> {
     let session = require_session(&state, &headers).await?;
-    // A signed op per attachment, and a sweep deletes one at a time.
     if !state
         .limiter
         .allow_account(
             "attachment-op",
             &session.account_id,
-            600,
+            ATTACHMENT_CHALLENGES_PER_WINDOW,
             std::time::Duration::from_secs(300),
         )
         .await

@@ -250,3 +250,16 @@ async fn too_many_pending_uploads_are_refused_until_one_is_cancelled() {
         .await
         .expect("room again");
 }
+
+#[tokio::test]
+async fn a_folder_of_small_files_uploads_without_hitting_the_rate_limit() {
+    let (base, _dir) = serve(Default::default(), 0).await;
+    let mut client = registered(&base, "folderalice").await;
+    for _ in 0..310 {
+        let plan = sealbook_core::file_attachment_plan(10).unwrap();
+        client
+            .upload_file(&plan, &mut Pattern::new(10), |_| {})
+            .await
+            .expect("every file in the folder");
+    }
+}

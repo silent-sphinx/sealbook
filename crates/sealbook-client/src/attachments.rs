@@ -80,6 +80,20 @@ impl SealbookClient {
         Ok(text(&served.body))
     }
 
+    /// Sends a signed attachment operation, waiting out a rate limit. A
+    /// challenge is single use, so each attempt takes a new one.
+    async fn send_signed(
+        &self,
+        token: &str,
+        build: impl Fn(&str) -> Result<sealbook_core::HttpRequest, ClientError>,
+    ) -> Result<sealbook_core::HttpResponse, ClientError> {
+        retried(|| async {
+            let challenge = self.attachment_challenge(token).await?;
+            self.send(&build(&challenge)?, Some(token)).await
+        })
+        .await
+    }
+
     /// Chunks `data`, seals each chunk, uploads them, and commits the
     /// attachment. Returns the reference the record must keep.
     ///
@@ -123,14 +137,16 @@ impl SealbookClient {
         mut progress: impl FnMut(TransferProgress),
     ) -> Result<UploadedAttachment, ClientError> {
         let (server, collection_id, token) = self.attachment_target()?;
-        let challenge = self.attachment_challenge(&token).await?;
-        let create = sealbook_core::attachment_create_request(
-            &self.core_state()?,
-            collection_id,
-            plan,
-            &challenge,
-        )?;
-        let created = self.send(&create, Some(&token)).await?;
+        let created = self
+            .send_signed(&token, |challenge| {
+                Ok(sealbook_core::attachment_create_request(
+                    &self.core_state()?,
+                    collection_id,
+                    plan,
+                    challenge,
+                )?)
+            })
+            .await?;
         let committed = sealbook_core::attachment_create_resumed(plan, &text(&created.body))?;
         let upload_secret = sealbook_core::attachment_upload_secret(&text(&created.body))?;
 
@@ -138,7 +154,7 @@ impl SealbookClient {
         let held = sealbook_core::attachment_received_chunks(
             plan.attachment_id,
             plan.chunk_count,
-            &text(&self.send(&meta, Some(&token)).await?.body),
+            &text(&retried(|| self.send(&meta, Some(&token))).await?.body),
         )?;
         let held: std::collections::HashSet<u32> = held.into_iter().collect();
 
@@ -201,14 +217,16 @@ impl SealbookClient {
         }
 
         if !committed {
-            let challenge = self.attachment_challenge(&token).await?;
-            let commit = sealbook_core::attachment_commit_request(
-                &self.core_state()?,
-                collection_id,
-                plan.attachment_id,
-                &challenge,
-            )?;
-            let done = self.send(&commit, Some(&token)).await?;
+            let done = self
+                .send_signed(&token, |challenge| {
+                    Ok(sealbook_core::attachment_commit_request(
+                        &self.core_state()?,
+                        collection_id,
+                        plan.attachment_id,
+                        challenge,
+                    )?)
+                })
+                .await?;
             sealbook_core::attachment_commit_accept(plan.attachment_id, &text(&done.body))?;
         }
         Ok(UploadedAttachment {
@@ -465,17 +483,12 @@ async fn retried<T, Fut>(mut op: impl FnMut() -> Fut) -> Result<T, ClientError>
 where
     Fut: std::future::Future<Output = Result<T, ClientError>>,
 {
-    const ATTEMPTS: u32 = 6;
     let mut attempt = 0;
     loop {
         match op().await {
-            Err(error) if attempt + 1 < ATTEMPTS && passes(&error) => {
-                let base = if matches!(error, ClientError::Status { status: 429, .. }) {
-                    5
-                } else {
-                    1
-                };
-                let pause = (base << attempt).min(30);
+            Err(error) if attempt + 1 < attempts(&error) && passes(&error) => {
+                let base = if rate_limited(&error) { 5 } else { 1 };
+                let pause = (base << attempt.min(5)).min(30);
                 tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
                 attempt += 1;
             }
@@ -484,9 +497,29 @@ where
     }
 }
 
+fn rate_limited(error: &ClientError) -> bool {
+    matches!(error, ClientError::Status { status: 429, .. })
+}
+
+/// A rate limit gets enough tries to outlast the server's longest window, five
+/// minutes. Giving up sooner would fail every file still queued behind it.
+fn attempts(error: &ClientError) -> u32 {
+    if rate_limited(error) {
+        14
+    } else {
+        6
+    }
+}
+
 fn passes(error: &ClientError) -> bool {
     match error {
         ClientError::Http(_) => true,
+        // Waiting does not free a reservation: one has to be finished or
+        // cancelled, and the queue that would do it is the one waiting.
+        ClientError::Status {
+            status: 429,
+            message,
+        } if message.contains("too many uploads") => false,
         ClientError::Status { status, .. } => matches!(status, 408 | 425 | 429 | 500..=504),
         _ => false,
     }
@@ -498,4 +531,39 @@ fn text(body: &[u8]) -> String {
 
 fn encode(bytes: &[u8]) -> String {
     base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused(message: &str) -> ClientError {
+        ClientError::Status {
+            status: 429,
+            message: message.into(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rate_limit_is_waited_out_past_the_servers_window() {
+        let started = tokio::time::Instant::now();
+        let result = retried(|| async {
+            if started.elapsed().as_secs() < 300 {
+                Err(refused("rate limited"))
+            } else {
+                Ok(())
+            }
+        })
+        .await;
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_set_of_reservations_is_not_waited_on() {
+        let started = tokio::time::Instant::now();
+        let result: Result<(), _> =
+            retried(|| async { Err(refused("too many uploads in progress")) }).await;
+        assert!(result.is_err());
+        assert_eq!(started.elapsed().as_secs(), 0);
+    }
 }
