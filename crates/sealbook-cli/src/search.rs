@@ -30,6 +30,7 @@ pub enum Kind {
     Bookmark,
     Task,
     File,
+    Chat,
 }
 
 impl Kind {
@@ -41,6 +42,7 @@ impl Kind {
             Kind::Bookmark => CoreSearchKind::Bookmark,
             Kind::Task => CoreSearchKind::Task,
             Kind::File => CoreSearchKind::File,
+            Kind::Chat => CoreSearchKind::Chat,
         }
     }
 }
@@ -53,6 +55,7 @@ fn kind_name(kind: CoreSearchKind) -> &'static str {
         CoreSearchKind::Bookmark => "bookmark",
         CoreSearchKind::Task => "task",
         CoreSearchKind::File => "file",
+        CoreSearchKind::Chat => "chat",
     }
 }
 
@@ -71,6 +74,7 @@ pub struct Stored {
     pub task_lists: Vec<(Uuid, String)>,
     pub files: Vec<(Uuid, String)>,
     pub folders: Vec<(Uuid, String)>,
+    pub chats: Vec<(Uuid, String)>,
 }
 
 pub async fn load(client: &mut SealbookClient) -> Result<Stored> {
@@ -96,6 +100,7 @@ pub async fn load(client: &mut SealbookClient) -> Result<Stored> {
             .list_drive_folder_payloads()
             .await
             .context("folders")?,
+        chats: client.list_chat_conversations().await.context("chats")?,
     }))
 }
 
@@ -116,6 +121,7 @@ fn without_trash(mut stored: Stored) -> Stored {
         (TaskList, &stored.task_lists),
         (DriveFolder, &stored.folders),
         (DriveFile, &stored.files),
+        (ChatConversation, &stored.chats),
     ] {
         nodes.extend(
             rows.iter()
@@ -136,6 +142,7 @@ fn without_trash(mut stored: Stored) -> Stored {
         &mut stored.task_lists,
         &mut stored.files,
         &mut stored.folders,
+        &mut stored.chats,
     ] {
         rows.retain(|(id, _)| !hidden.contains(&id.to_string()));
     }
@@ -318,6 +325,15 @@ pub fn inputs(stored: &Stored, settings: &CoreAccountSettings) -> Inputs {
                 .map(|entry| source(CoreSearchKind::File, entry)),
         );
         containers.extend(folder_paths(&stored.folders));
+    }
+
+    if settings.is_enabled("chats") {
+        sources.extend(
+            stored
+                .chats
+                .iter()
+                .map(|entry| source(CoreSearchKind::Chat, entry)),
+        );
     }
 
     (contacts, books, sources, containers)

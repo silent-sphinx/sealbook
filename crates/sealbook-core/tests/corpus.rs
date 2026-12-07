@@ -175,6 +175,19 @@ fn call(op: &str, args: &[Value]) -> Value {
             &arg::<String>(args, 0),
             &arg::<String>(args, 1),
         ))),
+        "chat_conversation.write" => out(chat_conversation_write(
+            &arg(args, 0),
+            &arg::<String>(args, 1),
+        )),
+        "chat_conversation.parse" => out::<_, String>(Ok(chat_conversation_parse(
+            &arg::<String>(args, 0),
+            &arg::<String>(args, 1),
+        ))),
+        "chat_part.write" => out(chat_part_write(&arg(args, 0), &arg::<String>(args, 1))),
+        "chat_part.parse" => out::<_, String>(Ok(chat_part_parse(
+            &arg::<String>(args, 0),
+            &arg::<String>(args, 1),
+        ))),
         "payload.upgrade" => out::<_, String>(Ok(payload_upgrade(
             &arg::<String>(args, 0),
             &arg::<String>(args, 1),

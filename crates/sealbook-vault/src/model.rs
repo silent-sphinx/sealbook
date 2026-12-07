@@ -9,10 +9,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use sealbook_core::{
-    address_book_parse, bookmark_collection_parse, bookmark_parse, calendar_parse, contact_parse,
-    device_label_parse, drive_file_parse, drive_folder_parse, event_parse, note_parse,
-    notebook_parse, payload_kind, settings_parse, task_list_parse, task_parse, CoreAccountSettings,
-    CoreAddressBook, CoreBookmark, CoreBookmarkCollection, CoreCalendar, CoreCalendarEvent,
+    address_book_parse, bookmark_collection_parse, bookmark_parse, calendar_parse,
+    chat_conversation_parse, chat_part_parse, contact_parse, device_label_parse, drive_file_parse,
+    drive_folder_parse, event_parse, note_parse, notebook_parse, payload_kind, settings_parse,
+    task_list_parse, task_parse, CoreAccountSettings, CoreAddressBook, CoreBookmark,
+    CoreBookmarkCollection, CoreCalendar, CoreCalendarEvent, CoreChatConversation, CoreChatPart,
     CoreContact, CoreDeviceLabel, CoreDriveFile, CoreDriveFolder, CoreNote, CoreNotebook,
     CorePayloadKind, CoreTask, CoreTaskList, LocalObject, LocalVault, Outbox,
 };
@@ -33,6 +34,8 @@ pub enum Item {
     DeviceLabel(Box<CoreDeviceLabel>),
     DriveFolder(Box<CoreDriveFolder>),
     DriveFile(Box<CoreDriveFile>),
+    ChatConversation(Box<CoreChatConversation>),
+    ChatPart(Box<CoreChatPart>),
 }
 
 /// One object: what it parsed to, and the stored payload it came from, which an
@@ -109,6 +112,10 @@ fn parse_entry(object: &LocalObject) -> Option<Entry> {
         CorePayloadKind::DeviceLabel => Item::DeviceLabel(Box::new(device_label_parse(raw)?)),
         CorePayloadKind::DriveFolder => Item::DriveFolder(Box::new(drive_folder_parse(id, raw))),
         CorePayloadKind::DriveFile => Item::DriveFile(Box::new(drive_file_parse(id, raw))),
+        CorePayloadKind::ChatConversation => {
+            Item::ChatConversation(Box::new(chat_conversation_parse(id, raw)))
+        }
+        CorePayloadKind::ChatPart => Item::ChatPart(Box::new(chat_part_parse(id, raw))),
         CorePayloadKind::Unknown => return None,
     };
     Some(Entry {
@@ -262,6 +269,8 @@ typed_getters! {
     device_labels, DeviceLabel, CoreDeviceLabel;
     drive_folders, DriveFolder, CoreDriveFolder;
     drive_files, DriveFile, CoreDriveFile;
+    chat_conversations, ChatConversation, CoreChatConversation;
+    chat_parts, ChatPart, CoreChatPart;
 }
 
 impl VaultModel {

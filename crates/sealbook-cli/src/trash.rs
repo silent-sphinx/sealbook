@@ -179,7 +179,11 @@ fn describe(object: &TrashObject) -> String {
         Bookmark => ("bookmark", sealbook_client::bookmark_parse(&id, raw).title),
         DriveFolder => ("folder", sealbook_client::drive_folder_parse(&id, raw).name),
         DriveFile => ("file", sealbook_client::drive_file_parse(&id, raw).name),
-        AccountSettings | DeviceLabel | Unknown => ("object", id.clone()),
+        ChatConversation => (
+            "conversation",
+            sealbook_client::chat_conversation_parse(&id, raw).title,
+        ),
+        ChatPart | AccountSettings | DeviceLabel | Unknown => ("object", id.clone()),
     };
     format!("{kind} \"{title}\"")
 }

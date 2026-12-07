@@ -818,7 +818,7 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-fn rfc3339_from_epoch(seconds: i64) -> Option<String> {
+pub(crate) fn rfc3339_from_epoch(seconds: i64) -> Option<String> {
     if !(0..=253_402_300_799).contains(&seconds) {
         return None;
     }

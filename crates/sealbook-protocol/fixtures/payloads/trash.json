@@ -348,6 +348,34 @@
         "a",
         "in-a"
       ]
+    },
+    {
+      "case": "a trashed conversation hides its parts",
+      "nodes": [
+        {
+          "id": "talk",
+          "kind": "chat_conversation",
+          "trashed_at": "2026-11-01T00:00:00Z"
+        },
+        {
+          "id": "one",
+          "kind": "chat_part",
+          "container_id": "talk"
+        },
+        {
+          "id": "other",
+          "kind": "chat_conversation"
+        },
+        {
+          "id": "two",
+          "kind": "chat_part",
+          "container_id": "other"
+        }
+      ],
+      "hidden": [
+        "one",
+        "talk"
+      ]
     }
   ],
   "roots": [
@@ -861,6 +889,37 @@
       "purged": [
         "in-a",
         "a"
+      ]
+    },
+    {
+      "case": "purging a conversation takes its parts first",
+      "nodes": [
+        {
+          "id": "talk",
+          "kind": "chat_conversation",
+          "trashed_at": "2026-11-01T00:00:00Z"
+        },
+        {
+          "id": "one",
+          "kind": "chat_part",
+          "container_id": "talk"
+        },
+        {
+          "id": "other",
+          "kind": "chat_conversation"
+        },
+        {
+          "id": "two",
+          "kind": "chat_part",
+          "container_id": "other"
+        }
+      ],
+      "ids": [
+        "talk"
+      ],
+      "purged": [
+        "one",
+        "talk"
       ]
     }
   ],

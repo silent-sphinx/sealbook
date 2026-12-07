@@ -64,6 +64,13 @@
                   "const": true
                 }
               }
+            },
+            {
+              "properties": {
+                "chats": {
+                  "const": true
+                }
+              }
             }
           ],
           "description": "One flag per feature, at least one on. A flag from a later build rides through as stored.",
@@ -72,6 +79,9 @@
               "type": "boolean"
             },
             "calendar": {
+              "type": "boolean"
+            },
+            "chats": {
               "type": "boolean"
             },
             "contacts": {
@@ -93,7 +103,8 @@
             "notes",
             "bookmarks",
             "tasks",
-            "drive"
+            "drive",
+            "chats"
           ],
           "type": "object"
         },
@@ -892,6 +903,192 @@
       ],
       "x-sealbook-content-type": "application/jscontact+json"
     },
+    "ChatConversation": {
+      "properties": {
+        "@type": {
+          "const": "ChatConversation"
+        },
+        "color": {
+          "description": "An accent key or a CSS colour.",
+          "type": "string"
+        },
+        "createdAt": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "firstAt": {
+          "type": "string"
+        },
+        "lastAt": {
+          "type": "string"
+        },
+        "lastPreview": {
+          "type": "string"
+        },
+        "mediaCount": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "messageCount": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "participants": {
+          "items": {
+            "properties": {
+              "addresses": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "contactId": {
+                "description": "The contact this sender is.",
+                "format": "uuid",
+                "type": "string"
+              },
+              "id": {
+                "description": "Unique within the conversation. A message's from names it.",
+                "type": "string"
+              },
+              "isSelf": {
+                "description": "Written only when true.",
+                "type": "boolean"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "source": {
+          "properties": {
+            "format": {
+              "type": "string"
+            },
+            "importedAt": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "key": {
+              "description": "The thread's identity in the app it came from.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "timeZone": {
+          "description": "The IANA zone of message times that carry no offset.",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "trashedAt": {
+          "description": "When it went into the trash. Set and cleared only by the trash writes.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "updatedAt": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "version": {
+          "$ref": "#/$defs/Version"
+        }
+      },
+      "required": [
+        "@type",
+        "version",
+        "title",
+        "source",
+        "participants",
+        "createdAt",
+        "updatedAt"
+      ],
+      "type": "object",
+      "x-sealbook-conditionally-owned": [
+        "trashedAt"
+      ],
+      "x-sealbook-content-type": "application/sealbook.chat+json"
+    },
+    "ChatPart": {
+      "properties": {
+        "@type": {
+          "const": "ChatPart"
+        },
+        "conversationId": {
+          "description": "The conversation these messages belong to.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "createdAt": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "firstAt": {
+          "type": "string"
+        },
+        "index": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lastAt": {
+          "type": "string"
+        },
+        "media": {
+          "items": {
+            "properties": {
+              "file": {
+                "$ref": "#/$defs/Attachment"
+              },
+              "preview": {
+                "$ref": "#/$defs/Attachment"
+              }
+            },
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "messageCount": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transcript": {
+          "$ref": "#/$defs/Attachment"
+        },
+        "trashedAt": {
+          "description": "When it went into the trash. Set and cleared only by the trash writes.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "updatedAt": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "version": {
+          "$ref": "#/$defs/Version"
+        }
+      },
+      "required": [
+        "@type",
+        "version",
+        "conversationId",
+        "index",
+        "transcript",
+        "createdAt",
+        "updatedAt"
+      ],
+      "type": "object",
+      "x-sealbook-conditionally-owned": [
+        "trashedAt"
+      ],
+      "x-sealbook-content-type": "application/sealbook.chat-part+json"
+    },
     "DeviceLabel": {
       "properties": {
         "@type": {
@@ -1611,6 +1808,6 @@
     "A writer refuses to edit a payload whose version declares a major it does not read, and keeps a later minor of its own major.",
     "Keys of the JSContact maps (e1, e2, ...) are read in natural order, so e2 precedes e10.",
     "format is an annotation: core writes the timestamps and ids it is given without checking them.",
-    "Container link: required on every item, under a key that depends on the type: Note notebookId, Bookmark collectionId, Task taskListId, CalendarEvent calendarId, Card sealbook:addressBookId, DriveFile folderId."
+    "Container link: required on every item, under a key that depends on the type: Note notebookId, Bookmark collectionId, Task taskListId, CalendarEvent calendarId, Card sealbook:addressBookId, DriveFile folderId, ChatPart conversationId."
   ]
 }

@@ -199,6 +199,14 @@ pub fn trash_node(id: &str, kind: CorePayloadKind, raw: &str) -> Option<TrashNod
             let file = crate::drive_file_parse(id, raw);
             (None, Some(file.folder_id), file.trashed_at)
         }
+        ChatConversation => {
+            let conversation = crate::chat_conversation_parse(id, raw);
+            (None, None, conversation.trashed_at)
+        }
+        ChatPart => {
+            let part = crate::chat_part_parse(id, raw);
+            (None, Some(part.conversation_id), part.trashed_at)
+        }
         AccountSettings | DeviceLabel | Unknown => return None,
     };
     Some(TrashNode {

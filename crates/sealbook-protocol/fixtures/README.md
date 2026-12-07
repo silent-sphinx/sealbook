@@ -55,6 +55,9 @@ both builds already require for the wasm module and the JNI library.
   REGENERATE_CRYPTO_FIXTURE=1 cargo test -p sealbook-crypto --test known_answers -- --ignored regenerate
   ```
 
+- `payloads/chats.json` - chat conversation and chat part writes and parses,
+  for the imported message archive. Every case is in `corpus.json`.
+
 - `payloads/drive.json` - drive folder and drive file writes and parses.
   Hand-written drafts with core's output; every case is in `corpus.json`. The
   web runner has no drive operations and is no longer kept current.

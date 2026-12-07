@@ -16,7 +16,8 @@
       "notes",
       "bookmarks",
       "tasks",
-      "drive"
+      "drive",
+      "chats"
     ],
     "contact_modes": [
       "basic",
@@ -61,13 +62,17 @@
           {
             "key": "drive",
             "enabled": true
+          },
+          {
+            "key": "chats",
+            "enabled": true
           }
         ],
         "unknown_features": [],
         "contact_mode": "basic",
         "accent": "blue"
       },
-      "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"blue\",\"contactMode\":\"basic\",\"features\":{\"bookmarks\":true,\"calendar\":true,\"contacts\":true,\"drive\":true,\"notes\":true,\"tasks\":true},\"version\":\"1.1\"}"
+      "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"blue\",\"contactMode\":\"basic\",\"features\":{\"bookmarks\":true,\"calendar\":true,\"chats\":true,\"contacts\":true,\"drive\":true,\"notes\":true,\"tasks\":true},\"version\":\"1.1\"}"
     },
     {
       "case": "some features off, detailed contacts, rose",
@@ -86,7 +91,7 @@
         "contact_mode": "detailed",
         "accent": "rose"
       },
-      "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"rose\",\"contactMode\":\"detailed\",\"features\":{\"bookmarks\":true,\"calendar\":true,\"contacts\":true,\"drive\":true,\"notes\":false,\"tasks\":false},\"version\":\"1.1\"}"
+      "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"rose\",\"contactMode\":\"detailed\",\"features\":{\"bookmarks\":true,\"calendar\":true,\"chats\":true,\"contacts\":true,\"drive\":true,\"notes\":false,\"tasks\":false},\"version\":\"1.1\"}"
     },
     {
       "case": "every feature off is repaired to the first",
@@ -115,13 +120,17 @@
           {
             "key": "drive",
             "enabled": false
+          },
+          {
+            "key": "chats",
+            "enabled": false
           }
         ],
         "unknown_features": [],
         "contact_mode": "basic",
         "accent": "blue"
       },
-      "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"blue\",\"contactMode\":\"basic\",\"features\":{\"bookmarks\":false,\"calendar\":false,\"contacts\":true,\"drive\":false,\"notes\":false,\"tasks\":false},\"version\":\"1.1\"}"
+      "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"blue\",\"contactMode\":\"basic\",\"features\":{\"bookmarks\":false,\"calendar\":false,\"chats\":false,\"contacts\":true,\"drive\":false,\"notes\":false,\"tasks\":false},\"version\":\"1.1\"}"
     },
     {
       "case": "an unknown mode and accent are the defaults",
@@ -150,13 +159,17 @@
           {
             "key": "drive",
             "enabled": true
+          },
+          {
+            "key": "chats",
+            "enabled": true
           }
         ],
         "unknown_features": [],
         "contact_mode": "Detailed",
         "accent": "teal"
       },
-      "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"blue\",\"contactMode\":\"basic\",\"features\":{\"bookmarks\":true,\"calendar\":true,\"contacts\":true,\"drive\":true,\"notes\":true,\"tasks\":true},\"version\":\"1.1\"}"
+      "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"blue\",\"contactMode\":\"basic\",\"features\":{\"bookmarks\":true,\"calendar\":true,\"chats\":true,\"contacts\":true,\"drive\":true,\"notes\":true,\"tasks\":true},\"version\":\"1.1\"}"
     },
     {
       "case": "a feature the draft does not name is on",
@@ -171,7 +184,7 @@
         "contact_mode": "basic",
         "accent": "blue"
       },
-      "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"blue\",\"contactMode\":\"basic\",\"features\":{\"bookmarks\":true,\"calendar\":false,\"contacts\":true,\"drive\":true,\"notes\":true,\"tasks\":true},\"version\":\"1.1\"}"
+      "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"blue\",\"contactMode\":\"basic\",\"features\":{\"bookmarks\":true,\"calendar\":false,\"chats\":true,\"contacts\":true,\"drive\":true,\"notes\":true,\"tasks\":true},\"version\":\"1.1\"}"
     },
     {
       "case": "flags of any type from a newer build survive, with other keys",
@@ -200,6 +213,10 @@
           {
             "key": "drive",
             "enabled": true
+          },
+          {
+            "key": "chats",
+            "enabled": true
           }
         ],
         "unknown_features": [
@@ -212,7 +229,7 @@
         "accent": "green",
         "raw": "{\"@type\":\"AccountSettings\",\"version\":\"1.0\",\"features\":{\"contacts\":true,\"journal\":false,\"labs\":\"beta\",\"depth\":3},\"contactMode\":\"basic\",\"accent\":\"blue\",\"theme\":\"dark\"}"
       },
-      "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"green\",\"contactMode\":\"basic\",\"features\":{\"bookmarks\":true,\"calendar\":true,\"contacts\":true,\"depth\":3,\"drive\":true,\"journal\":false,\"labs\":\"beta\",\"notes\":true,\"tasks\":true},\"theme\":\"dark\",\"version\":\"1.1\"}"
+      "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"green\",\"contactMode\":\"basic\",\"features\":{\"bookmarks\":true,\"calendar\":true,\"chats\":true,\"contacts\":true,\"depth\":3,\"drive\":true,\"journal\":false,\"labs\":\"beta\",\"notes\":true,\"tasks\":true},\"theme\":\"dark\",\"version\":\"1.1\"}"
     },
     {
       "case": "an unknown flag cannot overwrite a known one",
@@ -241,6 +258,10 @@
           {
             "key": "drive",
             "enabled": true
+          },
+          {
+            "key": "chats",
+            "enabled": true
           }
         ],
         "unknown_features": [
@@ -256,7 +277,7 @@
         "contact_mode": "basic",
         "accent": "blue"
       },
-      "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"blue\",\"contactMode\":\"basic\",\"features\":{\"bookmarks\":true,\"calendar\":true,\"contacts\":true,\"drive\":true,\"journal\":true,\"notes\":true,\"tasks\":true},\"version\":\"1.1\"}"
+      "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"blue\",\"contactMode\":\"basic\",\"features\":{\"bookmarks\":true,\"calendar\":true,\"chats\":true,\"contacts\":true,\"drive\":true,\"journal\":true,\"notes\":true,\"tasks\":true},\"version\":\"1.1\"}"
     },
     {
       "case": "a known feature the host has no screen for rides in the unknown list",
@@ -280,7 +301,7 @@
         "contact_mode": "basic",
         "accent": "blue"
       },
-      "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"blue\",\"contactMode\":\"basic\",\"features\":{\"bookmarks\":true,\"calendar\":true,\"contacts\":true,\"drive\":true,\"journal\":true,\"notes\":true,\"tasks\":false},\"version\":\"1.1\"}"
+      "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"blue\",\"contactMode\":\"basic\",\"features\":{\"bookmarks\":true,\"calendar\":true,\"chats\":true,\"contacts\":true,\"drive\":true,\"journal\":true,\"notes\":true,\"tasks\":false},\"version\":\"1.1\"}"
     },
     {
       "case": "an unreadable stored payload is replaced",
@@ -309,6 +330,10 @@
           {
             "key": "drive",
             "enabled": true
+          },
+          {
+            "key": "chats",
+            "enabled": true
           }
         ],
         "unknown_features": [],
@@ -316,7 +341,7 @@
         "accent": "amber",
         "raw": "not json"
       },
-      "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"amber\",\"contactMode\":\"basic\",\"features\":{\"bookmarks\":true,\"calendar\":true,\"contacts\":true,\"drive\":true,\"notes\":true,\"tasks\":true},\"version\":\"1.1\"}"
+      "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"amber\",\"contactMode\":\"basic\",\"features\":{\"bookmarks\":true,\"calendar\":true,\"chats\":true,\"contacts\":true,\"drive\":true,\"notes\":true,\"tasks\":true},\"version\":\"1.1\"}"
     },
     {
       "case": "a newer minor keeps its version and its keys",
@@ -345,6 +370,10 @@
           {
             "key": "drive",
             "enabled": true
+          },
+          {
+            "key": "chats",
+            "enabled": true
           }
         ],
         "unknown_features": [],
@@ -352,7 +381,7 @@
         "accent": "blue",
         "raw": "{\"@type\":\"AccountSettings\",\"version\":\"1.3\",\"features\":{\"contacts\":true},\"futureKey\":1}"
       },
-      "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"blue\",\"contactMode\":\"basic\",\"features\":{\"bookmarks\":true,\"calendar\":true,\"contacts\":true,\"drive\":true,\"notes\":true,\"tasks\":true},\"futureKey\":1,\"version\":\"1.3\"}"
+      "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"blue\",\"contactMode\":\"basic\",\"features\":{\"bookmarks\":true,\"calendar\":true,\"chats\":true,\"contacts\":true,\"drive\":true,\"notes\":true,\"tasks\":true},\"futureKey\":1,\"version\":\"1.3\"}"
     }
   ],
   "parses": [
@@ -383,6 +412,10 @@
           },
           {
             "key": "drive",
+            "enabled": true
+          },
+          {
+            "key": "chats",
             "enabled": true
           }
         ],
@@ -421,6 +454,10 @@
           {
             "key": "drive",
             "enabled": true
+          },
+          {
+            "key": "chats",
+            "enabled": true
           }
         ],
         "unknown_features": [],
@@ -457,6 +494,10 @@
           },
           {
             "key": "drive",
+            "enabled": true
+          },
+          {
+            "key": "chats",
             "enabled": true
           }
         ],
@@ -495,6 +536,10 @@
           {
             "key": "drive",
             "enabled": true
+          },
+          {
+            "key": "chats",
+            "enabled": true
           }
         ],
         "unknown_features": [],
@@ -531,6 +576,10 @@
           },
           {
             "key": "drive",
+            "enabled": true
+          },
+          {
+            "key": "chats",
             "enabled": true
           }
         ],
@@ -569,6 +618,10 @@
           {
             "key": "drive",
             "enabled": true
+          },
+          {
+            "key": "chats",
+            "enabled": true
           }
         ],
         "unknown_features": [],
@@ -580,7 +633,7 @@
     },
     {
       "case": "every feature off reads as the first on",
-      "raw": "{\"features\":{\"contacts\":false,\"calendar\":false,\"notes\":false,\"bookmarks\":false,\"tasks\":false,\"drive\":false}}",
+      "raw": "{\"features\":{\"contacts\":false,\"calendar\":false,\"notes\":false,\"bookmarks\":false,\"tasks\":false,\"drive\":false,\"chats\":false}}",
       "settings": {
         "features": [
           {
@@ -606,13 +659,17 @@
           {
             "key": "drive",
             "enabled": false
+          },
+          {
+            "key": "chats",
+            "enabled": false
           }
         ],
         "unknown_features": [],
         "contact_mode": "basic",
         "accent": "blue",
         "readable": true,
-        "raw": "{\"features\":{\"contacts\":false,\"calendar\":false,\"notes\":false,\"bookmarks\":false,\"tasks\":false,\"drive\":false}}"
+        "raw": "{\"features\":{\"contacts\":false,\"calendar\":false,\"notes\":false,\"bookmarks\":false,\"tasks\":false,\"drive\":false,\"chats\":false}}"
       }
     },
     {
@@ -642,6 +699,10 @@
           },
           {
             "key": "drive",
+            "enabled": true
+          },
+          {
+            "key": "chats",
             "enabled": true
           }
         ],
@@ -689,6 +750,10 @@
           {
             "key": "drive",
             "enabled": true
+          },
+          {
+            "key": "chats",
+            "enabled": true
           }
         ],
         "unknown_features": [],
@@ -725,6 +790,10 @@
           },
           {
             "key": "drive",
+            "enabled": true
+          },
+          {
+            "key": "chats",
             "enabled": true
           }
         ],
@@ -763,6 +832,10 @@
           {
             "key": "drive",
             "enabled": true
+          },
+          {
+            "key": "chats",
+            "enabled": true
           }
         ],
         "unknown_features": [],
@@ -800,6 +873,10 @@
           {
             "key": "drive",
             "enabled": true
+          },
+          {
+            "key": "chats",
+            "enabled": true
           }
         ],
         "unknown_features": [],
@@ -836,6 +913,10 @@
           },
           {
             "key": "drive",
+            "enabled": true
+          },
+          {
+            "key": "chats",
             "enabled": true
           }
         ],
@@ -878,6 +959,10 @@
           {
             "key": "drive",
             "enabled": true
+          },
+          {
+            "key": "chats",
+            "enabled": true
           }
         ],
         "unknown_features": [],
@@ -890,7 +975,7 @@
     },
     {
       "case": "switch a feature on",
-      "raw": "{\"features\":{\"contacts\":true,\"calendar\":false,\"notes\":false,\"bookmarks\":false,\"tasks\":false,\"drive\":false,\"journal\":true}}",
+      "raw": "{\"features\":{\"contacts\":true,\"calendar\":false,\"notes\":false,\"bookmarks\":false,\"tasks\":false,\"drive\":false,\"chats\":false,\"journal\":true}}",
       "feature": "calendar",
       "enabled": true,
       "settings": {
@@ -918,6 +1003,10 @@
           {
             "key": "drive",
             "enabled": false
+          },
+          {
+            "key": "chats",
+            "enabled": false
           }
         ],
         "unknown_features": [
@@ -929,13 +1018,13 @@
         "contact_mode": "basic",
         "accent": "blue",
         "readable": true,
-        "raw": "{\"features\":{\"contacts\":true,\"calendar\":false,\"notes\":false,\"bookmarks\":false,\"tasks\":false,\"drive\":false,\"journal\":true}}"
+        "raw": "{\"features\":{\"contacts\":true,\"calendar\":false,\"notes\":false,\"bookmarks\":false,\"tasks\":false,\"drive\":false,\"chats\":false,\"journal\":true}}"
       },
       "can_disable": false
     },
     {
       "case": "the last feature cannot go off",
-      "raw": "{\"features\":{\"contacts\":true,\"calendar\":false,\"notes\":false,\"bookmarks\":false,\"tasks\":false,\"drive\":false,\"journal\":true}}",
+      "raw": "{\"features\":{\"contacts\":true,\"calendar\":false,\"notes\":false,\"bookmarks\":false,\"tasks\":false,\"drive\":false,\"chats\":false,\"journal\":true}}",
       "feature": "contacts",
       "enabled": false,
       "settings": {
@@ -963,6 +1052,10 @@
           {
             "key": "drive",
             "enabled": false
+          },
+          {
+            "key": "chats",
+            "enabled": false
           }
         ],
         "unknown_features": [
@@ -974,13 +1067,13 @@
         "contact_mode": "basic",
         "accent": "blue",
         "readable": true,
-        "raw": "{\"features\":{\"contacts\":true,\"calendar\":false,\"notes\":false,\"bookmarks\":false,\"tasks\":false,\"drive\":false,\"journal\":true}}"
+        "raw": "{\"features\":{\"contacts\":true,\"calendar\":false,\"notes\":false,\"bookmarks\":false,\"tasks\":false,\"drive\":false,\"chats\":false,\"journal\":true}}"
       },
       "can_disable": false
     },
     {
       "case": "a feature already off stays off",
-      "raw": "{\"features\":{\"contacts\":true,\"calendar\":false,\"notes\":false,\"bookmarks\":false,\"tasks\":false,\"drive\":false,\"journal\":true}}",
+      "raw": "{\"features\":{\"contacts\":true,\"calendar\":false,\"notes\":false,\"bookmarks\":false,\"tasks\":false,\"drive\":false,\"chats\":false,\"journal\":true}}",
       "feature": "notes",
       "enabled": false,
       "settings": {
@@ -1008,6 +1101,10 @@
           {
             "key": "drive",
             "enabled": false
+          },
+          {
+            "key": "chats",
+            "enabled": false
           }
         ],
         "unknown_features": [
@@ -1019,7 +1116,7 @@
         "contact_mode": "basic",
         "accent": "blue",
         "readable": true,
-        "raw": "{\"features\":{\"contacts\":true,\"calendar\":false,\"notes\":false,\"bookmarks\":false,\"tasks\":false,\"drive\":false,\"journal\":true}}"
+        "raw": "{\"features\":{\"contacts\":true,\"calendar\":false,\"notes\":false,\"bookmarks\":false,\"tasks\":false,\"drive\":false,\"chats\":false,\"journal\":true}}"
       },
       "can_disable": false
     },
@@ -1052,6 +1149,10 @@
           },
           {
             "key": "drive",
+            "enabled": true
+          },
+          {
+            "key": "chats",
             "enabled": true
           }
         ],

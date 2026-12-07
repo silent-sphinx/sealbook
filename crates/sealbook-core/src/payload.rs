@@ -233,6 +233,8 @@ pub enum CorePayloadKind {
     DeviceLabel,
     DriveFolder,
     DriveFile,
+    ChatConversation,
+    ChatPart,
     Unknown,
 }
 
@@ -245,9 +247,10 @@ pub enum CorePayloadKind {
 pub fn payload_kind(content_type: &str, raw: &str) -> CorePayloadKind {
     use sealbook_protocol::{
         ADDRESS_BOOK_CONTENT_TYPE, BOOKMARK_COLLECTION_CONTENT_TYPE, BOOKMARK_CONTENT_TYPE,
-        CALENDAR_CONTENT_TYPE, CALENDAR_EVENT_CONTENT_TYPE, DRIVE_FILE_CONTENT_TYPE,
-        DRIVE_FOLDER_CONTENT_TYPE, JSCONTACT_CONTENT_TYPE, NOTEBOOK_CONTENT_TYPE,
-        NOTE_CONTENT_TYPE, TASK_CONTENT_TYPE, TASK_LIST_CONTENT_TYPE,
+        CALENDAR_CONTENT_TYPE, CALENDAR_EVENT_CONTENT_TYPE, CHAT_CONVERSATION_CONTENT_TYPE,
+        CHAT_PART_CONTENT_TYPE, DRIVE_FILE_CONTENT_TYPE, DRIVE_FOLDER_CONTENT_TYPE,
+        JSCONTACT_CONTENT_TYPE, NOTEBOOK_CONTENT_TYPE, NOTE_CONTENT_TYPE, TASK_CONTENT_TYPE,
+        TASK_LIST_CONTENT_TYPE,
     };
     use CorePayloadKind::*;
     let by_content_type = [
@@ -263,6 +266,8 @@ pub fn payload_kind(content_type: &str, raw: &str) -> CorePayloadKind {
         (TASK_LIST_CONTENT_TYPE, TaskList),
         (DRIVE_FOLDER_CONTENT_TYPE, DriveFolder),
         (DRIVE_FILE_CONTENT_TYPE, DriveFile),
+        (CHAT_CONVERSATION_CONTENT_TYPE, ChatConversation),
+        (CHAT_PART_CONTENT_TYPE, ChatPart),
         (
             crate::settings::ACCOUNT_SETTINGS_CONTENT_TYPE,
             AccountSettings,
@@ -292,6 +297,8 @@ pub fn payload_kind(content_type: &str, raw: &str) -> CorePayloadKind {
         Some("TaskList") => TaskList,
         Some("DriveFolder") => DriveFolder,
         Some("DriveFile") => DriveFile,
+        Some("ChatConversation") => ChatConversation,
+        Some("ChatPart") => ChatPart,
         Some("AccountSettings") => AccountSettings,
         Some("DeviceLabel") => DeviceLabel,
         Some("Card") => Contact,
@@ -365,6 +372,7 @@ pub(crate) fn container_key_of(kind: CorePayloadKind) -> Option<&'static str> {
         Task => Some("taskListId"),
         Bookmark => Some("collectionId"),
         DriveFile => Some("folderId"),
+        ChatPart => Some("conversationId"),
         _ => None,
     }
 }

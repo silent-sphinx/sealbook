@@ -339,6 +339,47 @@
       ]
     },
     {
+      "file": "payloads/chats.json",
+      "tables": [
+        {
+          "table": "writes",
+          "op": "chat_conversation.write",
+          "args": [
+            "draft",
+            "$now"
+          ],
+          "expect": "payload"
+        },
+        {
+          "table": "parses",
+          "op": "chat_conversation.parse",
+          "args": [
+            "id",
+            "raw"
+          ],
+          "expect": "conversation"
+        },
+        {
+          "table": "part_writes",
+          "op": "chat_part.write",
+          "args": [
+            "draft",
+            "$now"
+          ],
+          "expect": "payload"
+        },
+        {
+          "table": "part_parses",
+          "op": "chat_part.parse",
+          "args": [
+            "id",
+            "raw"
+          ],
+          "expect": "part"
+        }
+      ]
+    },
+    {
       "file": "payloads/drive.json",
       "tables": [
         {

@@ -50,6 +50,11 @@
       "kind": "file",
       "id": "d-invoice",
       "raw": "{\"@type\":\"DriveFile\",\"name\":\"Invoice March.pdf\",\"folderId\":\"df-tax\"}"
+    },
+    {
+      "kind": "chat",
+      "id": "c-quokka",
+      "raw": "{\"title\":\"Quokka club\",\"participants\":[{\"id\":\"p1\",\"name\":\"Wombat Wilson\",\"addresses\":[\"+44 7700 900555\"]}],\"lastAt\":\"2026-11-02T10:00:00\"}"
     }
   ],
   "containers": [
@@ -249,6 +254,18 @@
           "id": "d-invoice",
           "title": "Invoice March.pdf",
           "context": "Paperwork/Tax"
+        }
+      ]
+    },
+    {
+      "case": "a conversation is found by a participant",
+      "query": "wombat",
+      "per_kind": 5,
+      "hits": [
+        {
+          "kind": "chat",
+          "id": "c-quokka",
+          "title": "Quokka club"
         }
       ]
     }

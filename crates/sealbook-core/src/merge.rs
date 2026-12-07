@@ -23,8 +23,8 @@ use uuid::Uuid;
 use crate::messages::conflict_copy_title;
 use crate::payload::{as_object, natural_json};
 use sealbook_protocol::{
-    BOOKMARK_CONTENT_TYPE, CALENDAR_EVENT_CONTENT_TYPE, DRIVE_FILE_CONTENT_TYPE,
-    JSCONTACT_CONTENT_TYPE, NOTE_CONTENT_TYPE, TASK_CONTENT_TYPE,
+    BOOKMARK_CONTENT_TYPE, CALENDAR_EVENT_CONTENT_TYPE, CHAT_CONVERSATION_CONTENT_TYPE,
+    DRIVE_FILE_CONTENT_TYPE, JSCONTACT_CONTENT_TYPE, NOTE_CONTENT_TYPE, TASK_CONTENT_TYPE,
 };
 
 use crate::contacts::CONTACT_ATTACHMENTS_PROP;
@@ -233,7 +233,11 @@ fn merge_key(
         }
         return None;
     }
-    if attachment_key(content_type) == Some(key) {
+    // Each participant carries an id, so linking one to a contact on one device
+    // keeps a link another device made to someone else.
+    if attachment_key(content_type) == Some(key)
+        || (content_type == CHAT_CONVERSATION_CONTENT_TYPE && key == "participants")
+    {
         return merge_by_id(base, local, remote);
     }
     None
@@ -534,7 +538,8 @@ fn title_key(content_type: &str) -> &'static str {
         NOTE_CONTENT_TYPE
         | TASK_CONTENT_TYPE
         | BOOKMARK_CONTENT_TYPE
-        | CALENDAR_EVENT_CONTENT_TYPE => "title",
+        | CALENDAR_EVENT_CONTENT_TYPE
+        | CHAT_CONVERSATION_CONTENT_TYPE => "title",
         _ => "name",
     }
 }
@@ -562,6 +567,7 @@ pub(crate) fn item_title(content_type: &str, payload: &str) -> String {
         CALENDAR_EVENT_CONTENT_TYPE => crate::calendars::UNTITLED_EVENT_TITLE,
         JSCONTACT_CONTENT_TYPE => crate::contacts::UNNAMED_CONTACT_NAME,
         DRIVE_FILE_CONTENT_TYPE => crate::drive::UNTITLED_FILE_NAME,
+        CHAT_CONVERSATION_CONTENT_TYPE => crate::chat_archive::UNTITLED_CONVERSATION_TITLE,
         _ => crate::notes::UNTITLED_NOTEBOOK_NAME,
     }
     .to_string()

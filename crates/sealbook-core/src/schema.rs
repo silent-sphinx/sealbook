@@ -17,8 +17,9 @@ use crate::{
     ADDRESS_BOOK_ID_PROP, ADDRESS_BOOK_KEYS, BOOKMARK_COLLECTION_CONTENT_TYPE,
     BOOKMARK_COLLECTION_KEYS, BOOKMARK_CONTENT_TYPE, BOOKMARK_EXPORT_TYPE, BOOKMARK_EXPORT_VERSION,
     BOOKMARK_KEYS, CALENDAR_CONTENT_TYPE, CALENDAR_EVENT_CONTENT_TYPE, CALENDAR_EVENT_KEYS,
-    CALENDAR_KEYS, CARD_SCHEMA_PROP, CONTACT_ARCHIVED_PROP, CONTACT_ATTACHMENTS_PROP, CONTACT_KEYS,
-    CONTACT_MODES, CONTACT_PROFILE_PROP, CONTACT_TRASHED_AT_PROP, DEVICE_KINDS,
+    CALENDAR_KEYS, CARD_SCHEMA_PROP, CHAT_CONVERSATION_CONTENT_TYPE, CHAT_CONVERSATION_KEYS,
+    CHAT_PART_CONTENT_TYPE, CHAT_PART_KEYS, CONTACT_ARCHIVED_PROP, CONTACT_ATTACHMENTS_PROP,
+    CONTACT_KEYS, CONTACT_MODES, CONTACT_PROFILE_PROP, CONTACT_TRASHED_AT_PROP, DEVICE_KINDS,
     DEVICE_LABEL_CONTENT_TYPE, DEVICE_LABEL_KEYS, DRIVE_FILE_CONTENT_TYPE, DRIVE_FILE_KEYS,
     DRIVE_FOLDER_CONTENT_TYPE, DRIVE_FOLDER_KEYS, FEATURES, JSCONTACT_CONTENT_TYPE,
     MAX_ALERT_MINUTES_BEFORE, MAX_BOOKMARK_TAGS, MAX_DEVICE_NAME_CHARS, MAX_DEVICE_PLATFORM_CHARS,
@@ -60,6 +61,12 @@ pub const PAYLOAD_TYPES: &[(&str, &str, &[&str])] = &[
     ("DeviceLabel", DEVICE_LABEL_CONTENT_TYPE, DEVICE_LABEL_KEYS),
     ("DriveFolder", DRIVE_FOLDER_CONTENT_TYPE, DRIVE_FOLDER_KEYS),
     ("DriveFile", DRIVE_FILE_CONTENT_TYPE, DRIVE_FILE_KEYS),
+    (
+        "ChatConversation",
+        CHAT_CONVERSATION_CONTENT_TYPE,
+        CHAT_CONVERSATION_KEYS,
+    ),
+    ("ChatPart", CHAT_PART_CONTENT_TYPE, CHAT_PART_KEYS),
 ];
 
 const RULES: &[&str] = &[
@@ -123,6 +130,11 @@ pub fn payload_schema() -> Value {
         ("DeviceLabel", device_label()),
         ("DriveFolder", trashable(drive_folder(), TRASHED_AT_KEY)),
         ("DriveFile", trashable(drive_file(), TRASHED_AT_KEY)),
+        (
+            "ChatConversation",
+            trashable(chat_conversation(), TRASHED_AT_KEY),
+        ),
+        ("ChatPart", trashable(chat_part(), TRASHED_AT_KEY)),
     ] {
         defs.insert(name.into(), schema);
     }
@@ -332,6 +344,68 @@ fn drive_file() -> Value {
             "updatedAt": timestamp(),
         }),
         &["name", "folderId", "file", "createdAt", "updatedAt"],
+    )
+}
+
+fn chat_conversation() -> Value {
+    let participant = object(json!({
+        "id": text("Unique within the conversation. A message's from names it."),
+        "name": string(),
+        "addresses": { "type": "array", "items": string() },
+        "contactId": id("The contact this sender is."),
+        "isSelf": { "type": "boolean", "description": "Written only when true." },
+    }));
+    payload(
+        "ChatConversation",
+        json!({
+            "title": string(),
+            "color": text("An accent key or a CSS colour."),
+            "source": object(json!({
+                "format": string(),
+                "key": text("The thread's identity in the app it came from."),
+                "importedAt": { "type": "array", "items": string() },
+            })),
+            "timeZone": text("The IANA zone of message times that carry no offset."),
+            "participants": { "type": "array", "items": participant },
+            "messageCount": { "type": "integer", "minimum": 0 },
+            "mediaCount": { "type": "integer", "minimum": 0 },
+            "firstAt": string(),
+            "lastAt": string(),
+            "lastPreview": string(),
+            "createdAt": timestamp(),
+            "updatedAt": timestamp(),
+        }),
+        &["title", "source", "participants", "createdAt", "updatedAt"],
+    )
+}
+
+fn chat_part() -> Value {
+    payload(
+        "ChatPart",
+        json!({
+            "conversationId": id("The conversation these messages belong to."),
+            "index": { "type": "integer", "minimum": 0 },
+            "firstAt": string(),
+            "lastAt": string(),
+            "messageCount": { "type": "integer", "minimum": 0 },
+            "transcript": { "$ref": "#/$defs/Attachment" },
+            "media": {
+                "type": "array",
+                "items": object(json!({
+                    "file": { "$ref": "#/$defs/Attachment" },
+                    "preview": { "$ref": "#/$defs/Attachment" },
+                })),
+            },
+            "createdAt": timestamp(),
+            "updatedAt": timestamp(),
+        }),
+        &[
+            "conversationId",
+            "index",
+            "transcript",
+            "createdAt",
+            "updatedAt",
+        ],
     )
 }
 

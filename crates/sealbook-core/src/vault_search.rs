@@ -2,7 +2,7 @@
 //! opens and asks per keystroke.
 //!
 //! Contacts are ranked by [`ContactIndex`], unchanged. Notes, tasks, bookmarks,
-//! events and drive files are read from their stored payloads, and each whitespace-separated
+//! events, drive files and chat conversations are read from their stored payloads, and each whitespace-separated
 //! word of the query has to be found somewhere on the item. A hit in the title
 //! ranks before one in a tag, address or place, which ranks before one in the
 //! body, which ranks before the container's name. Case and accents are folded.
@@ -17,7 +17,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::contact_search::{ContactIndex, CoreBookName, CoreContactSource};
 use crate::order::{name_key, stamp_millis};
-use crate::{bookmark_parse, contact_parse, drive_file_parse, event_parse, note_parse, task_parse};
+use crate::{
+    bookmark_parse, chat_conversation_parse, contact_parse, drive_file_parse, event_parse,
+    note_parse, task_parse,
+};
 
 /// What a search result is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -31,6 +34,7 @@ pub enum CoreSearchKind {
     Bookmark,
     Task,
     File,
+    Chat,
 }
 
 /// A stored note, task, bookmark, event or drive file, as a host holds it.
@@ -148,6 +152,16 @@ fn item(source: &CoreSearchSource, containers: &HashMap<(CoreSearchKind, &str), 
             let file = drive_file_parse(&source.id, &source.raw);
             let stamp = file.updated_at.or(file.created_at);
             (file.name, file.folder_id, Vec::new(), String::new(), stamp)
+        }
+        CoreSearchKind::Chat => {
+            let chat = chat_conversation_parse(&source.id, &source.raw);
+            let fields = chat
+                .participants
+                .into_iter()
+                .flat_map(|p| std::iter::once(p.name).chain(p.addresses))
+                .collect();
+            let stamp = chat.last_at.or(chat.updated_at);
+            (chat.title, String::new(), fields, String::new(), stamp)
         }
         CoreSearchKind::Contact => unreachable!("contacts are indexed by ContactIndex"),
     };

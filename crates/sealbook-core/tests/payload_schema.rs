@@ -84,6 +84,7 @@ fn written() -> Vec<(String, Value)> {
         "payloads/contacts.json",
         "payloads/settings.json",
         "payloads/drive.json",
+        "payloads/chats.json",
         "payloads/fuzz.json",
     ] {
         let fixture = read(name);

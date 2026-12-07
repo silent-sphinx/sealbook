@@ -25,7 +25,10 @@ mod batch;
 mod bookmark_file;
 mod bookmarks;
 mod calendars;
+mod chat_archive;
+mod chat_import;
 mod contact_json;
+mod contact_match;
 mod contact_profile;
 mod contact_search;
 mod contacts;
@@ -140,6 +143,24 @@ pub use calendars::{
     MAX_ALERT_MINUTES_BEFORE, MAX_EVENT_ALERTS, MIN_ALERT_MINUTES_BEFORE, UNTITLED_CALENDAR_NAME,
     UNTITLED_EVENT_TITLE,
 };
+pub use chat_archive::{
+    chat_conversation_parse, chat_conversation_write, chat_media_root_id, chat_media_tree,
+    chat_part_parse, chat_part_write, chat_transcript_parse, chat_transcript_write,
+    CoreChatConversation, CoreChatConversationDraft, CoreChatMedia, CoreChatMediaFile,
+    CoreChatMediaFolder, CoreChatMessage, CoreChatMessageKind, CoreChatPart, CoreChatPartDraft,
+    CoreChatParticipant, CoreChatRow, CoreChatSource, CHAT_CONVERSATION_CONTENT_TYPE,
+    CHAT_CONVERSATION_KEYS, CHAT_MEDIA_FOLDER_NAME, CHAT_PART_CONTENT_TYPE, CHAT_PART_KEYS,
+    CHAT_PART_MAX_MEDIA, CHAT_PART_MAX_MESSAGES, CHAT_PART_MAX_TRANSCRIPT_BYTES,
+    CHAT_PREVIEW_CHARS, UNTITLED_CONVERSATION_TITLE,
+};
+pub use chat_import::{
+    chat_csv_headers, chat_csv_parse, chat_import_merge, chat_split_parts, sms_conversations,
+    telegram_parse, whatsapp_parse, whatsapp_title, CoreChatCsvMapping, CoreChatImport,
+    CoreChatMerge, CoreImportedChat, CoreSmsMedia, CoreSmsMessage, SmsReader,
+    CHAT_IMPORT_MAX_BYTES, CHAT_IMPORT_MAX_MESSAGES, CHAT_IMPORT_MAX_PARTICIPANTS,
+    CHAT_IMPORT_MAX_TEXT_BYTES, FORMAT_CSV, FORMAT_SMS_BACKUP, FORMAT_TELEGRAM, FORMAT_WHATSAPP,
+};
+pub use contact_match::{chat_contact_matches, CoreContactMatch};
 pub use contact_profile::{
     profile_parse, profile_write, CoreContactProfile, CoreFoodPolarity, CoreProfileCareer,
     CoreProfileCustom, CoreProfileFood, CoreProfileLifeEvent, CoreProfilePerson, CoreProfilePet,

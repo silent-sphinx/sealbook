@@ -40,6 +40,8 @@ pub const TASK_LIST_CONTENT_TYPE: &str = "application/sealbook.task-list+json";
 pub const DEVICE_LABEL_CONTENT_TYPE: &str = "application/sealbook.device+json";
 pub const DRIVE_FOLDER_CONTENT_TYPE: &str = "application/sealbook.drive-folder+json";
 pub const DRIVE_FILE_CONTENT_TYPE: &str = "application/sealbook.drive-file+json";
+pub const CHAT_CONVERSATION_CONTENT_TYPE: &str = "application/sealbook.chat+json";
+pub const CHAT_PART_CONTENT_TYPE: &str = "application/sealbook.chat-part+json";
 pub const ADDRESS_BOOK_ID_PROP: &str = "sealbook:addressBookId";
 
 /// The `@type` and `version` of a full account export, the one file that carries
@@ -1187,6 +1189,8 @@ mod tests {
             DEVICE_LABEL_CONTENT_TYPE,
             DRIVE_FOLDER_CONTENT_TYPE,
             DRIVE_FILE_CONTENT_TYPE,
+            CHAT_CONVERSATION_CONTENT_TYPE,
+            CHAT_PART_CONTENT_TYPE,
         ];
         let distinct: std::collections::BTreeSet<_> = types.iter().collect();
         assert_eq!(distinct.len(), types.len());

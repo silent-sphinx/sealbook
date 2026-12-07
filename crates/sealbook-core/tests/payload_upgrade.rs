@@ -208,6 +208,11 @@ fn untouched_cases() -> Vec<(&'static str, &'static str, String)> {
             "application/sealbook.drive-file+json",
             r#"{"@type":"DriveFile","version":"1.1","name":"a"}"#.into(),
         ),
+        (
+            "a chat conversation starts at 1.1",
+            "application/sealbook.chat+json",
+            r#"{"@type":"ChatConversation","version":"1.1","title":"T"}"#.into(),
+        ),
     ]
 }
 

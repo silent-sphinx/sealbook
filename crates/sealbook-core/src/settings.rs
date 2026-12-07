@@ -46,6 +46,7 @@ pub const FEATURES: &[&str] = &[
     "bookmarks",
     "tasks",
     "drive",
+    "chats",
 ];
 
 pub const CONTACT_MODES: &[&str] = &["basic", "detailed"];

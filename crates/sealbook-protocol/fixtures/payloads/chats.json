@@ -1,0 +1,277 @@
+{
+  "now": "2026-12-07T12:00:00Z",
+  "parses": [
+    {
+      "case": "a written conversation",
+      "conversation": {
+        "color": "blue",
+        "created_at": "2026-12-07T12:00:00Z",
+        "first_at": "2026-01-02T09:00:00",
+        "id": "3b1f5c0a-0000-4000-8000-000000000020",
+        "last_at": "2026-01-02T09:05:00",
+        "last_preview": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "media_count": 1,
+        "message_count": 2,
+        "participants": [
+          {
+            "addresses": [
+              "+44 7700 900123"
+            ],
+            "contact_id": "3b1f5c0a-0000-4000-8000-000000000022",
+            "id": "p1",
+            "is_self": false,
+            "name": "Anna Berg"
+          },
+          {
+            "addresses": [],
+            "id": "p2",
+            "is_self": true,
+            "name": "Me"
+          }
+        ],
+        "raw": "{\"@type\":\"ChatConversation\",\"color\":\"blue\",\"createdAt\":\"2026-12-07T12:00:00Z\",\"firstAt\":\"2026-01-02T09:00:00\",\"lastAt\":\"2026-01-02T09:05:00\",\"lastPreview\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"mediaCount\":1,\"messageCount\":2,\"participants\":[{\"addresses\":[\"+44 7700 900123\"],\"contactId\":\"3b1f5c0a-0000-4000-8000-000000000022\",\"id\":\"p1\",\"name\":\"Anna Berg\"},{\"id\":\"p2\",\"isSelf\":true,\"name\":\"Me\"}],\"source\":{\"format\":\"whatsapp\",\"importedAt\":[\"2026-12-07T12:00:00Z\"],\"key\":\"Anna Berg\"},\"timeZone\":\"Europe/London\",\"title\":\"Anna Berg\",\"updatedAt\":\"2026-12-07T12:00:00Z\",\"version\":\"1.1\"}",
+        "readable": true,
+        "source": {
+          "format": "whatsapp",
+          "imported_at": [
+            "2026-12-07T12:00:00Z"
+          ],
+          "key": "Anna Berg"
+        },
+        "time_zone": "Europe/London",
+        "title": "Anna Berg",
+        "updated_at": "2026-12-07T12:00:00Z"
+      },
+      "id": "3b1f5c0a-0000-4000-8000-000000000020",
+      "raw": "{\"@type\":\"ChatConversation\",\"color\":\"blue\",\"createdAt\":\"2026-12-07T12:00:00Z\",\"firstAt\":\"2026-01-02T09:00:00\",\"lastAt\":\"2026-01-02T09:05:00\",\"lastPreview\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"mediaCount\":1,\"messageCount\":2,\"participants\":[{\"addresses\":[\"+44 7700 900123\"],\"contactId\":\"3b1f5c0a-0000-4000-8000-000000000022\",\"id\":\"p1\",\"name\":\"Anna Berg\"},{\"id\":\"p2\",\"isSelf\":true,\"name\":\"Me\"}],\"source\":{\"format\":\"whatsapp\",\"importedAt\":[\"2026-12-07T12:00:00Z\"],\"key\":\"Anna Berg\"},\"timeZone\":\"Europe/London\",\"title\":\"Anna Berg\",\"updatedAt\":\"2026-12-07T12:00:00Z\",\"version\":\"1.1\"}"
+    },
+    {
+      "case": "nothing readable",
+      "conversation": {
+        "id": "3b1f5c0a-0000-4000-8000-000000000020",
+        "media_count": 0,
+        "message_count": 0,
+        "participants": [],
+        "raw": "not json",
+        "readable": true,
+        "source": {
+          "format": "",
+          "imported_at": [],
+          "key": ""
+        },
+        "title": "Untitled conversation"
+      },
+      "id": "3b1f5c0a-0000-4000-8000-000000000020",
+      "raw": "not json"
+    },
+    {
+      "case": "a trashed conversation with a nameless participant",
+      "conversation": {
+        "id": "3b1f5c0a-0000-4000-8000-000000000020",
+        "media_count": 0,
+        "message_count": 0,
+        "participants": [
+          {
+            "addresses": [],
+            "id": "p1",
+            "is_self": false,
+            "name": "p1"
+          }
+        ],
+        "raw": "{\"@type\":\"ChatConversation\",\"version\":\"1.1\",\"participants\":[{\"id\":\"p1\"},{\"name\":\"no id\"}],\"trashedAt\":\"2026-12-01T00:00:00Z\"}",
+        "readable": true,
+        "source": {
+          "format": "",
+          "imported_at": [],
+          "key": ""
+        },
+        "title": "Untitled conversation",
+        "trashed_at": "2026-12-01T00:00:00Z"
+      },
+      "id": "3b1f5c0a-0000-4000-8000-000000000020",
+      "raw": "{\"@type\":\"ChatConversation\",\"version\":\"1.1\",\"participants\":[{\"id\":\"p1\"},{\"name\":\"no id\"}],\"trashedAt\":\"2026-12-01T00:00:00Z\"}"
+    }
+  ],
+  "part_parses": [
+    {
+      "case": "a written part",
+      "id": "3b1f5c0a-0000-4000-8000-000000000021",
+      "part": {
+        "conversation_id": "3b1f5c0a-0000-4000-8000-000000000020",
+        "first_at": "2026-01-02T09:00:00",
+        "id": "3b1f5c0a-0000-4000-8000-000000000021",
+        "index": 0,
+        "last_at": "2026-01-02T09:05:00",
+        "media": [
+          {
+            "file": {
+              "adk": "a2V5",
+              "byte_size": 1200,
+              "chunk_count": 1,
+              "chunk_size": 4194304,
+              "content_hash": "aGFzaA",
+              "extra": "{}",
+              "filename": "IMG-1.jpg",
+              "id": "3b1f5c0a-0000-4000-8000-000000000024",
+              "mime_type": "image/jpeg"
+            },
+            "preview": {
+              "adk": "a2V5",
+              "byte_size": 1200,
+              "chunk_count": 1,
+              "chunk_size": 4194304,
+              "content_hash": "aGFzaA",
+              "extra": "{}",
+              "filename": "preview.jpg",
+              "id": "3b1f5c0a-0000-4000-8000-000000000025",
+              "mime_type": "image/jpeg"
+            }
+          }
+        ],
+        "message_count": 2,
+        "raw": "{\"@type\":\"ChatPart\",\"conversationId\":\"3b1f5c0a-0000-4000-8000-000000000020\",\"createdAt\":\"2026-12-07T12:00:00Z\",\"firstAt\":\"2026-01-02T09:00:00\",\"index\":0,\"lastAt\":\"2026-01-02T09:05:00\",\"media\":[{\"file\":{\"adk\":\"a2V5\",\"byteSize\":1200,\"chunkCount\":1,\"chunkSize\":4194304,\"contentHash\":\"aGFzaA\",\"filename\":\"IMG-1.jpg\",\"id\":\"3b1f5c0a-0000-4000-8000-000000000024\",\"mimeType\":\"image/jpeg\"},\"preview\":{\"adk\":\"a2V5\",\"byteSize\":1200,\"chunkCount\":1,\"chunkSize\":4194304,\"contentHash\":\"aGFzaA\",\"filename\":\"preview.jpg\",\"id\":\"3b1f5c0a-0000-4000-8000-000000000025\",\"mimeType\":\"image/jpeg\"}}],\"messageCount\":2,\"transcript\":{\"adk\":\"a2V5\",\"byteSize\":1200,\"chunkCount\":1,\"chunkSize\":4194304,\"contentHash\":\"aGFzaA\",\"filename\":\"transcript.json\",\"id\":\"3b1f5c0a-0000-4000-8000-000000000023\",\"mimeType\":\"application/json\"},\"updatedAt\":\"2026-12-07T12:00:00Z\",\"version\":\"1.1\"}",
+        "readable": true,
+        "transcript": {
+          "adk": "a2V5",
+          "byte_size": 1200,
+          "chunk_count": 1,
+          "chunk_size": 4194304,
+          "content_hash": "aGFzaA",
+          "extra": "{}",
+          "filename": "transcript.json",
+          "id": "3b1f5c0a-0000-4000-8000-000000000023",
+          "mime_type": "application/json"
+        }
+      },
+      "raw": "{\"@type\":\"ChatPart\",\"conversationId\":\"3b1f5c0a-0000-4000-8000-000000000020\",\"createdAt\":\"2026-12-07T12:00:00Z\",\"firstAt\":\"2026-01-02T09:00:00\",\"index\":0,\"lastAt\":\"2026-01-02T09:05:00\",\"media\":[{\"file\":{\"adk\":\"a2V5\",\"byteSize\":1200,\"chunkCount\":1,\"chunkSize\":4194304,\"contentHash\":\"aGFzaA\",\"filename\":\"IMG-1.jpg\",\"id\":\"3b1f5c0a-0000-4000-8000-000000000024\",\"mimeType\":\"image/jpeg\"},\"preview\":{\"adk\":\"a2V5\",\"byteSize\":1200,\"chunkCount\":1,\"chunkSize\":4194304,\"contentHash\":\"aGFzaA\",\"filename\":\"preview.jpg\",\"id\":\"3b1f5c0a-0000-4000-8000-000000000025\",\"mimeType\":\"image/jpeg\"}}],\"messageCount\":2,\"transcript\":{\"adk\":\"a2V5\",\"byteSize\":1200,\"chunkCount\":1,\"chunkSize\":4194304,\"contentHash\":\"aGFzaA\",\"filename\":\"transcript.json\",\"id\":\"3b1f5c0a-0000-4000-8000-000000000023\",\"mimeType\":\"application/json\"},\"updatedAt\":\"2026-12-07T12:00:00Z\",\"version\":\"1.1\"}"
+    },
+    {
+      "case": "a media entry that cannot name its bytes is not listed",
+      "id": "3b1f5c0a-0000-4000-8000-000000000021",
+      "part": {
+        "conversation_id": "c",
+        "id": "3b1f5c0a-0000-4000-8000-000000000021",
+        "index": 0,
+        "media": [],
+        "message_count": 0,
+        "raw": "{\"@type\":\"ChatPart\",\"version\":\"1.1\",\"conversationId\":\"c\",\"media\":[{\"file\":{\"id\":\"x\"}}]}",
+        "readable": true
+      },
+      "raw": "{\"@type\":\"ChatPart\",\"version\":\"1.1\",\"conversationId\":\"c\",\"media\":[{\"file\":{\"id\":\"x\"}}]}"
+    }
+  ],
+  "part_writes": [
+    {
+      "case": "a part with one photo",
+      "draft": {
+        "conversation_id": "3b1f5c0a-0000-4000-8000-000000000020",
+        "first_at": "2026-01-02T09:00:00",
+        "index": 0,
+        "last_at": "2026-01-02T09:05:00",
+        "media": [
+          {
+            "file": {
+              "adk": "a2V5",
+              "byte_size": 1200,
+              "chunk_count": 1,
+              "chunk_size": 4194304,
+              "content_hash": "aGFzaA",
+              "extra": "{}",
+              "filename": "IMG-1.jpg",
+              "id": "3b1f5c0a-0000-4000-8000-000000000024",
+              "mime_type": "image/jpeg"
+            },
+            "preview": {
+              "adk": "a2V5",
+              "byte_size": 1200,
+              "chunk_count": 1,
+              "chunk_size": 4194304,
+              "content_hash": "aGFzaA",
+              "extra": "{}",
+              "filename": "preview.jpg",
+              "id": "3b1f5c0a-0000-4000-8000-000000000025",
+              "mime_type": "image/jpeg"
+            }
+          }
+        ],
+        "message_count": 2,
+        "transcript": {
+          "adk": "a2V5",
+          "byte_size": 1200,
+          "chunk_count": 1,
+          "chunk_size": 4194304,
+          "content_hash": "aGFzaA",
+          "extra": "{}",
+          "filename": "transcript.json",
+          "id": "3b1f5c0a-0000-4000-8000-000000000023",
+          "mime_type": "application/json"
+        }
+      },
+      "payload": "{\"@type\":\"ChatPart\",\"conversationId\":\"3b1f5c0a-0000-4000-8000-000000000020\",\"createdAt\":\"2026-12-07T12:00:00Z\",\"firstAt\":\"2026-01-02T09:00:00\",\"index\":0,\"lastAt\":\"2026-01-02T09:05:00\",\"media\":[{\"file\":{\"adk\":\"a2V5\",\"byteSize\":1200,\"chunkCount\":1,\"chunkSize\":4194304,\"contentHash\":\"aGFzaA\",\"filename\":\"IMG-1.jpg\",\"id\":\"3b1f5c0a-0000-4000-8000-000000000024\",\"mimeType\":\"image/jpeg\"},\"preview\":{\"adk\":\"a2V5\",\"byteSize\":1200,\"chunkCount\":1,\"chunkSize\":4194304,\"contentHash\":\"aGFzaA\",\"filename\":\"preview.jpg\",\"id\":\"3b1f5c0a-0000-4000-8000-000000000025\",\"mimeType\":\"image/jpeg\"}}],\"messageCount\":2,\"transcript\":{\"adk\":\"a2V5\",\"byteSize\":1200,\"chunkCount\":1,\"chunkSize\":4194304,\"contentHash\":\"aGFzaA\",\"filename\":\"transcript.json\",\"id\":\"3b1f5c0a-0000-4000-8000-000000000023\",\"mimeType\":\"application/json\"},\"updatedAt\":\"2026-12-07T12:00:00Z\",\"version\":\"1.1\"}"
+    }
+  ],
+  "writes": [
+    {
+      "case": "a conversation with a linked participant",
+      "draft": {
+        "color": "blue",
+        "first_at": "2026-01-02T09:00:00",
+        "last_at": "2026-01-02T09:05:00",
+        "last_preview": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "media_count": 1,
+        "message_count": 2,
+        "participants": [
+          {
+            "addresses": [
+              "+44 7700 900123"
+            ],
+            "contact_id": "3b1f5c0a-0000-4000-8000-000000000022",
+            "id": "p1",
+            "is_self": false,
+            "name": "Anna Berg"
+          },
+          {
+            "addresses": [],
+            "id": "p2",
+            "is_self": true,
+            "name": "Me"
+          }
+        ],
+        "source": {
+          "format": "whatsapp",
+          "imported_at": [
+            "2026-12-07T12:00:00Z"
+          ],
+          "key": "Anna Berg"
+        },
+        "time_zone": "Europe/London",
+        "title": " Anna Berg "
+      },
+      "payload": "{\"@type\":\"ChatConversation\",\"color\":\"blue\",\"createdAt\":\"2026-12-07T12:00:00Z\",\"firstAt\":\"2026-01-02T09:00:00\",\"lastAt\":\"2026-01-02T09:05:00\",\"lastPreview\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"mediaCount\":1,\"messageCount\":2,\"participants\":[{\"addresses\":[\"+44 7700 900123\"],\"contactId\":\"3b1f5c0a-0000-4000-8000-000000000022\",\"id\":\"p1\",\"name\":\"Anna Berg\"},{\"id\":\"p2\",\"isSelf\":true,\"name\":\"Me\"}],\"source\":{\"format\":\"whatsapp\",\"importedAt\":[\"2026-12-07T12:00:00Z\"],\"key\":\"Anna Berg\"},\"timeZone\":\"Europe/London\",\"title\":\"Anna Berg\",\"updatedAt\":\"2026-12-07T12:00:00Z\",\"version\":\"1.1\"}"
+    },
+    {
+      "case": "unknown keys and a later minor survive",
+      "draft": {
+        "media_count": 0,
+        "message_count": 0,
+        "participants": [
+          {
+            "addresses": [],
+            "extra": "{\"later\":1}",
+            "id": "p1",
+            "is_self": false,
+            "name": "A"
+          }
+        ],
+        "raw": "{\"@type\":\"ChatConversation\",\"version\":\"1.4\",\"title\":\"Old\",\"createdAt\":\"2026-01-01T00:00:00Z\",\"future\":true}",
+        "source": {
+          "format": "csv",
+          "imported_at": [],
+          "key": "k"
+        },
+        "title": "Renamed"
+      },
+      "payload": "{\"@type\":\"ChatConversation\",\"createdAt\":\"2026-01-01T00:00:00Z\",\"future\":true,\"mediaCount\":0,\"messageCount\":0,\"participants\":[{\"id\":\"p1\",\"later\":1,\"name\":\"A\"}],\"source\":{\"format\":\"csv\",\"importedAt\":[],\"key\":\"k\"},\"title\":\"Renamed\",\"updatedAt\":\"2026-12-07T12:00:00Z\",\"version\":\"1.4\"}"
+    }
+  ]
+}
