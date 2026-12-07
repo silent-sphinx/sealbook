@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 
 use sealbook_client::{ClientError, JoinPairing, LocalState, PairJoinPoll, SealbookClient};
 use sealbook_core::{
-    trash_restore_write, CoreContactDraft, CoreContactProfile, CoreDeviceKind, CoreNoteAttachment,
-    CoreNoteDraft, CorePayloadKind, CoreProfilePerson, CoreTaskDraft, CoreTaskListDraft,
-    PairRefusal,
+    default_chat_collection_id, trash_restore_write, CoreContactDraft, CoreContactProfile,
+    CoreDeviceKind, CoreNoteAttachment, CoreNoteDraft, CorePayloadKind, CoreProfilePerson,
+    CoreTaskDraft, CoreTaskListDraft, PairRefusal,
 };
 use sealbook_protocol::DEFAULT_NOTEBOOK_ID;
 use sealbook_vault::chats::{self, ChatChoice, ExportFormat, ImportRequest, ReadOptions};
@@ -2262,6 +2262,8 @@ async fn an_imported_chat_syncs_reads_and_takes_only_new_messages_later() {
     let a = Device::adopt(state).await;
     let b = Device::adopt(joiner.state.clone().unwrap()).await;
     a.settled().await;
+    // Hosts hand it over at startup, before anything is unlocked.
+    a.handle.lock().await.unwrap();
     a.handle.set_thumbnailer(Arc::new(|mime, _| {
         (mime == "image/jpeg").then(|| sealbook_vault::transfers::DrivePreview {
             bytes: b"small".to_vec(),
@@ -2270,6 +2272,12 @@ async fn an_imported_chat_syncs_reads_and_takes_only_new_messages_later() {
             height: 1,
         })
     }));
+    a.handle
+        .unlock(a.account.clone(), PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("unlock");
+    a.settled().await;
 
     let source = tempfile::tempdir().unwrap();
     let path = source.path().join("WhatsApp Chat - Anna.zip");
@@ -2356,7 +2364,98 @@ async fn an_imported_chat_syncs_reads_and_takes_only_new_messages_later() {
         .map(|message| message.seq)
         .collect();
     assert_eq!(seqs, [1, 2, 3, 4]);
-    assert_eq!(import(&a, request).await, TransferState::Skipped);
+    assert_eq!(import(&a, request.clone()).await, TransferState::Skipped);
+
+    // A new name and a collection outlast another import of the same thread.
+    let collection = new_id();
+    let (add, id) = (collection.clone(), grown.id.clone());
+    let anna = grown
+        .participants
+        .iter()
+        .find(|person| person.name == "Anna")
+        .expect("Anna")
+        .id
+        .clone();
+    a.handle
+        .edit(move |cx| {
+            let draft = sealbook_core::CoreChatCollectionDraft {
+                name: "Family".into(),
+                ..Default::default()
+            };
+            Ok(vec![cx.editor.chat_collection(&add, &draft)?])
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let target = collection.clone();
+    a.handle
+        .edit(move |cx| {
+            Ok(
+                chats::rename_participant(&cx.editor, cx.model, &id, &anna, "Mum")?
+                    .into_iter()
+                    .collect(),
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let id = grown.id.clone();
+    a.handle
+        .edit(move |cx| {
+            Ok(
+                chats::move_to_collection(&cx.editor, cx.model, &id, &target)?
+                    .into_iter()
+                    .collect(),
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let latest = format!("{later}14/01/2024, 09:05 - Anna: on my way\n");
+    whatsapp_zip(&path, &latest, &[("IMG-1.jpg", &picture)]);
+    assert_eq!(import(&a, request).await, TransferState::Done);
+    let filed = only_chat(&*a.model().await);
+    assert_eq!(filed.collection_id, collection);
+    assert_eq!(filed.participants.len(), 3);
+    assert!(filed
+        .participants
+        .iter()
+        .any(|person| person.name == "Anna" && person.shown_name() == "Mum"));
+
+    // Trashing the collection takes the thread out of every live view, and
+    // restoring the thread alone puts it in the default one.
+    let trashed = collection.clone();
+    a.handle
+        .edit(move |cx| {
+            Ok(trash::trash(&cx.editor, cx.model, &trashed, cx.now)?
+                .into_iter()
+                .collect())
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let model = a.model().await;
+    assert!(chats::media_tree(&model).is_empty());
+    assert!(chats::matching(&model, "whatsapp", "Anna").is_none());
+    let id = filed.id.clone();
+    a.handle
+        .edit(move |cx| {
+            Ok(trash::restore(&cx.editor, cx.model, &id)?
+                .into_iter()
+                .collect())
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let model = a.model().await;
+    assert_eq!(
+        only_chat(&model).collection_id,
+        default_chat_collection_id()
+    );
+    assert!(model
+        .chat_collections()
+        .any(|each| each.id == default_chat_collection_id()));
+    assert_eq!(chats::media_tree(&model).len(), 1);
 
     // The sweep keeps everything a part names.
     a.settled().await;

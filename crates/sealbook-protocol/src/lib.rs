@@ -42,6 +42,7 @@ pub const DRIVE_FOLDER_CONTENT_TYPE: &str = "application/sealbook.drive-folder+j
 pub const DRIVE_FILE_CONTENT_TYPE: &str = "application/sealbook.drive-file+json";
 pub const CHAT_CONVERSATION_CONTENT_TYPE: &str = "application/sealbook.chat+json";
 pub const CHAT_PART_CONTENT_TYPE: &str = "application/sealbook.chat-part+json";
+pub const CHAT_COLLECTION_CONTENT_TYPE: &str = "application/sealbook.chat-collection+json";
 pub const ADDRESS_BOOK_ID_PROP: &str = "sealbook:addressBookId";
 
 /// The `@type` and `version` of a full account export, the one file that carries
@@ -73,6 +74,7 @@ pub const DEFAULT_NOTEBOOK_NAME: &str = "Default Notebook";
 pub const DEFAULT_CALENDAR_NAME: &str = "Default Calendar";
 pub const DEFAULT_BOOKMARK_COLLECTION_NAME: &str = "Default Collection";
 pub const DEFAULT_TASK_LIST_NAME: &str = "Default Task List";
+pub const DEFAULT_CHAT_COLLECTION_NAME: &str = "Default Collection";
 /// The top level of the Drive. Clients show its contents, not the folder itself.
 pub const DEFAULT_DRIVE_FOLDER_NAME: &str = "Drive";
 
@@ -83,8 +85,8 @@ pub const DEFAULT_CALENDAR_COLOR: &str = "#7aa2f7";
 
 /// Reserved object ids: 1 is the default address book, 2 the default notebook,
 /// 3 the default calendar, 4 the account settings object, 5 the default
-/// bookmark collection, 6 the default task list, 7 the root drive folder. A new feature takes the next
-/// free number rather than reusing one: the settings object sat on 3 in the web
+/// bookmark collection, 6 the default task list, 7 the root drive folder, 8 the default message
+/// collection. A new feature takes the next free number rather than reusing one: the settings object sat on 3 in the web
 /// client before the default calendar existed, and the two writers then
 /// overwrote each other. Ids are listed here even when only one client writes
 /// the object, so the next one cannot pick a number that is taken.
@@ -95,6 +97,7 @@ pub const ACCOUNT_SETTINGS_ID: Uuid = Uuid::from_u128(4);
 pub const DEFAULT_BOOKMARK_COLLECTION_ID: Uuid = Uuid::from_u128(5);
 pub const DEFAULT_TASK_LIST_ID: Uuid = Uuid::from_u128(6);
 pub const DEFAULT_DRIVE_FOLDER_ID: Uuid = Uuid::from_u128(7);
+pub const DEFAULT_CHAT_COLLECTION_ID: Uuid = Uuid::from_u128(8);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1164,6 +1167,7 @@ mod tests {
             DEFAULT_BOOKMARK_COLLECTION_ID,
             DEFAULT_TASK_LIST_ID,
             DEFAULT_DRIVE_FOLDER_ID,
+            DEFAULT_CHAT_COLLECTION_ID,
         ];
         let distinct: std::collections::BTreeSet<_> = ids.iter().collect();
         assert_eq!(distinct.len(), ids.len());
@@ -1191,6 +1195,7 @@ mod tests {
             DRIVE_FILE_CONTENT_TYPE,
             CHAT_CONVERSATION_CONTENT_TYPE,
             CHAT_PART_CONTENT_TYPE,
+            CHAT_COLLECTION_CONTENT_TYPE,
         ];
         let distinct: std::collections::BTreeSet<_> = types.iter().collect();
         assert_eq!(distinct.len(), types.len());

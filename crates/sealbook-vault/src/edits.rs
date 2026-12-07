@@ -6,20 +6,20 @@
 
 use sealbook_core::{
     address_book_write, bookmark_collection_write, bookmark_write, calendar_write,
-    chat_conversation_write, chat_part_write, contact_write, drive_file_write, drive_folder_write,
-    event_write, note_write, notebook_write, settings_write, task_list_write, task_write,
-    CoreAccountSettingsDraft, CoreAddressBookDraft, CoreBookmarkCollectionDraft, CoreBookmarkDraft,
-    CoreCalendarDraft, CoreCalendarEventDraft, CoreChatConversationDraft, CoreChatPartDraft,
-    CoreContactDraft, CoreDriveFileDraft, CoreDriveFolderDraft, CoreError, CoreNoteDraft,
-    CoreTaskDraft, CoreTaskListDraft, LocalObject, LocalVault, PendingWrite,
-    ACCOUNT_SETTINGS_CONTENT_TYPE,
+    chat_collection_write, chat_conversation_write, chat_part_write, contact_write,
+    drive_file_write, drive_folder_write, event_write, note_write, notebook_write, settings_write,
+    task_list_write, task_write, CoreAccountSettingsDraft, CoreAddressBookDraft,
+    CoreBookmarkCollectionDraft, CoreBookmarkDraft, CoreCalendarDraft, CoreCalendarEventDraft,
+    CoreChatCollectionDraft, CoreChatConversationDraft, CoreChatPartDraft, CoreContactDraft,
+    CoreDriveFileDraft, CoreDriveFolderDraft, CoreError, CoreNoteDraft, CoreTaskDraft,
+    CoreTaskListDraft, LocalObject, LocalVault, PendingWrite, ACCOUNT_SETTINGS_CONTENT_TYPE,
 };
 use sealbook_protocol::{
     ACCOUNT_SETTINGS_ID, ADDRESS_BOOK_CONTENT_TYPE, BOOKMARK_COLLECTION_CONTENT_TYPE,
     BOOKMARK_CONTENT_TYPE, CALENDAR_CONTENT_TYPE, CALENDAR_EVENT_CONTENT_TYPE,
-    CHAT_CONVERSATION_CONTENT_TYPE, CHAT_PART_CONTENT_TYPE, DRIVE_FILE_CONTENT_TYPE,
-    DRIVE_FOLDER_CONTENT_TYPE, JSCONTACT_CONTENT_TYPE, NOTEBOOK_CONTENT_TYPE, NOTE_CONTENT_TYPE,
-    TASK_CONTENT_TYPE, TASK_LIST_CONTENT_TYPE,
+    CHAT_COLLECTION_CONTENT_TYPE, CHAT_CONVERSATION_CONTENT_TYPE, CHAT_PART_CONTENT_TYPE,
+    DRIVE_FILE_CONTENT_TYPE, DRIVE_FOLDER_CONTENT_TYPE, JSCONTACT_CONTENT_TYPE,
+    NOTEBOOK_CONTENT_TYPE, NOTE_CONTENT_TYPE, TASK_CONTENT_TYPE, TASK_LIST_CONTENT_TYPE,
 };
 use uuid::Uuid;
 
@@ -220,6 +220,18 @@ impl<'a> Editor<'a> {
             id,
             CHAT_CONVERSATION_CONTENT_TYPE,
             chat_conversation_write(draft, self.now)?,
+        ))
+    }
+
+    pub fn chat_collection(
+        &self,
+        id: &str,
+        draft: &CoreChatCollectionDraft,
+    ) -> Result<PendingWrite, CoreError> {
+        Ok(self.put(
+            id,
+            CHAT_COLLECTION_CONTENT_TYPE,
+            chat_collection_write(draft, self.now)?,
         ))
     }
 

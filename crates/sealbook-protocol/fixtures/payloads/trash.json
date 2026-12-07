@@ -376,6 +376,41 @@
         "one",
         "talk"
       ]
+    },
+    {
+      "case": "a trashed message collection hides what is filed under it",
+      "nodes": [
+        {
+          "id": "work",
+          "kind": "chat_collection",
+          "trashed_at": "2026-11-01T00:00:00Z"
+        },
+        {
+          "id": "clients",
+          "kind": "chat_collection",
+          "parent_id": "work"
+        },
+        {
+          "id": "talk",
+          "kind": "chat_conversation",
+          "parent_id": "clients"
+        },
+        {
+          "id": "one",
+          "kind": "chat_part",
+          "container_id": "talk"
+        },
+        {
+          "id": "other",
+          "kind": "chat_conversation"
+        }
+      ],
+      "hidden": [
+        "clients",
+        "one",
+        "talk",
+        "work"
+      ]
     }
   ],
   "roots": [

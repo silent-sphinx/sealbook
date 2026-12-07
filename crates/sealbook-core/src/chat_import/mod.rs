@@ -97,6 +97,7 @@ impl Builder {
         }
         let id = format!("p{}", self.chat.participants.len() + 1);
         self.chat.participants.push(CoreChatParticipant {
+            alias: None,
             id: id.clone(),
             name: name.to_string(),
             addresses: addresses.iter().map(|a| a.to_string()).collect(),

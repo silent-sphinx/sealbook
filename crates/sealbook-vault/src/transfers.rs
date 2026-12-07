@@ -160,6 +160,11 @@ pub(crate) enum TransferCommand {
 }
 
 impl TransferCommand {
+    /// What the worker keeps across locks, so it is taken while locked too.
+    pub(crate) fn outlives_session(&self) -> bool {
+        matches!(self, Self::Chat(ChatCommand::Thumbnailer(_)))
+    }
+
     pub(crate) fn fail(self, error: VaultError) {
         match self {
             Self::Upload { reply, .. } => drop(reply.send(Err(error))),

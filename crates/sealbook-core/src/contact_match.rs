@@ -152,6 +152,7 @@ mod tests {
 
     fn participant(id: &str, name: &str, address: &str) -> CoreChatParticipant {
         CoreChatParticipant {
+            alias: None,
             id: id.into(),
             name: name.into(),
             addresses: vec![address.into()],

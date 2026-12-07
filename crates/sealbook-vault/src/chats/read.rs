@@ -125,9 +125,10 @@ pub struct ChatSearch {
 
 /// The conversations that show, newest first.
 fn shown<'a>(model: &'a VaultModel, only: Option<&str>) -> Vec<&'a CoreChatConversation> {
+    let hidden = crate::trash::hidden(model);
     let mut chats: Vec<_> = model
         .chat_conversations()
-        .filter(|chat| chat.trashed_at.is_none())
+        .filter(|chat| !hidden.contains(&chat.id))
         .filter(|chat| only.is_none_or(|id| chat.id == id))
         .collect();
     chats.sort_by(|a, b| b.last_at.cmp(&a.last_at).then_with(|| a.id.cmp(&b.id)));
@@ -259,7 +260,7 @@ fn render(
     let names: HashMap<&str, &str> = chat
         .participants
         .iter()
-        .map(|person| (person.id.as_str(), person.name.as_str()))
+        .map(|person| (person.id.as_str(), person.shown_name()))
         .collect();
     let sender = |message: &CoreChatMessage| {
         message
@@ -313,7 +314,7 @@ fn render(
             "timeZone": chat.time_zone,
             "participants": chat.participants.iter().map(|person| json!({
                 "id": person.id,
-                "name": person.name,
+                "name": person.shown_name(),
                 "addresses": person.addresses,
                 "isSelf": person.is_self,
             })).collect::<Vec<_>>(),

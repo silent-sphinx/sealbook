@@ -16,8 +16,9 @@ use sealbook_core::{
 use sealbook_protocol::{
     DEFAULT_ADDRESS_BOOK_ID, DEFAULT_ADDRESS_BOOK_NAME, DEFAULT_BOOKMARK_COLLECTION_ID,
     DEFAULT_BOOKMARK_COLLECTION_NAME, DEFAULT_CALENDAR_COLOR, DEFAULT_CALENDAR_ID,
-    DEFAULT_CALENDAR_NAME, DEFAULT_DRIVE_FOLDER_ID, DEFAULT_DRIVE_FOLDER_NAME, DEFAULT_NOTEBOOK_ID,
-    DEFAULT_NOTEBOOK_NAME, DEFAULT_TASK_LIST_ID, DEFAULT_TASK_LIST_NAME,
+    DEFAULT_CALENDAR_NAME, DEFAULT_CHAT_COLLECTION_ID, DEFAULT_CHAT_COLLECTION_NAME,
+    DEFAULT_DRIVE_FOLDER_ID, DEFAULT_DRIVE_FOLDER_NAME, DEFAULT_NOTEBOOK_ID, DEFAULT_NOTEBOOK_NAME,
+    DEFAULT_TASK_LIST_ID, DEFAULT_TASK_LIST_NAME,
 };
 use tokio::sync::{mpsc, oneshot};
 use zeroize::Zeroizing;
@@ -270,7 +271,7 @@ impl Actor {
                 }
             }
             Command::Transfer(command) => {
-                if self.session.is_some() {
+                if self.session.is_some() || command.outlives_session() {
                     let _ = self.transfers.send(command);
                 } else {
                     command.fail(VaultError::NotUnlocked);
@@ -814,8 +815,8 @@ fn merge_changes(into: &mut ChangeSet, more: ChangeSet) {
 /// set up is not overwritten.
 fn queue_defaults(session: &mut Session, config: &VaultConfig) -> Result<ChangeSet, VaultError> {
     use sealbook_core::{
-        CoreAddressBookDraft, CoreBookmarkCollectionDraft, CoreCalendarDraft, CoreDriveFolderDraft,
-        CoreTaskListDraft,
+        CoreAddressBookDraft, CoreBookmarkCollectionDraft, CoreCalendarDraft,
+        CoreChatCollectionDraft, CoreDriveFolderDraft, CoreTaskListDraft,
     };
     let now = now_rfc3339();
     let has = |id: &uuid::Uuid| session.model.get(&id.to_string()).is_some();
@@ -870,6 +871,15 @@ fn queue_defaults(session: &mut Session, config: &VaultConfig) -> Result<ChangeS
                 &DEFAULT_DRIVE_FOLDER_ID.to_string(),
                 &CoreDriveFolderDraft {
                     name: DEFAULT_DRIVE_FOLDER_NAME.into(),
+                    ..Default::default()
+                },
+            )?);
+        }
+        if !has(&DEFAULT_CHAT_COLLECTION_ID) {
+            writes.push(editor.chat_collection(
+                &DEFAULT_CHAT_COLLECTION_ID.to_string(),
+                &CoreChatCollectionDraft {
+                    name: DEFAULT_CHAT_COLLECTION_NAME.into(),
                     ..Default::default()
                 },
             )?);

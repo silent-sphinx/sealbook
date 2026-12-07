@@ -183,6 +183,14 @@ fn call(op: &str, args: &[Value]) -> Value {
             &arg::<String>(args, 0),
             &arg::<String>(args, 1),
         ))),
+        "chat_collection.write" => out(chat_collection_write(
+            &arg(args, 0),
+            &arg::<String>(args, 1),
+        )),
+        "chat_collection.parse" => out::<_, String>(Ok(chat_collection_parse(
+            &arg::<String>(args, 0),
+            &arg::<String>(args, 1),
+        ))),
         "chat_part.write" => out(chat_part_write(&arg(args, 0), &arg::<String>(args, 1))),
         "chat_part.parse" => out::<_, String>(Ok(chat_part_parse(
             &arg::<String>(args, 0),

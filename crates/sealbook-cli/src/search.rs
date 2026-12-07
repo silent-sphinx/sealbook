@@ -75,6 +75,7 @@ pub struct Stored {
     pub files: Vec<(Uuid, String)>,
     pub folders: Vec<(Uuid, String)>,
     pub chats: Vec<(Uuid, String)>,
+    pub chat_collections: Vec<(Uuid, String)>,
 }
 
 pub async fn load(client: &mut SealbookClient) -> Result<Stored> {
@@ -101,6 +102,10 @@ pub async fn load(client: &mut SealbookClient) -> Result<Stored> {
             .await
             .context("folders")?,
         chats: client.list_chat_conversations().await.context("chats")?,
+        chat_collections: client
+            .list_chat_collection_payloads()
+            .await
+            .context("message collections")?,
     }))
 }
 
@@ -122,6 +127,7 @@ fn without_trash(mut stored: Stored) -> Stored {
         (DriveFolder, &stored.folders),
         (DriveFile, &stored.files),
         (ChatConversation, &stored.chats),
+        (ChatCollection, &stored.chat_collections),
     ] {
         nodes.extend(
             rows.iter()

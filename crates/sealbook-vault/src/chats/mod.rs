@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use sealbook_client::UploadedAttachment;
 use sealbook_core::{
-    chat_media_tree, CoreChatConversation, CoreChatConversationDraft, CoreChatMediaFolder,
-    CoreChatMessage, CoreChatRow, CoreError, CoreNoteAttachment, PendingWrite,
+    chat_media_tree, default_chat_collection_id, CoreChatConversation, CoreChatConversationDraft,
+    CoreChatMediaFolder, CoreChatMessage, CoreChatRow, CoreError, CoreNoteAttachment, PendingWrite,
 };
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -163,9 +163,10 @@ pub fn matching<'a>(
     format: &str,
     key: &str,
 ) -> Option<&'a CoreChatConversation> {
+    let hidden = crate::trash::hidden(model);
     model
         .chat_conversations()
-        .filter(|chat| chat.trashed_at.is_none())
+        .filter(|chat| !hidden.contains(&chat.id))
         .filter(|chat| chat.source.format == format && chat.source.key == key)
         .max_by(|a, b| a.last_at.cmp(&b.last_at))
 }
@@ -178,8 +179,10 @@ pub fn media_tree(model: &VaultModel) -> Vec<CoreChatMediaFolder> {
             raw: entry.raw.clone(),
         })
     };
+    let hidden = crate::trash::hidden(model);
     let conversations: Vec<_> = model
         .chat_conversations()
+        .filter(|chat| !hidden.contains(&chat.id))
         .filter_map(|chat| row(&chat.id))
         .collect();
     let parts: Vec<_> = model
@@ -255,6 +258,65 @@ pub fn set_self(
     change(editor, model, id, |draft| {
         for person in &mut draft.participants {
             person.is_self = Some(person.id.as_str()) == participant;
+        }
+    })
+}
+
+/// Marks which app a thread is from, or with `None` goes back to what the
+/// import format implies.
+pub fn set_platform(
+    editor: &Editor<'_>,
+    model: &VaultModel,
+    id: &str,
+    platform: Option<&str>,
+) -> Result<Option<PendingWrite>, CoreError> {
+    change(editor, model, id, |draft| {
+        draft.platform = platform.map(str::to_string);
+    })
+}
+
+/// Files a conversation in a collection.
+pub fn move_to_collection(
+    editor: &Editor<'_>,
+    model: &VaultModel,
+    id: &str,
+    collection: &str,
+) -> Result<Option<PendingWrite>, CoreError> {
+    // A collection trashed or deleted since it was picked would hide the thread.
+    // The default one is always there, stored or not.
+    let stored = matches!(
+        model.get(collection).map(|entry| &entry.item),
+        Some(Item::ChatCollection(_))
+    );
+    if collection != default_chat_collection_id()
+        && (!stored || crate::trash::hidden(model).contains(collection))
+    {
+        return Ok(None);
+    }
+    change(editor, model, id, |draft| {
+        draft.collection_id = collection.to_string();
+    })
+}
+
+/// Calls a participant something else. The exported name stays underneath, so a
+/// later import still finds them; a blank name goes back to it. A thread titled
+/// after them is retitled with them.
+pub fn rename_participant(
+    editor: &Editor<'_>,
+    model: &VaultModel,
+    id: &str,
+    participant: &str,
+    name: &str,
+) -> Result<Option<PendingWrite>, CoreError> {
+    let name = name.trim();
+    change(editor, model, id, |draft| {
+        let Some(person) = draft.participants.iter_mut().find(|p| p.id == participant) else {
+            return;
+        };
+        let before = person.shown_name().to_string();
+        person.alias = (!name.is_empty() && name != person.name).then(|| name.to_string());
+        if draft.title == before {
+            draft.title = person.shown_name().to_string();
         }
     })
 }

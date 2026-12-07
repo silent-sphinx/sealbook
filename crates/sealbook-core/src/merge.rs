@@ -568,6 +568,9 @@ pub(crate) fn item_title(content_type: &str, payload: &str) -> String {
         JSCONTACT_CONTENT_TYPE => crate::contacts::UNNAMED_CONTACT_NAME,
         DRIVE_FILE_CONTENT_TYPE => crate::drive::UNTITLED_FILE_NAME,
         CHAT_CONVERSATION_CONTENT_TYPE => crate::chat_archive::UNTITLED_CONVERSATION_TITLE,
+        sealbook_protocol::CHAT_COLLECTION_CONTENT_TYPE => {
+            crate::chat_archive::UNTITLED_CHAT_COLLECTION_NAME
+        }
         _ => crate::notes::UNTITLED_NOTEBOOK_NAME,
     }
     .to_string()

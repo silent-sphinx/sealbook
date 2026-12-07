@@ -134,7 +134,10 @@ pub fn trash_restore_write(
     object.remove(trash_key(kind));
     if let Some(rehome) = rehome {
         if rehome.clear_parent {
-            object.remove("parentId");
+            object.remove(match kind {
+                CorePayloadKind::ChatConversation => "collectionId",
+                _ => "parentId",
+            });
         }
         if let (Some(key), Some(container)) =
             (crate::payload::container_key_of(kind), &rehome.container_id)
@@ -199,9 +202,19 @@ pub fn trash_node(id: &str, kind: CorePayloadKind, raw: &str) -> Option<TrashNod
             let file = crate::drive_file_parse(id, raw);
             (None, Some(file.folder_id), file.trashed_at)
         }
+        // A conversation's collection is its parent, so restoring one whose
+        // collection is still trashed takes it out rather than leaving it hidden.
         ChatConversation => {
             let conversation = crate::chat_conversation_parse(id, raw);
-            (None, None, conversation.trashed_at)
+            (
+                Some(conversation.collection_id),
+                None,
+                conversation.trashed_at,
+            )
+        }
+        ChatCollection => {
+            let collection = crate::chat_collection_parse(id, raw);
+            (collection.parent_id, None, collection.trashed_at)
         }
         ChatPart => {
             let part = crate::chat_part_parse(id, raw);
@@ -221,7 +234,10 @@ pub fn trash_node(id: &str, kind: CorePayloadKind, raw: &str) -> Option<TrashNod
 /// The containers that nest inside their own kind.
 fn is_folder(kind: CorePayloadKind) -> bool {
     use CorePayloadKind::*;
-    matches!(kind, Notebook | TaskList | BookmarkCollection | DriveFolder)
+    matches!(
+        kind,
+        Notebook | TaskList | BookmarkCollection | DriveFolder | ChatCollection
+    )
 }
 
 /// The links a node is hidden through: its parent, then its container.

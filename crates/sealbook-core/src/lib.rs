@@ -144,14 +144,16 @@ pub use calendars::{
     UNTITLED_EVENT_TITLE,
 };
 pub use chat_archive::{
-    chat_conversation_parse, chat_conversation_write, chat_media_root_id, chat_media_tree,
-    chat_part_parse, chat_part_write, chat_transcript_parse, chat_transcript_write,
+    chat_collection_parse, chat_collection_write, chat_conversation_parse, chat_conversation_write,
+    chat_media_root_id, chat_media_tree, chat_part_parse, chat_part_write, chat_transcript_parse,
+    chat_transcript_write, default_chat_collection_id, CoreChatCollection, CoreChatCollectionDraft,
     CoreChatConversation, CoreChatConversationDraft, CoreChatMedia, CoreChatMediaFile,
     CoreChatMediaFolder, CoreChatMessage, CoreChatMessageKind, CoreChatPart, CoreChatPartDraft,
-    CoreChatParticipant, CoreChatRow, CoreChatSource, CHAT_CONVERSATION_CONTENT_TYPE,
-    CHAT_CONVERSATION_KEYS, CHAT_MEDIA_FOLDER_NAME, CHAT_PART_CONTENT_TYPE, CHAT_PART_KEYS,
-    CHAT_PART_MAX_MEDIA, CHAT_PART_MAX_MESSAGES, CHAT_PART_MAX_TRANSCRIPT_BYTES,
-    CHAT_PREVIEW_CHARS, UNTITLED_CONVERSATION_TITLE,
+    CoreChatParticipant, CoreChatRow, CoreChatSource, CHAT_COLLECTION_CONTENT_TYPE,
+    CHAT_COLLECTION_KEYS, CHAT_CONVERSATION_CONTENT_TYPE, CHAT_CONVERSATION_KEYS,
+    CHAT_MEDIA_FOLDER_NAME, CHAT_PART_CONTENT_TYPE, CHAT_PART_KEYS, CHAT_PART_MAX_MEDIA,
+    CHAT_PART_MAX_MESSAGES, CHAT_PART_MAX_TRANSCRIPT_BYTES, CHAT_PLATFORMS, CHAT_PREVIEW_CHARS,
+    DEFAULT_CHAT_COLLECTION_NAME, UNTITLED_CHAT_COLLECTION_NAME, UNTITLED_CONVERSATION_TITLE,
 };
 pub use chat_import::{
     chat_csv_headers, chat_csv_parse, chat_import_merge, chat_split_parts, sms_conversations,

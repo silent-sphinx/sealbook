@@ -183,6 +183,10 @@ fn describe(object: &TrashObject) -> String {
             "conversation",
             sealbook_client::chat_conversation_parse(&id, raw).title,
         ),
+        ChatCollection => (
+            "message collection",
+            sealbook_client::chat_collection_parse(&id, raw).name,
+        ),
         ChatPart | AccountSettings | DeviceLabel | Unknown => ("object", id.clone()),
     };
     format!("{kind} \"{title}\"")

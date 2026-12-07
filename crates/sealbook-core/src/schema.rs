@@ -17,17 +17,18 @@ use crate::{
     ADDRESS_BOOK_ID_PROP, ADDRESS_BOOK_KEYS, BOOKMARK_COLLECTION_CONTENT_TYPE,
     BOOKMARK_COLLECTION_KEYS, BOOKMARK_CONTENT_TYPE, BOOKMARK_EXPORT_TYPE, BOOKMARK_EXPORT_VERSION,
     BOOKMARK_KEYS, CALENDAR_CONTENT_TYPE, CALENDAR_EVENT_CONTENT_TYPE, CALENDAR_EVENT_KEYS,
-    CALENDAR_KEYS, CARD_SCHEMA_PROP, CHAT_CONVERSATION_CONTENT_TYPE, CHAT_CONVERSATION_KEYS,
-    CHAT_PART_CONTENT_TYPE, CHAT_PART_KEYS, CONTACT_ARCHIVED_PROP, CONTACT_ATTACHMENTS_PROP,
-    CONTACT_KEYS, CONTACT_MODES, CONTACT_PROFILE_PROP, CONTACT_TRASHED_AT_PROP, DEVICE_KINDS,
-    DEVICE_LABEL_CONTENT_TYPE, DEVICE_LABEL_KEYS, DRIVE_FILE_CONTENT_TYPE, DRIVE_FILE_KEYS,
-    DRIVE_FOLDER_CONTENT_TYPE, DRIVE_FOLDER_KEYS, FEATURES, JSCONTACT_CONTENT_TYPE,
-    MAX_ALERT_MINUTES_BEFORE, MAX_BOOKMARK_TAGS, MAX_DEVICE_NAME_CHARS, MAX_DEVICE_PLATFORM_CHARS,
-    MAX_PROFILE_ENTRIES, MAX_TASK_COMPLETIONS, MIN_ALERT_MINUTES_BEFORE, NOTEBOOK_CONTENT_TYPE,
-    NOTEBOOK_KEYS, NOTES_EXPORT_TYPE, NOTES_EXPORT_VERSION, NOTE_CONTENT_TYPE, NOTE_KEYS,
-    PERIOD_CURRENT_PROP, PERIOD_END_PROP, PERIOD_START_PROP, PROFILE_KEYS, TASK_CONTENT_TYPE,
-    TASK_EXPORT_TYPE, TASK_EXPORT_VERSION, TASK_KEYS, TASK_LIST_CONTENT_TYPE, TASK_LIST_KEYS,
-    TRASHED_AT_KEY, WORK_NOTE_PROP,
+    CALENDAR_KEYS, CARD_SCHEMA_PROP, CHAT_COLLECTION_CONTENT_TYPE, CHAT_COLLECTION_KEYS,
+    CHAT_CONVERSATION_CONTENT_TYPE, CHAT_CONVERSATION_KEYS, CHAT_PART_CONTENT_TYPE, CHAT_PART_KEYS,
+    CONTACT_ARCHIVED_PROP, CONTACT_ATTACHMENTS_PROP, CONTACT_KEYS, CONTACT_MODES,
+    CONTACT_PROFILE_PROP, CONTACT_TRASHED_AT_PROP, DEVICE_KINDS, DEVICE_LABEL_CONTENT_TYPE,
+    DEVICE_LABEL_KEYS, DRIVE_FILE_CONTENT_TYPE, DRIVE_FILE_KEYS, DRIVE_FOLDER_CONTENT_TYPE,
+    DRIVE_FOLDER_KEYS, FEATURES, JSCONTACT_CONTENT_TYPE, MAX_ALERT_MINUTES_BEFORE,
+    MAX_BOOKMARK_TAGS, MAX_DEVICE_NAME_CHARS, MAX_DEVICE_PLATFORM_CHARS, MAX_PROFILE_ENTRIES,
+    MAX_TASK_COMPLETIONS, MIN_ALERT_MINUTES_BEFORE, NOTEBOOK_CONTENT_TYPE, NOTEBOOK_KEYS,
+    NOTES_EXPORT_TYPE, NOTES_EXPORT_VERSION, NOTE_CONTENT_TYPE, NOTE_KEYS, PERIOD_CURRENT_PROP,
+    PERIOD_END_PROP, PERIOD_START_PROP, PROFILE_KEYS, TASK_CONTENT_TYPE, TASK_EXPORT_TYPE,
+    TASK_EXPORT_VERSION, TASK_KEYS, TASK_LIST_CONTENT_TYPE, TASK_LIST_KEYS, TRASHED_AT_KEY,
+    WORK_NOTE_PROP,
 };
 
 pub const PAYLOAD_SCHEMA_ID: &str = "urn:sealbook:schema:payloads";
@@ -67,6 +68,11 @@ pub const PAYLOAD_TYPES: &[(&str, &str, &[&str])] = &[
         CHAT_CONVERSATION_KEYS,
     ),
     ("ChatPart", CHAT_PART_CONTENT_TYPE, CHAT_PART_KEYS),
+    (
+        "ChatCollection",
+        CHAT_COLLECTION_CONTENT_TYPE,
+        CHAT_COLLECTION_KEYS,
+    ),
 ];
 
 const RULES: &[&str] = &[
@@ -135,6 +141,10 @@ pub fn payload_schema() -> Value {
             trashable(chat_conversation(), TRASHED_AT_KEY),
         ),
         ("ChatPart", trashable(chat_part(), TRASHED_AT_KEY)),
+        (
+            "ChatCollection",
+            trashable(chat_collection(), TRASHED_AT_KEY),
+        ),
     ] {
         defs.insert(name.into(), schema);
     }
@@ -350,7 +360,8 @@ fn drive_file() -> Value {
 fn chat_conversation() -> Value {
     let participant = object(json!({
         "id": text("Unique within the conversation. A message's from names it."),
-        "name": string(),
+        "name": text("As the export gave it."),
+        "alias": text("The name shown instead, when the person chose one."),
         "addresses": { "type": "array", "items": string() },
         "contactId": id("The contact this sender is."),
         "isSelf": { "type": "boolean", "description": "Written only when true." },
@@ -366,6 +377,8 @@ fn chat_conversation() -> Value {
                 "importedAt": { "type": "array", "items": string() },
             })),
             "timeZone": text("The IANA zone of message times that carry no offset."),
+            "platform": text("The app the thread is from, when the person said."),
+            "collectionId": id("The collection it is filed in. Absent when unfiled."),
             "participants": { "type": "array", "items": participant },
             "messageCount": { "type": "integer", "minimum": 0 },
             "mediaCount": { "type": "integer", "minimum": 0 },
@@ -376,6 +389,20 @@ fn chat_conversation() -> Value {
             "updatedAt": timestamp(),
         }),
         &["title", "source", "participants", "createdAt", "updatedAt"],
+    )
+}
+
+fn chat_collection() -> Value {
+    payload(
+        "ChatCollection",
+        json!({
+            "name": string(),
+            "parentId": id("The collection this one sits under. Absent at the top level."),
+            "color": text("An accent key or a CSS colour."),
+            "createdAt": timestamp(),
+            "updatedAt": timestamp(),
+        }),
+        &["name", "createdAt", "updatedAt"],
     )
 }
 

@@ -10,12 +10,13 @@ use std::sync::Arc;
 
 use sealbook_core::{
     address_book_parse, bookmark_collection_parse, bookmark_parse, calendar_parse,
-    chat_conversation_parse, chat_part_parse, contact_parse, device_label_parse, drive_file_parse,
-    drive_folder_parse, event_parse, note_parse, notebook_parse, payload_kind, settings_parse,
-    task_list_parse, task_parse, CoreAccountSettings, CoreAddressBook, CoreBookmark,
-    CoreBookmarkCollection, CoreCalendar, CoreCalendarEvent, CoreChatConversation, CoreChatPart,
-    CoreContact, CoreDeviceLabel, CoreDriveFile, CoreDriveFolder, CoreNote, CoreNotebook,
-    CorePayloadKind, CoreTask, CoreTaskList, LocalObject, LocalVault, Outbox,
+    chat_collection_parse, chat_conversation_parse, chat_part_parse, contact_parse,
+    device_label_parse, drive_file_parse, drive_folder_parse, event_parse, note_parse,
+    notebook_parse, payload_kind, settings_parse, task_list_parse, task_parse, CoreAccountSettings,
+    CoreAddressBook, CoreBookmark, CoreBookmarkCollection, CoreCalendar, CoreCalendarEvent,
+    CoreChatCollection, CoreChatConversation, CoreChatPart, CoreContact, CoreDeviceLabel,
+    CoreDriveFile, CoreDriveFolder, CoreNote, CoreNotebook, CorePayloadKind, CoreTask,
+    CoreTaskList, LocalObject, LocalVault, Outbox,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +37,7 @@ pub enum Item {
     DriveFile(Box<CoreDriveFile>),
     ChatConversation(Box<CoreChatConversation>),
     ChatPart(Box<CoreChatPart>),
+    ChatCollection(Box<CoreChatCollection>),
 }
 
 /// One object: what it parsed to, and the stored payload it came from, which an
@@ -116,6 +118,9 @@ fn parse_entry(object: &LocalObject) -> Option<Entry> {
             Item::ChatConversation(Box::new(chat_conversation_parse(id, raw)))
         }
         CorePayloadKind::ChatPart => Item::ChatPart(Box::new(chat_part_parse(id, raw))),
+        CorePayloadKind::ChatCollection => {
+            Item::ChatCollection(Box::new(chat_collection_parse(id, raw)))
+        }
         CorePayloadKind::Unknown => return None,
     };
     Some(Entry {
@@ -271,6 +276,7 @@ typed_getters! {
     drive_files, DriveFile, CoreDriveFile;
     chat_conversations, ChatConversation, CoreChatConversation;
     chat_parts, ChatPart, CoreChatPart;
+    chat_collections, ChatCollection, CoreChatCollection;
 }
 
 impl VaultModel {
@@ -298,9 +304,10 @@ impl VaultModel {
     /// The conversations that link a participant to `contact_id`, newest first,
     /// leaving out the ones in the trash.
     pub fn chats_for_contact(&self, contact_id: &str) -> Vec<&CoreChatConversation> {
+        let hidden = crate::trash::hidden(self);
         let mut chats: Vec<&CoreChatConversation> = self
             .chat_conversations()
-            .filter(|chat| chat.trashed_at.is_none())
+            .filter(|chat| !hidden.contains(&chat.id))
             .filter(|chat| {
                 chat.participants
                     .iter()

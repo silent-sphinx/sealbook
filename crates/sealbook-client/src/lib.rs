@@ -73,7 +73,9 @@ pub use sealbook_core::{
     CoreImportedBookmark, CoreNewBookmarkCollection, CoreSearchContainer, CoreSearchHit,
     CoreSearchKind, CoreSearchSource, VaultIndex, FEATURES,
 };
-pub use sealbook_core::{chat_conversation_parse, CoreChatConversation};
+pub use sealbook_core::{
+    chat_collection_parse, chat_conversation_parse, CoreChatCollection, CoreChatConversation,
+};
 pub use sealbook_core::{
     default_task_list_id, normalize_due_date, order_tasks, resolve_task_list_id, task_agenda,
     task_complete, task_export, task_import, task_list_move_plan, task_list_name_by_id,

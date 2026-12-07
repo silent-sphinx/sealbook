@@ -4177,6 +4177,7 @@
     {
       "case": "\"a written conversation\" (mutant 0)",
       "conversation": {
+        "collection_id": "00000000-0000-0000-0000-000000000008",
         "created_at": "2026-12-07T12:00:00Z",
         "first_at": "2026-01-02T09:00:00",
         "id": "3b1f5c0a-0000-4000-8000-000000000020",
@@ -4220,6 +4221,7 @@
     {
       "case": "\"a written conversation\" (mutant 1)",
       "conversation": {
+        "collection_id": "00000000-0000-0000-0000-000000000008",
         "created_at": "2026-12-07T12:00:00Z",
         "first_at": "2026-01-02T09:00:00",
         "id": "3b1f5c0a-0000-4000-8000-000000000020",
@@ -4263,6 +4265,7 @@
     {
       "case": "\"a written conversation\" (mutant 2)",
       "conversation": {
+        "collection_id": "00000000-0000-0000-0000-000000000008",
         "color": "blue",
         "created_at": "2026-12-07T12:00:00Z",
         "first_at": "2026-01-02T09:00:00",
@@ -4307,6 +4310,7 @@
     {
       "case": "\"a written conversation\" (mutant 3)",
       "conversation": {
+        "collection_id": "00000000-0000-0000-0000-000000000008",
         "created_at": "2026-12-07T12:00:00Z",
         "first_at": "2026-01-02T09:00:00",
         "id": "3b1f5c0a-0000-4000-8000-000000000020",
@@ -4350,6 +4354,7 @@
     {
       "case": "\"a written conversation\" (mutant 4)",
       "conversation": {
+        "collection_id": "00000000-0000-0000-0000-000000000008",
         "color": "blue",
         "created_at": "2026-12-07T12:00:00Z",
         "first_at": "2026-01-02T09:00:00",
@@ -4394,6 +4399,7 @@
     {
       "case": "\"a written conversation\" (mutant 5)",
       "conversation": {
+        "collection_id": "00000000-0000-0000-0000-000000000008",
         "color": "blue",
         "created_at": "2026-12-07T12:00:00Z",
         "first_at": "2026-01-02T09:00:00",
@@ -4438,6 +4444,7 @@
     {
       "case": "\"a trashed conversation with a nameless participant\" (mutant 0)",
       "conversation": {
+        "collection_id": "00000000-0000-0000-0000-000000000008",
         "id": "3b1f5c0a-0000-4000-8000-000000000020",
         "media_count": 0,
         "message_count": 0,
@@ -4465,6 +4472,7 @@
     {
       "case": "\"a trashed conversation with a nameless participant\" (mutant 1)",
       "conversation": {
+        "collection_id": "00000000-0000-0000-0000-000000000008",
         "id": "3b1f5c0a-0000-4000-8000-000000000020",
         "media_count": 0,
         "message_count": 0,
@@ -4492,6 +4500,7 @@
     {
       "case": "\"a trashed conversation with a nameless participant\" (mutant 2)",
       "conversation": {
+        "collection_id": "00000000-0000-0000-0000-000000000008",
         "id": "3b1f5c0a-0000-4000-8000-000000000020",
         "media_count": 0,
         "message_count": 0,
@@ -4519,6 +4528,7 @@
     {
       "case": "\"a trashed conversation with a nameless participant\" (mutant 3)",
       "conversation": {
+        "collection_id": "00000000-0000-0000-0000-000000000008",
         "id": "3b1f5c0a-0000-4000-8000-000000000020",
         "media_count": 0,
         "message_count": 0,
@@ -4546,6 +4556,7 @@
     {
       "case": "\"a trashed conversation with a nameless participant\" (mutant 4)",
       "conversation": {
+        "collection_id": "00000000-0000-0000-0000-000000000008",
         "id": "3b1f5c0a-0000-4000-8000-000000000020",
         "media_count": 0,
         "message_count": 0,
@@ -4573,6 +4584,7 @@
     {
       "case": "\"a trashed conversation with a nameless participant\" (mutant 5)",
       "conversation": {
+        "collection_id": "00000000-0000-0000-0000-000000000008",
         "id": "3b1f5c0a-0000-4000-8000-000000000020",
         "media_count": 0,
         "message_count": 0,

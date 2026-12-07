@@ -903,10 +903,62 @@
       ],
       "x-sealbook-content-type": "application/jscontact+json"
     },
+    "ChatCollection": {
+      "properties": {
+        "@type": {
+          "const": "ChatCollection"
+        },
+        "color": {
+          "description": "An accent key or a CSS colour.",
+          "type": "string"
+        },
+        "createdAt": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "parentId": {
+          "description": "The collection this one sits under. Absent at the top level.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "trashedAt": {
+          "description": "When it went into the trash. Set and cleared only by the trash writes.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "updatedAt": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "version": {
+          "$ref": "#/$defs/Version"
+        }
+      },
+      "required": [
+        "@type",
+        "version",
+        "name",
+        "createdAt",
+        "updatedAt"
+      ],
+      "type": "object",
+      "x-sealbook-conditionally-owned": [
+        "trashedAt"
+      ],
+      "x-sealbook-content-type": "application/sealbook.chat-collection+json"
+    },
     "ChatConversation": {
       "properties": {
         "@type": {
           "const": "ChatConversation"
+        },
+        "collectionId": {
+          "description": "The collection it is filed in. Absent when unfiled.",
+          "format": "uuid",
+          "type": "string"
         },
         "color": {
           "description": "An accent key or a CSS colour.",
@@ -942,6 +994,10 @@
                 },
                 "type": "array"
               },
+              "alias": {
+                "description": "The name shown instead, when the person chose one.",
+                "type": "string"
+              },
               "contactId": {
                 "description": "The contact this sender is.",
                 "format": "uuid",
@@ -956,12 +1012,17 @@
                 "type": "boolean"
               },
               "name": {
+                "description": "As the export gave it.",
                 "type": "string"
               }
             },
             "type": "object"
           },
           "type": "array"
+        },
+        "platform": {
+          "description": "The app the thread is from, when the person said.",
+          "type": "string"
         },
         "source": {
           "properties": {

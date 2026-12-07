@@ -231,7 +231,9 @@ async fn plan_chat(
     let existing = match &choice.into {
         None => None,
         Some(id) => match model.get(id).map(|entry| &entry.item) {
-            Some(Item::ChatConversation(found)) if found.trashed_at.is_none() => Some(found),
+            Some(Item::ChatConversation(found)) if !crate::trash::hidden(model).contains(id) => {
+                Some(found)
+            }
             _ => {
                 return Err(VaultError::File(
                     "the conversation to add to is gone".into(),

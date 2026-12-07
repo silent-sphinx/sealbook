@@ -235,6 +235,7 @@ pub enum CorePayloadKind {
     DriveFile,
     ChatConversation,
     ChatPart,
+    ChatCollection,
     Unknown,
 }
 
@@ -247,10 +248,10 @@ pub enum CorePayloadKind {
 pub fn payload_kind(content_type: &str, raw: &str) -> CorePayloadKind {
     use sealbook_protocol::{
         ADDRESS_BOOK_CONTENT_TYPE, BOOKMARK_COLLECTION_CONTENT_TYPE, BOOKMARK_CONTENT_TYPE,
-        CALENDAR_CONTENT_TYPE, CALENDAR_EVENT_CONTENT_TYPE, CHAT_CONVERSATION_CONTENT_TYPE,
-        CHAT_PART_CONTENT_TYPE, DRIVE_FILE_CONTENT_TYPE, DRIVE_FOLDER_CONTENT_TYPE,
-        JSCONTACT_CONTENT_TYPE, NOTEBOOK_CONTENT_TYPE, NOTE_CONTENT_TYPE, TASK_CONTENT_TYPE,
-        TASK_LIST_CONTENT_TYPE,
+        CALENDAR_CONTENT_TYPE, CALENDAR_EVENT_CONTENT_TYPE, CHAT_COLLECTION_CONTENT_TYPE,
+        CHAT_CONVERSATION_CONTENT_TYPE, CHAT_PART_CONTENT_TYPE, DRIVE_FILE_CONTENT_TYPE,
+        DRIVE_FOLDER_CONTENT_TYPE, JSCONTACT_CONTENT_TYPE, NOTEBOOK_CONTENT_TYPE,
+        NOTE_CONTENT_TYPE, TASK_CONTENT_TYPE, TASK_LIST_CONTENT_TYPE,
     };
     use CorePayloadKind::*;
     let by_content_type = [
@@ -268,6 +269,7 @@ pub fn payload_kind(content_type: &str, raw: &str) -> CorePayloadKind {
         (DRIVE_FILE_CONTENT_TYPE, DriveFile),
         (CHAT_CONVERSATION_CONTENT_TYPE, ChatConversation),
         (CHAT_PART_CONTENT_TYPE, ChatPart),
+        (CHAT_COLLECTION_CONTENT_TYPE, ChatCollection),
         (
             crate::settings::ACCOUNT_SETTINGS_CONTENT_TYPE,
             AccountSettings,
@@ -299,6 +301,7 @@ pub fn payload_kind(content_type: &str, raw: &str) -> CorePayloadKind {
         Some("DriveFile") => DriveFile,
         Some("ChatConversation") => ChatConversation,
         Some("ChatPart") => ChatPart,
+        Some("ChatCollection") => ChatCollection,
         Some("AccountSettings") => AccountSettings,
         Some("DeviceLabel") => DeviceLabel,
         Some("Card") => Contact,

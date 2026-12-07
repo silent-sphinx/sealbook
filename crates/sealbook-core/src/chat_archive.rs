@@ -21,9 +21,26 @@ use crate::payload::{
 use crate::{CoreError, CorePayloadKind};
 use sealbook_protocol::PAYLOAD_SCHEMA_VERSION;
 
-pub use sealbook_protocol::{CHAT_CONVERSATION_CONTENT_TYPE, CHAT_PART_CONTENT_TYPE};
+pub use sealbook_protocol::DEFAULT_CHAT_COLLECTION_NAME;
+pub use sealbook_protocol::{
+    CHAT_COLLECTION_CONTENT_TYPE, CHAT_CONVERSATION_CONTENT_TYPE, CHAT_PART_CONTENT_TYPE,
+};
 
 pub const UNTITLED_CONVERSATION_TITLE: &str = "Untitled conversation";
+pub const UNTITLED_CHAT_COLLECTION_NAME: &str = "Untitled collection";
+/// The apps a thread can be marked as coming from, as stored key and label.
+pub const CHAT_PLATFORMS: &[(&str, &str)] = &[
+    ("whatsapp", "WhatsApp"),
+    ("signal", "Signal"),
+    ("telegram", "Telegram"),
+    ("sms", "SMS"),
+    ("imessage", "iMessage"),
+    ("messenger", "Messenger"),
+    ("instagram", "Instagram"),
+    ("discord", "Discord"),
+    ("slack", "Slack"),
+    ("email", "Email"),
+];
 /// The virtual folder Drive shows chat media under.
 pub const CHAT_MEDIA_FOLDER_NAME: &str = "Messages";
 
@@ -43,12 +60,24 @@ pub const CHAT_CONVERSATION_KEYS: &[&str] = &[
     "color",
     "source",
     "timeZone",
+    "platform",
+    "collectionId",
     "participants",
     "messageCount",
     "mediaCount",
     "firstAt",
     "lastAt",
     "lastPreview",
+    "createdAt",
+    "updatedAt",
+];
+
+pub const CHAT_COLLECTION_KEYS: &[&str] = &[
+    "@type",
+    "version",
+    "name",
+    "parentId",
+    "color",
     "createdAt",
     "updatedAt",
 ];
@@ -67,7 +96,7 @@ pub const CHAT_PART_KEYS: &[&str] = &[
     "updatedAt",
 ];
 
-const PARTICIPANT_KEYS: &[&str] = &["id", "name", "addresses", "contactId", "isSelf"];
+const PARTICIPANT_KEYS: &[&str] = &["id", "name", "alias", "addresses", "contactId", "isSelf"];
 
 /// Where a conversation was imported from. `key` is the thread's identity in
 /// that app, which is how a later import of the same thread is recognised.
@@ -87,7 +116,11 @@ pub struct CoreChatSource {
 pub struct CoreChatParticipant {
     /// Unique within the conversation; a message's `from` names it.
     pub id: String,
+    /// As the export gave it, which is how a later import finds them again.
     pub name: String,
+    /// What the person calls them instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
     /// Phone numbers, email addresses and handles as the export gave them.
     #[serde(default)]
     pub addresses: Vec<String>,
@@ -97,6 +130,57 @@ pub struct CoreChatParticipant {
     pub is_self: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra: Option<String>,
+}
+
+impl CoreChatParticipant {
+    pub fn shown_name(&self) -> &str {
+        self.alias.as_deref().unwrap_or(&self.name)
+    }
+}
+
+/// A folder of conversations. Collections nest.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct CoreChatCollectionDraft {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct CoreChatCollection {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trashed_at: Option<String>,
+    pub readable: bool,
+    pub raw: String,
+}
+
+impl CoreChatCollection {
+    pub fn draft(&self) -> CoreChatCollectionDraft {
+        CoreChatCollectionDraft {
+            name: self.name.clone(),
+            parent_id: self.parent_id.clone(),
+            color: self.color.clone(),
+            raw: Some(self.raw.clone()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -111,6 +195,12 @@ pub struct CoreChatConversationDraft {
     /// The zone that message times without an offset are in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_zone: Option<String>,
+    /// A [`CHAT_PLATFORMS`] key, when the person said which app it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    /// The collection it is filed in.
+    #[serde(default)]
+    pub collection_id: String,
     #[serde(default)]
     pub participants: Vec<CoreChatParticipant>,
     #[serde(default)]
@@ -138,6 +228,10 @@ pub struct CoreChatConversation {
     pub source: CoreChatSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_zone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(default)]
+    pub collection_id: String,
     pub participants: Vec<CoreChatParticipant>,
     pub message_count: u32,
     pub media_count: u32,
@@ -160,12 +254,27 @@ pub struct CoreChatConversation {
 }
 
 impl CoreChatConversation {
+    /// The app the thread is from: what the person said, else what the import
+    /// format implies. A CSV file implies nothing.
+    pub fn platform_key(&self) -> Option<&str> {
+        self.platform
+            .as_deref()
+            .or(match self.source.format.as_str() {
+                "whatsapp" => Some("whatsapp"),
+                "telegram" => Some("telegram"),
+                "sms-backup" => Some("sms"),
+                _ => None,
+            })
+    }
+
     pub fn draft(&self) -> CoreChatConversationDraft {
         CoreChatConversationDraft {
             title: self.title.clone(),
             color: self.color.clone(),
             source: self.source.clone(),
             time_zone: self.time_zone.clone(),
+            platform: self.platform.clone(),
+            collection_id: self.collection_id.clone(),
             participants: self.participants.clone(),
             message_count: self.message_count,
             media_count: self.media_count,
@@ -302,6 +411,7 @@ fn parse_participant(value: &Value) -> Option<CoreChatParticipant> {
     let id = trimmed(object, "id")?;
     Some(CoreChatParticipant {
         name: trimmed(object, "name").unwrap_or_else(|| id.clone()),
+        alias: trimmed(object, "alias"),
         addresses: strings(object.get("addresses")),
         contact_id: trimmed(object, "contactId"),
         is_self: object.get("isSelf") == Some(&Value::Bool(true)),
@@ -314,6 +424,9 @@ fn participant_json(participant: &CoreChatParticipant) -> Value {
     let mut entry = entry_with(&participant.extra);
     entry.insert("id".into(), json!(participant.id));
     entry.insert("name".into(), json!(participant.name.trim()));
+    if let Some(alias) = present(participant.alias.as_deref()) {
+        entry.insert("alias".into(), json!(alias));
+    }
     if !participant.addresses.is_empty() {
         entry.insert("addresses".into(), json!(participant.addresses));
     }
@@ -343,6 +456,8 @@ pub fn chat_conversation_parse(id: &str, raw: &str) -> CoreChatConversation {
             })
             .unwrap_or_default(),
         time_zone: trimmed(&object, "timeZone"),
+        platform: trimmed(&object, "platform"),
+        collection_id: trimmed(&object, "collectionId").unwrap_or_else(default_chat_collection_id),
         participants: object
             .get("participants")
             .and_then(Value::as_array)
@@ -385,6 +500,14 @@ pub fn chat_conversation_write(
     if let Some(zone) = present(draft.time_zone.as_deref()) {
         fields.insert("timeZone".into(), json!(zone));
     }
+    for (key, value) in [
+        ("platform", draft.platform.as_deref()),
+        ("collectionId", Some(draft.collection_id.as_str())),
+    ] {
+        if let Some(value) = present(value) {
+            fields.insert(key.into(), json!(value));
+        }
+    }
     fields.insert(
         "participants".into(),
         Value::Array(draft.participants.iter().map(participant_json).collect()),
@@ -405,6 +528,59 @@ pub fn chat_conversation_write(
         draft.raw.as_deref(),
         Value::Object(fields),
         CHAT_CONVERSATION_KEYS,
+    ))
+}
+
+/// The collection every account has. A conversation filed nowhere is in it.
+pub fn default_chat_collection_id() -> String {
+    sealbook_protocol::DEFAULT_CHAT_COLLECTION_ID.to_string()
+}
+
+pub fn chat_collection_parse(id: &str, raw: &str) -> CoreChatCollection {
+    let object = upgraded(CorePayloadKind::ChatCollection, as_object(raw));
+    let readable = object.as_ref().map(declared_readable).unwrap_or(true);
+    let object = object.unwrap_or_default();
+    // The default one cannot be removed or buried, whatever a payload says.
+    let default = id == default_chat_collection_id();
+    let untitled = if default {
+        DEFAULT_CHAT_COLLECTION_NAME
+    } else {
+        UNTITLED_CHAT_COLLECTION_NAME
+    };
+    CoreChatCollection {
+        id: id.to_string(),
+        name: trimmed(&object, "name").unwrap_or_else(|| untitled.into()),
+        parent_id: trimmed(&object, "parentId").filter(|_| !default),
+        color: trimmed(&object, "color"),
+        created_at: trimmed(&object, "createdAt"),
+        updated_at: trimmed(&object, "updatedAt"),
+        trashed_at: crate::trash::stored_trashed_at(CorePayloadKind::ChatCollection, &object)
+            .filter(|_| !default),
+        readable,
+        raw: raw.to_string(),
+    }
+}
+
+pub fn chat_collection_write(
+    draft: &CoreChatCollectionDraft,
+    now: &str,
+) -> Result<String, CoreError> {
+    refuse_newer_major(draft.raw.as_deref())?;
+
+    let mut fields = Map::new();
+    fields.insert("@type".into(), json!("ChatCollection"));
+    fields.insert("version".into(), json!(PAYLOAD_SCHEMA_VERSION));
+    fields.insert("name".into(), json!(draft.name.trim()));
+    for (key, value) in [("parentId", &draft.parent_id), ("color", &draft.color)] {
+        if let Some(value) = present(value.as_deref()) {
+            fields.insert(key.into(), json!(value));
+        }
+    }
+    stamp(&mut fields, draft.raw.as_deref(), now);
+    Ok(write_payload(
+        draft.raw.as_deref(),
+        Value::Object(fields),
+        CHAT_COLLECTION_KEYS,
     ))
 }
 
@@ -539,7 +715,8 @@ fn virtual_id(conversation: &str, name: &str) -> String {
 }
 
 /// The folders Drive shows under [`CHAT_MEDIA_FOLDER_NAME`]: one per
-/// conversation that is not in the trash and has media, by title.
+/// conversation that is not in the trash and has media, by title. A caller
+/// leaves out conversations that a trashed collection hides.
 pub fn chat_media_tree(
     conversations: &[CoreChatRow],
     parts: &[CoreChatRow],
@@ -647,6 +824,24 @@ pub mod ffi {
         super::chat_media_root_id()
     }
 
+    #[uniffi::export(name = "default_chat_collection_id")]
+    pub fn default_chat_collection_id() -> String {
+        super::default_chat_collection_id()
+    }
+
+    #[uniffi::export(name = "chat_collection_parse")]
+    pub fn chat_collection_parse(id: String, raw: String) -> super::CoreChatCollection {
+        super::chat_collection_parse(&id, &raw)
+    }
+
+    #[uniffi::export(name = "chat_collection_write")]
+    pub fn chat_collection_write(
+        draft: super::CoreChatCollectionDraft,
+        now: String,
+    ) -> Result<String, CoreError> {
+        super::chat_collection_write(&draft, &now)
+    }
+
     #[uniffi::export(name = "chat_media_tree")]
     pub fn chat_media_tree(
         conversations: Vec<CoreChatRow>,
@@ -661,6 +856,89 @@ mod tests {
     use super::*;
 
     const NOW: &str = "2026-12-07T12:00:00Z";
+
+    #[test]
+    fn a_collection_a_platform_and_an_alias_survive_a_round_trip() {
+        let collection = chat_collection_parse(
+            "c",
+            &chat_collection_write(
+                &CoreChatCollectionDraft {
+                    name: " Family ".into(),
+                    parent_id: Some("top".into()),
+                    ..Default::default()
+                },
+                NOW,
+            )
+            .unwrap(),
+        );
+        assert_eq!(collection.name, "Family");
+        assert_eq!(collection.parent_id.as_deref(), Some("top"));
+
+        let mut draft = CoreChatConversationDraft {
+            title: "Bo".into(),
+            source: CoreChatSource {
+                format: "csv".into(),
+                ..Default::default()
+            },
+            participants: vec![CoreChatParticipant {
+                id: "p1".into(),
+                name: "+44 7700 900123".into(),
+                alias: Some("Bo".into()),
+                ..Default::default()
+            }],
+            collection_id: "c".into(),
+            ..Default::default()
+        };
+        let read = |draft: &CoreChatConversationDraft| {
+            chat_conversation_parse("t", &chat_conversation_write(draft, NOW).unwrap())
+        };
+        let plain = read(&draft);
+        assert_eq!(plain.platform_key(), None);
+        assert_eq!(plain.collection_id, "c");
+        assert_eq!(plain.participants[0].shown_name(), "Bo");
+        assert_eq!(plain.participants[0].name, "+44 7700 900123");
+
+        draft.platform = Some("signal".into());
+        assert_eq!(read(&draft).platform_key(), Some("signal"));
+        draft.platform = None;
+        draft.source.format = "sms-backup".into();
+        assert_eq!(read(&draft).platform_key(), Some("sms"));
+    }
+
+    #[test]
+    fn restoring_a_conversation_from_a_trashed_collection_takes_it_out() {
+        let draft = CoreChatConversationDraft {
+            title: "Bo".into(),
+            collection_id: "c".into(),
+            ..Default::default()
+        };
+        let raw = chat_conversation_write(&draft, NOW).unwrap();
+        let rehome = crate::TrashRehome {
+            clear_parent: true,
+            container_id: None,
+        };
+        let restored =
+            crate::trash_restore_write(CorePayloadKind::ChatConversation, &raw, Some(&rehome))
+                .unwrap();
+        assert_eq!(
+            chat_conversation_parse("t", &restored).collection_id,
+            default_chat_collection_id()
+        );
+    }
+
+    #[test]
+    fn the_default_collection_cannot_be_removed_or_buried() {
+        let default = default_chat_collection_id();
+        let bare = chat_collection_parse(&default, "{}");
+        assert_eq!(bare.name, DEFAULT_CHAT_COLLECTION_NAME);
+
+        let stored = chat_collection_parse(
+            &default,
+            r#"{"name":"Inbox","parentId":"c","trashedAt":"2026-12-07T12:00:00Z"}"#,
+        );
+        assert_eq!(stored.name, "Inbox");
+        assert_eq!((stored.parent_id, stored.trashed_at), (None, None));
+    }
 
     fn attachment(id: &str) -> CoreNoteAttachment {
         CoreNoteAttachment {

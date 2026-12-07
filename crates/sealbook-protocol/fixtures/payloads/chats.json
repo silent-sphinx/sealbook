@@ -4,6 +4,7 @@
     {
       "case": "a written conversation",
       "conversation": {
+        "collection_id": "00000000-0000-0000-0000-000000000008",
         "color": "blue",
         "created_at": "2026-12-07T12:00:00Z",
         "first_at": "2026-01-02T09:00:00",
@@ -48,6 +49,7 @@
     {
       "case": "nothing readable",
       "conversation": {
+        "collection_id": "00000000-0000-0000-0000-000000000008",
         "id": "3b1f5c0a-0000-4000-8000-000000000020",
         "media_count": 0,
         "message_count": 0,
@@ -67,6 +69,7 @@
     {
       "case": "a trashed conversation with a nameless participant",
       "conversation": {
+        "collection_id": "00000000-0000-0000-0000-000000000008",
         "id": "3b1f5c0a-0000-4000-8000-000000000020",
         "media_count": 0,
         "message_count": 0,
