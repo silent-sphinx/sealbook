@@ -16,8 +16,9 @@ use std::sync::Arc;
 
 use sealbook_client::UploadedAttachment;
 use sealbook_core::{
-    chat_media_tree, default_chat_collection_id, CoreChatConversation, CoreChatConversationDraft,
-    CoreChatMediaFolder, CoreChatMessage, CoreChatRow, CoreError, CoreNoteAttachment, PendingWrite,
+    chat_media_tree, chat_platform_value, default_chat_collection_id, CoreChatConversation,
+    CoreChatConversationDraft, CoreChatMediaFolder, CoreChatMessage, CoreChatRow, CoreError,
+    CoreNoteAttachment, PendingWrite,
 };
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -271,7 +272,7 @@ pub fn set_platform(
     platform: Option<&str>,
 ) -> Result<Option<PendingWrite>, CoreError> {
     change(editor, model, id, |draft| {
-        draft.platform = platform.map(str::to_string);
+        draft.platform = platform.and_then(chat_platform_value);
     })
 }
 

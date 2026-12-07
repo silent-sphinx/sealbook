@@ -1021,7 +1021,7 @@
           "type": "array"
         },
         "platform": {
-          "description": "The app the thread is from, when the person said.",
+          "description": "The app the thread is from, when the person said: a known key such as whatsapp, or a name they typed.",
           "type": "string"
         },
         "source": {

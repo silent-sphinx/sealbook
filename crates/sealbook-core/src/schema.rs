@@ -377,7 +377,7 @@ fn chat_conversation() -> Value {
                 "importedAt": { "type": "array", "items": string() },
             })),
             "timeZone": text("The IANA zone of message times that carry no offset."),
-            "platform": text("The app the thread is from, when the person said."),
+            "platform": text("The app the thread is from, when the person said: a known key such as whatsapp, or a name they typed."),
             "collectionId": id("The collection it is filed in. Absent when unfiled."),
             "participants": { "type": "array", "items": participant },
             "messageCount": { "type": "integer", "minimum": 0 },

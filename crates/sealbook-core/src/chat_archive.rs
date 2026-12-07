@@ -41,6 +41,26 @@ pub const CHAT_PLATFORMS: &[(&str, &str)] = &[
     ("slack", "Slack"),
     ("email", "Email"),
 ];
+pub const CHAT_PLATFORM_MAX_CHARS: usize = 40;
+
+/// What to store for a platform the person picked or typed. A known app's name
+/// becomes its key, so typing "signal" and picking Signal are the same thing.
+pub fn chat_platform_value(typed: &str) -> Option<String> {
+    let spaced = typed.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name: String = spaced
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(CHAT_PLATFORM_MAX_CHARS)
+        .collect();
+    let name = name.trim_end();
+    let known = CHAT_PLATFORMS
+        .iter()
+        .find(|(key, label)| key.eq_ignore_ascii_case(name) || label.eq_ignore_ascii_case(name));
+    match known {
+        Some((key, _)) => Some(key.to_string()),
+        None => (!name.is_empty()).then(|| name.to_string()),
+    }
+}
 /// The virtual folder Drive shows chat media under.
 pub const CHAT_MEDIA_FOLDER_NAME: &str = "Messages";
 
@@ -195,7 +215,8 @@ pub struct CoreChatConversationDraft {
     /// The zone that message times without an offset are in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_zone: Option<String>,
-    /// A [`CHAT_PLATFORMS`] key, when the person said which app it was.
+    /// A [`CHAT_PLATFORMS`] key or a name the person typed, when they said which
+    /// app it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
     /// The collection it is filed in.
@@ -824,6 +845,11 @@ pub mod ffi {
         super::chat_media_root_id()
     }
 
+    #[uniffi::export(name = "chat_platform_value")]
+    pub fn chat_platform_value(typed: String) -> Option<String> {
+        super::chat_platform_value(&typed)
+    }
+
     #[uniffi::export(name = "default_chat_collection_id")]
     pub fn default_chat_collection_id() -> String {
         super::default_chat_collection_id()
@@ -856,6 +882,17 @@ mod tests {
     use super::*;
 
     const NOW: &str = "2026-12-07T12:00:00Z";
+
+    #[test]
+    fn a_typed_platform_is_tidied_and_known_apps_become_their_key() {
+        let value = |typed| chat_platform_value(typed);
+        assert_eq!(value("  sIgNaL "), Some("signal".into()));
+        assert_eq!(value("Sms"), Some("sms".into()));
+        assert_eq!(value(" Google \n  Chat\u{7} "), Some("Google Chat".into()));
+        assert_eq!(value(" \t "), None);
+        let long = value(&"é".repeat(100)).unwrap();
+        assert_eq!(long.chars().count(), CHAT_PLATFORM_MAX_CHARS);
+    }
 
     #[test]
     fn a_collection_a_platform_and_an_alias_survive_a_round_trip() {
