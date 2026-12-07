@@ -9,6 +9,9 @@
 //! looked like when it was queued). The next unlock resumes it from the chunks the
 //! server already holds. Nothing here writes the plan unsealed.
 //!
+//! **An identical file is not stored twice.** An upload whose folder already has
+//! a file of the same name and content finishes as skipped.
+//!
 //! **Downloads are cached as the server holds them.** Each chunk is kept as the
 //! nonce and ciphertext that arrived, and is opened with the file's key on every
 //! read, so a tampered or stale cache file fails to open and is fetched again.
@@ -33,6 +36,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 use uuid::Uuid;
 
+use crate::model::VaultModel;
 use crate::store::{create_private_dir, write_private, BlobSealer};
 use crate::{Command, EventSink, VaultError, VaultEvent};
 
@@ -58,6 +62,8 @@ pub enum TransferState {
     /// resumed with [`crate::VaultHandle::drive_retry`] or cancelled.
     Failed(String),
     Done,
+    /// The folder already holds this file, so nothing was uploaded.
+    Skipped,
     Cancelled,
 }
 
@@ -199,7 +205,8 @@ enum Internal {
     },
     Finished {
         id: Uuid,
-        result: Result<(), VaultError>,
+        /// The state a successful transfer ends in.
+        result: Result<TransferState, VaultError>,
     },
 }
 
@@ -407,9 +414,9 @@ impl Worker {
                 };
                 let is_upload = self.jobs[at].info.direction == Direction::Upload;
                 match result {
-                    Ok(()) => {
+                    Ok(state) => {
                         let mut info = self.jobs.remove(at).info;
-                        info.state = TransferState::Done;
+                        info.state = state;
                         info.chunks_done = info.chunks_total;
                         if is_upload {
                             self.uploads.retain(|record| record.id != id);
@@ -501,7 +508,7 @@ impl Worker {
             let outcome = match result {
                 Ok(path) => {
                     let _ = reply.send(Ok(path));
-                    Ok(())
+                    Ok(TransferState::Done)
                 }
                 Err(error) => {
                     let message = error.to_string();
@@ -842,12 +849,15 @@ async fn upload(
     record: UploadRecord,
     vault: &mpsc::WeakUnboundedSender<Command>,
     internal: &mpsc::UnboundedSender<Internal>,
-) -> Result<(), VaultError> {
+) -> Result<TransferState, VaultError> {
     let id = record.id;
     let stored = match record.stored.clone() {
         Some(stored) => stored,
         None => {
             unchanged(&record)?;
+            if already_stored(vault, &record).await? {
+                return Ok(TransferState::Skipped);
+            }
             let mut client = build_client(state, pinned).await?;
             let file = fs::File::open(&record.path)
                 .map_err(|error| VaultError::File(format!("the file cannot be read: {error}")))?;
@@ -883,17 +893,12 @@ async fn upload(
         }
     };
 
-    let vault = vault.upgrade().ok_or(VaultError::Gone)?;
-    let (reply, model) = oneshot::channel();
-    vault
-        .send(Command::Model { reply })
-        .map_err(|_| VaultError::Gone)?;
-    let model = model.await.map_err(|_| VaultError::Gone)?;
-    let model = model.ok_or(VaultError::NotUnlocked)?;
+    let model = current_model(vault).await?;
     if model.get(&record.file_id).is_some() {
         // A write that landed before the record could be removed.
-        return Ok(());
+        return Ok(TransferState::Done);
     }
+    let vault = vault.upgrade().ok_or(VaultError::Gone)?;
 
     let folder_id = model.drive_container(&record.folder_id);
     let preview = match (&record.preview, &stored.preview) {
@@ -928,7 +933,69 @@ async fn upload(
         })
         .map_err(|_| VaultError::Gone)?;
     written.await.map_err(|_| VaultError::Gone)??;
-    Ok(())
+    Ok(TransferState::Done)
+}
+
+async fn current_model(
+    vault: &mpsc::WeakUnboundedSender<Command>,
+) -> Result<Arc<VaultModel>, VaultError> {
+    let vault = vault.upgrade().ok_or(VaultError::Gone)?;
+    let (reply, model) = oneshot::channel();
+    vault
+        .send(Command::Model { reply })
+        .map_err(|_| VaultError::Gone)?;
+    let model = model.await.map_err(|_| VaultError::Gone)?;
+    model.ok_or(VaultError::NotUnlocked)
+}
+
+/// Whether the destination folder already has this file, by name and content.
+/// The file is only read when a stored one has the same name and size.
+async fn already_stored(
+    vault: &mpsc::WeakUnboundedSender<Command>,
+    record: &UploadRecord,
+) -> Result<bool, VaultError> {
+    let model = current_model(vault).await?;
+    let folder = model.drive_container(&record.folder_id);
+    // Stored names are trimmed when written.
+    let name = record.name.trim();
+    let hashes: HashSet<&str> = model
+        .drive_files()
+        .filter(|file| {
+            file.trashed_at.is_none()
+                && file.name == name
+                && model.drive_container(&file.folder_id) == folder
+        })
+        .filter_map(|file| file.file.as_ref())
+        .filter(|entry| {
+            entry.byte_size == record.size && entry.chunk_size == record.plan.chunk_size
+        })
+        .map(|entry| entry.content_hash.as_str())
+        .collect();
+    if hashes.is_empty() {
+        return Ok(false);
+    }
+    let hash = content_hash(record).await?;
+    unchanged(record)?;
+    Ok(hashes.contains(hash.as_str()))
+}
+
+/// The hash an upload of the record's file would store.
+async fn content_hash(record: &UploadRecord) -> Result<String, VaultError> {
+    let unreadable =
+        |error: io::Error| VaultError::File(format!("the file cannot be read: {error}"));
+    let mut source = FileSource {
+        file: Arc::new(fs::File::open(&record.path).map_err(unreadable)?),
+    };
+    let mut digests = Vec::with_capacity(record.plan.chunk_count as usize);
+    for range in sealbook_core::attachment_ranges(&record.plan) {
+        let mut chunk = source
+            .read(range.start, range.end)
+            .await
+            .map_err(unreadable)?;
+        chunk.resize(range.len as usize, 0);
+        digests.push(sealbook_core::attachment_chunk_digest(&chunk));
+    }
+    Ok(sealbook_core::attachment_content_hash(&digests)?)
 }
 
 /// Chunks kept as the server sent them: the nonce, a newline, then the

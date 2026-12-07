@@ -2055,3 +2055,123 @@ async fn cancelling_every_upload_empties_the_queue_and_leaves_nothing_behind() {
     }
     assert!(drive_files(&*device.model().await).is_empty());
 }
+
+async fn upload_and_wait(device: &Device, path: &Path) -> sealbook_vault::transfers::TransferState {
+    use sealbook_vault::transfers::TransferState;
+    let id = device
+        .handle
+        .drive_upload(upload_request(
+            path,
+            &sealbook_core::default_drive_folder_id(),
+        ))
+        .await
+        .unwrap()
+        .expect("queued");
+    finished(device, id, |state| {
+        matches!(state, TransferState::Done | TransferState::Skipped)
+    })
+    .await
+}
+
+async fn finished(
+    device: &Device,
+    id: Uuid,
+    wanted: impl Fn(&sealbook_vault::transfers::TransferState) -> bool,
+) -> sealbook_vault::transfers::TransferState {
+    let events = device.events.clone();
+    let mut found = None;
+    eventually("the upload to finish", || {
+        found = events
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|event| match event {
+                VaultEvent::Transfer(info) if info.id == id && wanted(&info.state) => {
+                    Some(info.state.clone())
+                }
+                _ => None,
+            });
+        found.is_some()
+    })
+    .await;
+    found.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_identical_file_in_the_same_folder_is_not_stored_twice() {
+    use sealbook_vault::transfers::TransferState;
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "dedupedrive").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    let source = tempfile::tempdir().unwrap();
+    let path = source.path().join("big.bin");
+    // More than one chunk, so the local hash has to roll up the same way.
+    let mut data = drive_file_bytes(9 * 1024 * 1024 + 17);
+    std::fs::write(&path, &data).unwrap();
+
+    assert_eq!(upload_and_wait(&device, &path).await, TransferState::Done);
+    assert_eq!(
+        upload_and_wait(&device, &path).await,
+        TransferState::Skipped
+    );
+    assert_eq!(device.model().await.drive_files().count(), 1);
+
+    *data.last_mut().unwrap() ^= 0xff;
+    std::fs::write(&path, &data).unwrap();
+    assert_eq!(upload_and_wait(&device, &path).await, TransferState::Done);
+    assert_eq!(wait_for_drive_files(&device, 2).await.len(), 2);
+
+    let renamed = source.path().join("copy.bin");
+    std::fs::write(&renamed, &data).unwrap();
+    assert_eq!(
+        upload_and_wait(&device, &renamed).await,
+        TransferState::Done
+    );
+    assert_eq!(wait_for_drive_files(&device, 3).await.len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_queued_twice_is_stored_once_and_a_trashed_copy_does_not_count() {
+    use sealbook_vault::transfers::TransferState;
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "dedupequeue").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    let source = tempfile::tempdir().unwrap();
+    let path = source.path().join("a.txt");
+    std::fs::write(&path, b"hello").unwrap();
+
+    let root = sealbook_core::default_drive_folder_id();
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        ids.push(
+            device
+                .handle
+                .drive_upload(upload_request(&path, &root))
+                .await
+                .unwrap()
+                .expect("queued"),
+        );
+    }
+    let ended =
+        |state: &TransferState| matches!(state, TransferState::Done | TransferState::Skipped);
+    assert_eq!(finished(&device, ids[0], ended).await, TransferState::Done);
+    assert_eq!(
+        finished(&device, ids[1], ended).await,
+        TransferState::Skipped
+    );
+    let file = wait_for_drive_files(&device, 1).await.remove(0);
+
+    device
+        .handle
+        .edit(move |ctx| {
+            let write = sealbook_vault::trash::trash(&ctx.editor, ctx.model, &file.id, ctx.now)?;
+            Ok(write.into_iter().collect())
+        })
+        .await
+        .unwrap()
+        .expect("trashed");
+    assert_eq!(upload_and_wait(&device, &path).await, TransferState::Done);
+}
