@@ -58,9 +58,18 @@ pub fn chat_import_merge(
     for person in incoming.participants {
         let found = participants[..existing.len()]
             .iter()
-            .find(|p| same_person(p, &person));
+            .position(|p| same_person(p, &person));
         let id = match found {
-            Some(found) => found.id.clone(),
+            Some(at) => {
+                // What was chosen while importing fills a gap, never replaces.
+                if person.is_self && !participants.iter().any(|p| p.is_self) {
+                    participants[at].is_self = true;
+                }
+                if participants[at].contact_id.is_none() {
+                    participants[at].contact_id = person.contact_id.clone();
+                }
+                participants[at].id.clone()
+            }
             None => {
                 let id = loop {
                     next += 1;
@@ -176,6 +185,22 @@ mod tests {
             .collect();
         assert_eq!(added, [(3, "ok", Some("p1")), (4, "hi", Some("p2"))]);
         assert_eq!(merge.participants.len(), 2);
+    }
+
+    #[test]
+    fn a_choice_made_on_reimport_fills_only_what_was_empty() {
+        let text = "13/01/2024, 10:00 - Anna: a\n13/01/2024, 10:01 - Bo: b\n";
+        let mut first = chat_import_merge(&[], &[], parsed(text));
+        first.participants[1].contact_id = Some("kept".into());
+
+        let mut again = parsed(text);
+        again.participants[0].is_self = true;
+        again.participants[0].contact_id = Some("anna".into());
+        again.participants[1].contact_id = Some("other".into());
+        let merge = chat_import_merge(&first.participants, &first.messages, again);
+        assert!(merge.participants[0].is_self);
+        assert_eq!(merge.participants[0].contact_id.as_deref(), Some("anna"));
+        assert_eq!(merge.participants[1].contact_id.as_deref(), Some("kept"));
     }
 
     #[test]

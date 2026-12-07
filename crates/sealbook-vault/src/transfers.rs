@@ -12,6 +12,9 @@
 //! **An identical file is not stored twice.** An upload whose folder already has
 //! a file of the same name and content finishes as skipped.
 //!
+//! **Message imports are queued here too**, one at a time, and resume the same
+//! way: see [`crate::chats`].
+//!
 //! **Downloads are cached as the server holds them.** Each chunk is kept as the
 //! nonce and ciphertext that arrived, and is opened with the file's key on every
 //! read, so a tampered or stale cache file fails to open and is fetched again.
@@ -36,6 +39,9 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 use uuid::Uuid;
 
+use crate::chats::import::{self, ImportRecord, StoredMedia};
+use crate::chats::read::{self, Reader, Transcripts};
+use crate::chats::{ChatCommand, Thumbnailer};
 use crate::model::VaultModel;
 use crate::store::{create_private_dir, write_private, BlobSealer};
 use crate::{Command, EventSink, VaultError, VaultEvent};
@@ -44,6 +50,7 @@ use crate::{Command, EventSink, VaultError, VaultEvent};
 pub const CACHE_BUDGET: u64 = 1024 * 1024 * 1024;
 
 const QUEUE_RECORD: &str = "transfers.sbx";
+const IMPORT_RECORD: &str = "chat-imports.sbx";
 const OPEN_DIR: &str = "open";
 const CACHE_DIR: &str = "drive-cache";
 const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
@@ -52,6 +59,9 @@ const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(250
 pub enum Direction {
     Upload,
     Download,
+    /// A message archive import. Its progress counts messages and files, not
+    /// chunks.
+    Import,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +156,7 @@ pub(crate) enum TransferCommand {
     Usage {
         reply: oneshot::Sender<Result<sealbook_protocol::AttachmentUsageResponse, VaultError>>,
     },
+    Chat(ChatCommand),
 }
 
 impl TransferCommand {
@@ -155,6 +166,7 @@ impl TransferCommand {
             Self::Download { reply, .. } => drop(reply.send(Err(error))),
             Self::Preview { reply, .. } => drop(reply.send(Err(error))),
             Self::Usage { reply } => drop(reply.send(Err(error))),
+            Self::Chat(command) => command.fail(error),
             _ => {}
         }
     }
@@ -188,12 +200,24 @@ struct PreviewRecord {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct StoredBlobs {
+pub(crate) struct StoredBlobs {
     file: UploadedAttachment,
     preview: Option<UploadedAttachment>,
 }
 
-enum Internal {
+pub(crate) enum Internal {
+    /// An import began or finished sending a file.
+    Reserved {
+        id: Uuid,
+        attachment: Uuid,
+        held: bool,
+    },
+    /// An import stored a file it will not want to read again.
+    Inline {
+        id: Uuid,
+        name: String,
+        media: Box<StoredMedia>,
+    },
     Progress {
         id: Uuid,
         done: u32,
@@ -238,6 +262,10 @@ struct Worker {
     uploads: VecDeque<UploadRecord>,
     jobs: Vec<Job>,
     queued_downloads: VecDeque<(Uuid, DownloadWork)>,
+    imports: VecDeque<ImportRecord>,
+    /// Decoded messages, replaced when the session ends.
+    transcripts: Transcripts,
+    thumbnailer: Option<Thumbnailer>,
 }
 
 pub(crate) async fn run(
@@ -254,6 +282,9 @@ pub(crate) async fn run(
         uploads: VecDeque::new(),
         jobs: Vec::new(),
         queued_downloads: VecDeque::new(),
+        imports: VecDeque::new(),
+        transcripts: Transcripts::default(),
+        thumbnailer: None,
     };
     loop {
         tokio::select! {
@@ -309,6 +340,7 @@ impl Worker {
             TransferCommand::Upload { request, reply } => {
                 let _ = reply.send(self.enqueue(*request));
             }
+            TransferCommand::Chat(command) => self.chat(command),
             TransferCommand::Retry { id } => self.retry(id),
             TransferCommand::Cancel { id } => self.cancel(id),
             TransferCommand::CancelUploads => self.cancel_uploads(),
@@ -385,8 +417,180 @@ impl Worker {
         }
     }
 
+    fn reader(&self) -> Option<Reader> {
+        let live = self.live.as_ref()?;
+        Some(Reader {
+            state: live.state.clone(),
+            pinned: live.pinned.clone(),
+            cache: chunk_cache(live),
+            held: self.transcripts.clone(),
+        })
+    }
+
+    fn chat(&mut self, command: ChatCommand) {
+        if let ChatCommand::Thumbnailer(thumbnailer) = command {
+            self.thumbnailer = Some(thumbnailer);
+            return;
+        }
+        let Some(reader) = self.reader() else {
+            command.fail(VaultError::NotUnlocked);
+            return;
+        };
+        let vault = self.vault.clone();
+        match command {
+            ChatCommand::Thumbnailer(_) => {}
+            ChatCommand::Import { request, reply } => {
+                let _ = reply.send(self.enqueue_import(*request));
+            }
+            ChatCommand::Transcript { entry, reply } => {
+                tokio::task::spawn_local(async move {
+                    let _ = reply.send(reader.transcript(&entry).await);
+                });
+            }
+            ChatCommand::Search {
+                query,
+                conversation,
+                reply,
+            } => {
+                tokio::task::spawn_local(async move {
+                    let result = async {
+                        let model = current_model(&vault).await?;
+                        Ok(read::search(&reader, &model, &query, conversation.as_deref()).await)
+                    }
+                    .await;
+                    let _ = reply.send(result);
+                });
+            }
+            ChatCommand::Prefetch { reply } => {
+                tokio::task::spawn_local(async move {
+                    let result = async {
+                        let model = current_model(&vault).await?;
+                        read::prefetch(&reader, &model).await
+                    }
+                    .await;
+                    let _ = reply.send(result);
+                });
+            }
+            ChatCommand::Export {
+                conversation,
+                dir,
+                format,
+                reply,
+            } => {
+                tokio::task::spawn_local(async move {
+                    let result = async {
+                        let model = current_model(&vault).await?;
+                        read::export(&reader, &model, &conversation, &dir, format).await
+                    }
+                    .await;
+                    let _ = reply.send(result);
+                });
+            }
+        }
+    }
+
+    fn enqueue_import(&mut self, request: crate::chats::ImportRequest) -> Result<Uuid, VaultError> {
+        let record = ImportRecord::new(request)?;
+        let id = record.id;
+        self.track_import(&record);
+        self.imports.push_back(record);
+        self.save_imports();
+        self.start_next();
+        Ok(id)
+    }
+
+    fn track_import(&mut self, record: &ImportRecord) {
+        let info = TransferInfo {
+            id: record.id,
+            direction: Direction::Import,
+            name: record.name.clone(),
+            bytes_total: record.size,
+            chunks_done: 0,
+            chunks_total: 0,
+            state: TransferState::Queued,
+        };
+        self.emit(&info);
+        self.jobs.push(Job {
+            info,
+            abort: None,
+            last_emit: Instant::now(),
+        });
+    }
+
+    fn start_import(&mut self, record: ImportRecord) {
+        let (Some(live), Some(reader)) = (&self.live, self.reader()) else {
+            return;
+        };
+        let context = import::Context {
+            state: live.state.clone(),
+            pinned: live.pinned.clone(),
+            vault: self.vault.clone(),
+            internal: self.internal.clone(),
+            reader,
+            thumbnailer: self.thumbnailer.clone(),
+        };
+        let internal = self.internal.clone();
+        let id = record.id;
+        let task = tokio::task::spawn_local(async move {
+            let result = import::run(context, record).await;
+            let _ = internal.send(Internal::Finished { id, result });
+        });
+        if let Some(job) = self.jobs.iter_mut().find(|job| job.info.id == id) {
+            job.abort = Some(task.abort_handle());
+            job.info.state = TransferState::Running;
+            let info = job.info.clone();
+            self.emit(&info);
+        }
+    }
+
+    /// Takes back what a cancelled import left: its unfinished parts and the
+    /// uploads it had open.
+    fn abandon_import(&self, record: ImportRecord) {
+        let Some(live) = &self.live else { return };
+        let (state, pinned) = (live.state.clone(), live.pinned.clone());
+        let vault = self.vault.clone();
+        tokio::task::spawn_local(async move {
+            // The daily trash sweep finds any parts this misses.
+            let _ = import::abandon(&vault, &record).await;
+            if record.reserved.is_empty() {
+                return;
+            }
+            let Ok(client) = build_client(state, pinned).await else {
+                return;
+            };
+            for id in record.reserved {
+                let _ = client.release_attachment(id).await;
+            }
+        });
+    }
+
+    fn save_imports(&self) {
+        let Some(live) = &self.live else { return };
+        let records: Vec<&ImportRecord> = self.imports.iter().collect();
+        save_records(live, IMPORT_RECORD, &records);
+    }
+
     fn message(&mut self, message: Internal) {
         match message {
+            Internal::Reserved {
+                id,
+                attachment,
+                held,
+            } => {
+                if let Some(record) = self.imports.iter_mut().find(|record| record.id == id) {
+                    record.reserved.retain(|other| *other != attachment);
+                    if held {
+                        record.reserved.push(attachment);
+                    }
+                    self.save_imports();
+                }
+            }
+            Internal::Inline { id, name, media } => {
+                if let Some(record) = self.imports.iter_mut().find(|record| record.id == id) {
+                    record.inline.insert(name, *media);
+                    self.save_imports();
+                }
+            }
             Internal::Progress { id, done, total } => {
                 let Some(job) = self.jobs.iter_mut().find(|job| job.info.id == id) else {
                     return;
@@ -412,15 +616,22 @@ impl Worker {
                 let Some(at) = self.jobs.iter().position(|job| job.info.id == id) else {
                     return;
                 };
-                let is_upload = self.jobs[at].info.direction == Direction::Upload;
+                let direction = self.jobs[at].info.direction;
                 match result {
                     Ok(state) => {
                         let mut info = self.jobs.remove(at).info;
                         info.state = state;
                         info.chunks_done = info.chunks_total;
-                        if is_upload {
-                            self.uploads.retain(|record| record.id != id);
-                            self.save_queue();
+                        match direction {
+                            Direction::Upload => {
+                                self.uploads.retain(|record| record.id != id);
+                                self.save_queue();
+                            }
+                            Direction::Import => {
+                                self.imports.retain(|record| record.id != id);
+                                self.save_imports();
+                            }
+                            Direction::Download => {}
                         }
                         self.emit(&info);
                     }
@@ -429,7 +640,7 @@ impl Worker {
                         job.abort = None;
                         job.info.state = TransferState::Failed(error.to_string());
                         let info = job.info.clone();
-                        if !is_upload {
+                        if direction == Direction::Download {
                             self.jobs.remove(at);
                         }
                         self.emit(&info);
@@ -460,6 +671,18 @@ impl Worker {
             });
             if let Some(record) = next.cloned() {
                 self.start_upload(record);
+            }
+        }
+        if !self.running(Direction::Import) {
+            let next = self.imports.iter().find(|record| {
+                self.jobs.iter().any(|job| {
+                    job.info.id == record.id
+                        && job.abort.is_none()
+                        && job.info.state == TransferState::Queued
+                })
+            });
+            if let Some(record) = next.cloned() {
+                self.start_import(record);
             }
         }
         if !self.running(Direction::Download) {
@@ -622,6 +845,11 @@ impl Worker {
             self.save_queue();
             self.release_reservations(vec![record]);
         }
+        if let Some(at) = self.imports.iter().position(|record| record.id == id) {
+            let record = self.imports.remove(at).expect("just found");
+            self.save_imports();
+            self.abandon_import(record);
+        }
         self.emit(&info);
         self.start_next();
     }
@@ -679,28 +907,23 @@ impl Worker {
 
     fn resume_saved(&mut self) {
         let Some(live) = &self.live else { return };
-        let saved = load_queue(live);
+        let saved: Vec<UploadRecord> = load_records(live, QUEUE_RECORD);
+        let imports: Vec<ImportRecord> = load_records(live, IMPORT_RECORD);
         for record in saved {
             self.track(&record, TransferState::Queued);
             self.uploads.push_back(record);
+        }
+        for record in imports {
+            self.track_import(&record);
+            self.imports.push_back(record);
         }
         self.start_next();
     }
 
     fn save_queue(&self) {
         let Some(live) = &self.live else { return };
-        let path = live.account_dir.join(QUEUE_RECORD);
-        if self.uploads.is_empty() {
-            let _ = fs::remove_file(path);
-            return;
-        }
         let records: Vec<&UploadRecord> = self.uploads.iter().collect();
-        let Ok(json) = serde_json::to_vec(&records) else {
-            return;
-        };
-        if let Ok(sealed) = live.sealer.seal(QUEUE_RECORD, &json) {
-            let _ = write_private(&path, &sealed);
-        }
+        save_records(live, QUEUE_RECORD, &records);
     }
 
     /// Stops every task and forgets this session's in-memory state. The saved
@@ -712,7 +935,10 @@ impl Worker {
             }
         }
         self.uploads.clear();
+        self.imports.clear();
         self.queued_downloads.clear();
+        // A new one, so a read still finishing cannot fill the next session's.
+        self.transcripts = Transcripts::default();
         if let Some(live) = self.live.take() {
             wipe(&live.account_dir.join(OPEN_DIR));
         }
@@ -725,8 +951,22 @@ impl Drop for Worker {
     }
 }
 
-fn load_queue(live: &Live) -> Vec<UploadRecord> {
-    let path = live.account_dir.join(QUEUE_RECORD);
+fn save_records<T: Serialize>(live: &Live, name: &str, records: &[&T]) {
+    let path = live.account_dir.join(name);
+    if records.is_empty() {
+        let _ = fs::remove_file(path);
+        return;
+    }
+    let Ok(json) = serde_json::to_vec(records) else {
+        return;
+    };
+    if let Ok(sealed) = live.sealer.seal(name, &json) {
+        let _ = write_private(&path, &sealed);
+    }
+}
+
+fn load_records<T: serde::de::DeserializeOwned>(live: &Live, name: &str) -> Vec<T> {
+    let path = live.account_dir.join(name);
     let Ok(sealed) = fs::read(&path) else {
         return Vec::new();
     };
@@ -734,7 +974,7 @@ fn load_queue(live: &Live) -> Vec<UploadRecord> {
     // change since) is a lost queue, and the reservations expire on their own.
     match live
         .sealer
-        .open(QUEUE_RECORD, &sealed)
+        .open(name, &sealed)
         .ok()
         .and_then(|json| serde_json::from_slice(&json).ok())
     {
@@ -757,14 +997,14 @@ fn wipe(dir: &Path) {
     let _ = fs::remove_dir_all(dir);
 }
 
-fn modified_of(meta: &fs::Metadata) -> (u64, u32) {
+pub(crate) fn modified_of(meta: &fs::Metadata) -> (u64, u32) {
     meta.modified()
         .ok()
         .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map_or((0, 0), |since| (since.as_secs(), since.subsec_nanos()))
 }
 
-async fn build_client(
+pub(crate) async fn build_client(
     state: LocalState,
     pinned: Option<rustls_pki_types::CertificateDer<'static>>,
 ) -> Result<SealbookClient, VaultError> {
@@ -774,8 +1014,18 @@ async fn build_client(
 }
 
 /// A file read a range at a time, off the vault's thread.
-struct FileSource {
+pub(crate) struct FileSource {
     file: Arc<fs::File>,
+}
+
+impl FileSource {
+    pub(crate) fn open(path: &Path) -> Result<Self, VaultError> {
+        let file = fs::File::open(path)
+            .map_err(|error| VaultError::File(format!("the file cannot be read: {error}")))?;
+        Ok(Self {
+            file: Arc::new(file),
+        })
+    }
 }
 
 impl ChunkSource for FileSource {
@@ -821,7 +1071,7 @@ fn unchanged(record: &UploadRecord) -> Result<(), VaultError> {
     Ok(())
 }
 
-fn attachment_entry(
+pub(crate) fn attachment_entry(
     uploaded: &UploadedAttachment,
     name: &str,
     mime_type: &str,
@@ -936,7 +1186,7 @@ async fn upload(
     Ok(TransferState::Done)
 }
 
-async fn current_model(
+pub(crate) async fn current_model(
     vault: &mpsc::WeakUnboundedSender<Command>,
 ) -> Result<Arc<VaultModel>, VaultError> {
     let vault = vault.upgrade().ok_or(VaultError::Gone)?;
@@ -1000,7 +1250,8 @@ async fn content_hash(record: &UploadRecord) -> Result<String, VaultError> {
 
 /// Chunks kept as the server sent them: the nonce, a newline, then the
 /// ciphertext. Anything unreadable is a miss.
-struct ChunkCache {
+#[derive(Clone)]
+pub(crate) struct ChunkCache {
     dir: PathBuf,
     budget: u64,
 }
@@ -1010,7 +1261,11 @@ impl ChunkCache {
         self.dir.join(id.to_string()).join(index.to_string())
     }
 
-    fn get(&self, id: Uuid, index: u32) -> Option<SealedChunk> {
+    pub(crate) fn has(&self, id: Uuid, index: u32) -> bool {
+        self.path(id, index).is_file()
+    }
+
+    pub(crate) fn get(&self, id: Uuid, index: u32) -> Option<SealedChunk> {
         let path = self.path(id, index);
         let bytes = fs::read(&path).ok()?;
         let split = bytes.iter().position(|byte| *byte == b'\n')?;
@@ -1079,7 +1334,7 @@ impl ChunkCache {
 
 /// One chunk of a file, padded, from the cache or the server. A cached chunk
 /// that does not open is dropped and fetched again.
-async fn chunk(
+pub(crate) async fn chunk(
     client: &SealbookClient,
     cache: &ChunkCache,
     reference: &UploadedAttachment,
@@ -1118,7 +1373,7 @@ async fn preview(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn download(
+pub(crate) async fn download(
     state: LocalState,
     pinned: Option<rustls_pki_types::CertificateDer<'static>>,
     cache: ChunkCache,

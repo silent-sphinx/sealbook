@@ -13,7 +13,9 @@ use sealbook_core::{
     PairRefusal,
 };
 use sealbook_protocol::DEFAULT_NOTEBOOK_ID;
+use sealbook_vault::chats::{self, ChatChoice, ExportFormat, ImportRequest, ReadOptions};
 use sealbook_vault::edits::new_id;
+use sealbook_vault::transfers::TransferState;
 use sealbook_vault::trash;
 use sealbook_vault::{
     AccountEntry, SyncStatus, Timing, VaultConfig, VaultError, VaultEvent, VaultHandle, VaultModel,
@@ -2080,7 +2082,7 @@ async fn finished(
 ) -> sealbook_vault::transfers::TransferState {
     let events = device.events.clone();
     let mut found = None;
-    eventually("the upload to finish", || {
+    eventually("the transfer to finish", || {
         found = events
             .0
             .lock()
@@ -2174,4 +2176,362 @@ async fn a_file_queued_twice_is_stored_once_and_a_trashed_copy_does_not_count() 
         .unwrap()
         .expect("trashed");
     assert_eq!(upload_and_wait(&device, &path).await, TransferState::Done);
+}
+
+// ---- message archive ----
+
+fn whatsapp_zip(path: &Path, chat: &str, files: &[(&str, &[u8])]) {
+    use std::io::Write;
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    writer.start_file("_chat.txt", options).unwrap();
+    writer.write_all(chat.as_bytes()).unwrap();
+    for (name, bytes) in files {
+        writer.start_file(*name, options).unwrap();
+        writer.write_all(bytes).unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+const FIRST_EXPORT: &str = "13/01/2024, 10:00 - Anna: see the lighthouse\n\
+    13/01/2024, 10:01 - Bo: IMG-1.jpg (file attached)\n\
+    13/01/2024, 10:02 - Anna: gone.jpg (file attached)\n";
+
+fn import_request(path: &Path, into: Option<String>) -> ImportRequest {
+    let read = chats::read_export(path, &ReadOptions::default()).unwrap();
+    ImportRequest {
+        path: path.to_path_buf(),
+        options: ReadOptions::default(),
+        time_zone: Some("Europe/London".into()),
+        chats: read
+            .import
+            .chats
+            .iter()
+            .map(|chat| ChatChoice {
+                key: chat.key.clone(),
+                into: into.clone(),
+                ..ChatChoice::default()
+            })
+            .collect(),
+    }
+}
+
+async fn import(device: &Device, request: ImportRequest) -> TransferState {
+    let id = device
+        .handle
+        .chat_import(request)
+        .await
+        .unwrap()
+        .expect("queued");
+    finished(device, id, |state| {
+        !matches!(state, TransferState::Queued | TransferState::Running)
+    })
+    .await
+}
+
+async fn messages_of(device: &Device, conversation: &str) -> Vec<sealbook_core::CoreChatMessage> {
+    let model = device.model().await;
+    let mut messages = Vec::new();
+    for part in model.chat_parts_of(conversation) {
+        let transcript = part.transcript.clone().expect("a stored transcript");
+        messages.extend(
+            device
+                .handle
+                .chat_transcript(transcript)
+                .await
+                .unwrap()
+                .expect("readable")
+                .iter()
+                .cloned(),
+        );
+    }
+    messages
+}
+
+fn only_chat(model: &VaultModel) -> sealbook_core::CoreChatConversation {
+    let chats: Vec<_> = model.chat_conversations().collect();
+    assert_eq!(chats.len(), 1);
+    chats[0].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_imported_chat_syncs_reads_and_takes_only_new_messages_later() {
+    let server = Server::start().await;
+    let (mut owner, state) = register(&server, "chatuser").await;
+    let joiner = pair(&server, &mut owner, "chatuser").await;
+    let a = Device::adopt(state).await;
+    let b = Device::adopt(joiner.state.clone().unwrap()).await;
+    a.settled().await;
+    a.handle.set_thumbnailer(Arc::new(|mime, _| {
+        (mime == "image/jpeg").then(|| sealbook_vault::transfers::DrivePreview {
+            bytes: b"small".to_vec(),
+            mime_type: "image/jpeg".into(),
+            width: 1,
+            height: 1,
+        })
+    }));
+
+    let source = tempfile::tempdir().unwrap();
+    let path = source.path().join("WhatsApp Chat - Anna.zip");
+    let picture = drive_file_bytes(5 * 1024 * 1024 + 3);
+    whatsapp_zip(&path, FIRST_EXPORT, &[("IMG-1.jpg", &picture)]);
+    assert_eq!(
+        import(&a, import_request(&path, None)).await,
+        TransferState::Done
+    );
+
+    let chat = only_chat(&*a.model().await);
+    assert_eq!(chat.title, "Anna");
+    assert_eq!((chat.message_count, chat.media_count), (3, 1));
+    assert_eq!(chat.time_zone.as_deref(), Some("Europe/London"));
+    let messages = messages_of(&a, &chat.id).await;
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[1].media.len(), 1);
+    assert!(
+        messages[2].media.is_empty(),
+        "a file the zip lacks is dropped"
+    );
+    a.settled().await;
+
+    let events = b.events.clone();
+    eventually("the other device to see the chat", || {
+        events.latest_snapshot().is_some_and(|(model, _, _)| {
+            model.chat_conversations().count() == 1 && model.chat_parts().count() == 1
+        })
+    })
+    .await;
+    let all = b
+        .handle
+        .chat_search("lighthouse".into(), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(all.hits.is_empty(), "nothing is downloaded there yet");
+    assert_eq!(all.unsearched, std::slice::from_ref(&chat.id));
+    assert_eq!(b.handle.chat_prefetch().await.unwrap().unwrap(), 1);
+    let all = b
+        .handle
+        .chat_search("LightHouse".into(), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(all.hits.len(), 1);
+    assert!(all.unsearched.is_empty());
+
+    let out = tempfile::tempdir().unwrap();
+    let folder = b
+        .handle
+        .chat_export(chat.id.clone(), out.path().into(), ExportFormat::Csv)
+        .await
+        .unwrap()
+        .expect("export");
+    let csv = std::fs::read_to_string(folder.join("messages.csv")).unwrap();
+    assert!(csv.contains("see the lighthouse") && csv.contains("media/IMG-1.jpg"));
+    assert_eq!(
+        std::fs::read(folder.join("media/IMG-1.jpg")).unwrap(),
+        picture
+    );
+
+    // The plaintext of a message is nowhere in either device's files.
+    for device in [&a, &b] {
+        assert!(!any_file_contains(device.root.path(), b"lighthouse"));
+    }
+
+    let tree = chats::media_tree(&*a.model().await);
+    assert_eq!(tree.len(), 1);
+    assert!(tree[0].files[0].media.preview.is_some());
+
+    let later = format!("{FIRST_EXPORT}14/01/2024, 09:00 - Cy: hello\n");
+    whatsapp_zip(&path, &later, &[("IMG-1.jpg", &picture)]);
+    let model = a.model().await;
+    let found = chats::matching(&model, "whatsapp", "Anna").expect("recognised");
+    let request = import_request(&path, Some(found.id.clone()));
+    assert_eq!(import(&a, request.clone()).await, TransferState::Done);
+    let grown = only_chat(&*a.model().await);
+    assert_eq!((grown.message_count, grown.media_count), (4, 1));
+    assert_eq!(grown.participants.len(), 3);
+    let seqs: Vec<u64> = messages_of(&a, &grown.id)
+        .await
+        .iter()
+        .map(|message| message.seq)
+        .collect();
+    assert_eq!(seqs, [1, 2, 3, 4]);
+    assert_eq!(import(&a, request).await, TransferState::Skipped);
+
+    // The sweep keeps everything a part names.
+    a.settled().await;
+    let stored = age_attachments(&server).await;
+    assert_eq!(
+        a.handle.sweep_attachments().await.unwrap().unwrap(),
+        Some(0)
+    );
+    assert_eq!(stored_attachments(&server).await, stored);
+}
+
+fn any_file_contains(dir: &Path, needle: &[u8]) -> bool {
+    std::fs::read_dir(dir).unwrap().flatten().any(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            any_file_contains(&path, needle)
+        } else {
+            std::fs::read(path)
+                .is_ok_and(|bytes| bytes.windows(needle.len()).any(|window| window == needle))
+        }
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_cut_short_by_a_lock_finishes_once_and_purging_takes_its_parts() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "chatrestart").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+
+    let contact_id = new_id();
+    let add = contact_id.clone();
+    device
+        .handle
+        .edit(move |cx| Ok(vec![cx.editor.contact(&add, &contact("Anna"))?]))
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Enough messages for two parts, and a file to hold the job up.
+    let mut text = String::from("13/01/2024, 10:00 - Anna: IMG-1.jpg (file attached)\n");
+    for n in 0..5_100 {
+        text.push_str(&format!("13/01/2024, 10:01 - Anna: message {n}\n"));
+    }
+    let source = tempfile::tempdir().unwrap();
+    let path = source.path().join("WhatsApp Chat - Anna.zip");
+    let picture = drive_file_bytes(9 * 1024 * 1024);
+    whatsapp_zip(&path, &text, &[("IMG-1.jpg", &picture)]);
+    let mut request = import_request(&path, None);
+    request.chats[0].contacts = vec![("p1".into(), contact_id.clone())];
+    let id = device.handle.chat_import(request).await.unwrap().unwrap();
+    device.handle.lock().await.unwrap();
+    let dir =
+        sealbook_vault::store::Store::account_dir(device.root.path(), device.account.account_id);
+    if let Ok(sealed) = std::fs::read(dir.join("chat-imports.sbx")) {
+        let name = b"Anna.zip";
+        assert!(!sealed.windows(name.len()).any(|window| window == name));
+    }
+    device
+        .handle
+        .unlock(device.account.clone(), PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("unlock");
+    finished(&device, id, |state| *state == TransferState::Done).await;
+    assert!(!dir.join("chat-imports.sbx").exists());
+
+    let model = device.model().await;
+    let chat = only_chat(&model);
+    assert_eq!(chat.message_count, 5_101);
+    assert_eq!(model.chat_parts_of(&chat.id).len(), 2);
+    assert_eq!(model.chats_for_contact(&contact_id).len(), 1);
+
+    let gone = contact_id.clone();
+    device
+        .handle
+        .edit(move |cx| trash::purge_unlinking(&cx.editor, cx.model, &[gone]))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(device
+        .model()
+        .await
+        .chats_for_contact(&contact_id)
+        .is_empty());
+
+    let gone = chat.id.clone();
+    device
+        .handle
+        .edit(move |cx| trash::purge_unlinking(&cx.editor, cx.model, &[gone]))
+        .await
+        .unwrap()
+        .unwrap();
+    let model = device.model().await;
+    assert_eq!(model.chat_conversations().count(), 0);
+    assert_eq!(model.chat_parts().count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_import_takes_back_what_it_wrote() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "chatcancel").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+
+    // The second part waits on a large file, leaving time to cancel after the
+    // first is written.
+    let mut text = String::new();
+    for n in 0..5_000 {
+        text.push_str(&format!("13/01/2024, 10:00 - Anna: message {n}\n"));
+    }
+    text.push_str("13/01/2024, 10:01 - Anna: VID-1.mp4 (file attached)\n");
+    let source = tempfile::tempdir().unwrap();
+    let path = source.path().join("WhatsApp Chat - Anna.zip");
+    whatsapp_zip(
+        &path,
+        &text,
+        &[("VID-1.mp4", &drive_file_bytes(64 * 1024 * 1024))],
+    );
+    let id = device
+        .handle
+        .chat_import(import_request(&path, None))
+        .await
+        .unwrap()
+        .unwrap();
+    let events = device.events.clone();
+    eventually("the first part", || {
+        events
+            .latest_snapshot()
+            .is_some_and(|(model, _, _)| model.chat_parts().count() == 1)
+    })
+    .await;
+    device.handle.drive_cancel(id);
+    finished(&device, id, |state| *state == TransferState::Cancelled).await;
+    let events = device.events.clone();
+    eventually("the part to go", || {
+        events
+            .latest_snapshot()
+            .is_some_and(|(model, _, _)| model.chat_parts().count() == 0)
+    })
+    .await;
+    assert_eq!(device.model().await.chat_conversations().count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_sms_backup_brings_its_pictures() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "smsuser").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+
+    let source = tempfile::tempdir().unwrap();
+    let path = source.path().join("sms.xml");
+    std::fs::write(
+        &path,
+        r#"<?xml version='1.0'?><smses count="2">
+<sms address="+447700900123" date="1000" type="1" body="hi" contact_name="Anna" />
+<mms date="2000" msg_box="1" address="+447700900123" contact_name="Anna"><parts>
+<part ct="image/jpeg" cl="a.jpg" data="aGVsbG8=" /></parts></mms></smses>"#,
+    )
+    .unwrap();
+    assert_eq!(
+        import(&device, import_request(&path, None)).await,
+        TransferState::Done
+    );
+    let chat = only_chat(&*device.model().await);
+    assert_eq!((chat.message_count, chat.media_count), (2, 1));
+    let model = device.model().await;
+    let media = &model.chat_parts_of(&chat.id)[0].media[0];
+    assert_eq!(media.file.filename, "a.jpg");
+    let bytes = device
+        .handle
+        .drive_preview(chats::reference_of(&media.file).unwrap(), 100)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(bytes, b"hello");
 }

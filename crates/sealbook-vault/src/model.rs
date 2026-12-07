@@ -285,6 +285,32 @@ impl VaultModel {
         }
     }
 
+    /// A conversation's parts, oldest first.
+    pub fn chat_parts_of(&self, conversation_id: &str) -> Vec<&CoreChatPart> {
+        let mut parts: Vec<&CoreChatPart> = self
+            .chat_parts()
+            .filter(|part| part.conversation_id == conversation_id)
+            .collect();
+        parts.sort_by(|a, b| (a.index, &a.first_at, &a.id).cmp(&(b.index, &b.first_at, &b.id)));
+        parts
+    }
+
+    /// The conversations that link a participant to `contact_id`, newest first,
+    /// leaving out the ones in the trash.
+    pub fn chats_for_contact(&self, contact_id: &str) -> Vec<&CoreChatConversation> {
+        let mut chats: Vec<&CoreChatConversation> = self
+            .chat_conversations()
+            .filter(|chat| chat.trashed_at.is_none())
+            .filter(|chat| {
+                chat.participants
+                    .iter()
+                    .any(|person| person.contact_id.as_deref() == Some(contact_id))
+            })
+            .collect();
+        chats.sort_by(|a, b| b.last_at.cmp(&a.last_at).then_with(|| a.id.cmp(&b.id)));
+        chats
+    }
+
     /// The account settings, which are the defaults until one is written.
     pub fn settings(&self) -> CoreAccountSettings {
         self.entries

@@ -22,6 +22,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
 uuid.workspace = true
 zeroize.workspace = true
+zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 axum.workspace = true
@@ -30,3 +31,4 @@ sqlx.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net"] }
 sealbook-server = { path = "../sealbook-server" }
 tempfile = "3"
+zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }

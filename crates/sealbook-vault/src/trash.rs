@@ -91,14 +91,46 @@ pub(crate) fn expired_writes(
     now_secs: i64,
 ) -> Result<Vec<PendingWrite>, CoreError> {
     let due = expired(model, now_secs);
-    if due.is_empty() {
-        return Ok(Vec::new());
-    }
-    purge_unlinking(editor, model, &due)
+    let mut writes = if due.is_empty() {
+        Vec::new()
+    } else {
+        purge_unlinking(editor, model, &due)?
+    };
+    let going: HashSet<String> = writes.iter().map(|write| write.id.clone()).collect();
+    writes.extend(
+        abandoned_chat_parts(model, now_secs)
+            .into_iter()
+            .filter(|id| !going.contains(*id))
+            .filter_map(|id| Some(editor.delete(id, &model.get(id)?.content_type))),
+    );
+    Ok(writes)
+}
+
+/// How long a part may go without its conversation. An import writes the
+/// conversation last, and may be running on another device, or be waiting for
+/// it to come back online.
+const ABANDONED_PART_SECS: i64 = 7 * 24 * 60 * 60;
+
+/// Parts left by an import that never finished, whose files nothing can reach.
+fn abandoned_chat_parts(model: &VaultModel, now_secs: i64) -> Vec<&str> {
+    model
+        .chat_parts()
+        .filter(|part| part.readable && model.get(&part.conversation_id).is_none())
+        .filter(|part| {
+            created_secs(&part.raw).is_some_and(|created| now_secs - created > ABANDONED_PART_SECS)
+        })
+        .map(|part| part.id.as_str())
+        .collect()
+}
+
+fn created_secs(raw: &str) -> Option<i64> {
+    let payload: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let created: jiff::Timestamp = payload.get("createdAt")?.as_str()?.parse().ok()?;
+    Some(created.as_second())
 }
 
 /// The deletes for `ids` and everything inside them, and the edits that unlink
-/// the live contacts from any contact going.
+/// the live contacts and conversations from any contact going.
 pub fn purge_unlinking(
     editor: &Editor<'_>,
     model: &VaultModel,
@@ -115,6 +147,27 @@ pub fn purge_unlinking(
         }
         if let Some(draft) = without_links_to(card.draft(), &gone) {
             unlinks.push(editor.contact(&card.id, &draft)?);
+        }
+    }
+    // A trashed conversation can be restored, so it is unlinked too.
+    for chat in model.chat_conversations() {
+        if !chat.readable || gone.contains(chat.id.as_str()) {
+            continue;
+        }
+        let mut draft = chat.draft();
+        let mut changed = false;
+        for person in &mut draft.participants {
+            if person
+                .contact_id
+                .as_deref()
+                .is_some_and(|id| gone.contains(id))
+            {
+                person.contact_id = None;
+                changed = true;
+            }
+        }
+        if changed {
+            unlinks.push(editor.chat_conversation(&chat.id, &draft)?);
         }
     }
     writes.extend(unlinks);
@@ -196,6 +249,39 @@ mod tests {
         model.update(&vault, &outbox, std::slice::from_ref(&id), false);
         assert!(hidden(&model).is_empty());
         assert!(roots(&model, 1_795_000_000).is_empty());
+    }
+
+    #[test]
+    fn a_part_without_its_conversation_goes_once_it_is_old() {
+        let id = new_id();
+        let part = serde_json::json!({
+            "@type": "ChatPart",
+            "version": 1,
+            "conversationId": new_id(),
+            "createdAt": NOW,
+        })
+        .to_string();
+        let vault = local_vault_apply(
+            &LocalVault::default(),
+            &[sealbook_core::LocalObject {
+                id: id.clone(),
+                content_type: sealbook_protocol::CHAT_PART_CONTENT_TYPE.into(),
+                revision: 1,
+                tombstone: false,
+                payload: part,
+            }],
+            1,
+            1,
+        );
+        let model = VaultModel::rebuild(&vault, &Outbox::default());
+        let editor = Editor::new(&vault, NOW);
+        let made = NOW.parse::<jiff::Timestamp>().unwrap().as_second();
+        assert!(expired_writes(&editor, &model, made + 60)
+            .unwrap()
+            .is_empty());
+        let writes = expired_writes(&editor, &model, made + ABANDONED_PART_SECS + 1).unwrap();
+        assert_eq!(writes.len(), 1);
+        assert!(writes[0].tombstone && writes[0].id == id);
     }
 
     #[test]
