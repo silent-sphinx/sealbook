@@ -14,7 +14,7 @@
 //! read, so a tampered or stale cache file fails to open and is fetched again.
 //! The cache is only ever a copy.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -125,6 +125,7 @@ pub(crate) enum TransferCommand {
     Cancel {
         id: Uuid,
     },
+    CancelUploads,
     Download {
         name: String,
         reference: Box<UploadedAttachment>,
@@ -303,6 +304,7 @@ impl Worker {
             }
             TransferCommand::Retry { id } => self.retry(id),
             TransferCommand::Cancel { id } => self.cancel(id),
+            TransferCommand::CancelUploads => self.cancel_uploads(),
             TransferCommand::Download {
                 name,
                 reference,
@@ -611,28 +613,59 @@ impl Worker {
         if let Some(at) = self.uploads.iter().position(|record| record.id == id) {
             let record = self.uploads.remove(at).expect("just found");
             self.save_queue();
-            self.release_reservation(record);
+            self.release_reservations(vec![record]);
         }
         self.emit(&info);
         self.start_next();
     }
 
-    /// Frees what a cancelled upload holds at the server. Best effort: the
+    /// Cancelling one at a time would start the next upload after each, and
+    /// rewrite the saved queue and ask the server once per file.
+    fn cancel_uploads(&mut self) {
+        let records: Vec<UploadRecord> = self.uploads.drain(..).collect();
+        self.save_queue();
+        let (uploads, others): (Vec<Job>, Vec<Job>) = std::mem::take(&mut self.jobs)
+            .into_iter()
+            .partition(|job| job.info.direction == Direction::Upload);
+        self.jobs = others;
+        for job in uploads {
+            if let Some(abort) = &job.abort {
+                abort.abort();
+            }
+            let mut info = job.info;
+            info.state = TransferState::Cancelled;
+            self.emit(&info);
+        }
+        self.release_reservations(records);
+    }
+
+    /// Frees what cancelled uploads hold at the server. Best effort: the
     /// orphan sweep finds anything this misses.
-    fn release_reservation(&self, record: UploadRecord) {
+    fn release_reservations(&self, records: Vec<UploadRecord>) {
+        if records.is_empty() {
+            return;
+        }
         let Some(live) = &self.live else { return };
         let (state, pinned) = (live.state.clone(), live.pinned.clone());
         tokio::task::spawn_local(async move {
             let Ok(client) = build_client(state, pinned).await else {
                 return;
             };
-            let mut ids = vec![record.plan.attachment_id];
-            if let Some(stored) = record.stored {
-                ids = vec![stored.file.attachment_id];
-                ids.extend(stored.preview.map(|preview| preview.attachment_id));
-            }
-            for id in ids {
-                let _ = client.delete_attachment(id).await;
+            // Most of a long queue never reached the server, and each delete
+            // counts against the rate limit, so only what it holds is deleted.
+            let Ok(rows) = client.list_attachments().await else {
+                return;
+            };
+            let held: HashSet<Uuid> = rows.iter().map(|row| row.attachment_id).collect();
+            for record in records {
+                let mut ids = vec![record.plan.attachment_id];
+                if let Some(stored) = record.stored {
+                    ids = vec![stored.file.attachment_id];
+                    ids.extend(stored.preview.map(|preview| preview.attachment_id));
+                }
+                for id in ids.into_iter().filter(|id| held.contains(id)) {
+                    let _ = client.release_attachment(id).await;
+                }
             }
         });
     }

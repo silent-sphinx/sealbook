@@ -2014,3 +2014,44 @@ async fn a_missing_file_and_a_folder_are_refused_up_front() {
         .expect_err("a folder is not a file");
     assert!(matches!(error, VaultError::File(_)), "{error}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_every_upload_empties_the_queue_and_leaves_nothing_behind() {
+    let server = Server::start().await;
+    let (owner, state) = register(&server, "cancelall").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    let source = tempfile::tempdir().unwrap();
+    let root = sealbook_core::default_drive_folder_id();
+    let mut ids = Vec::new();
+    for name in ["a.bin", "b.bin", "c.bin"] {
+        let path = source.path().join(name);
+        std::fs::write(&path, drive_file_bytes(20 * 1024 * 1024)).unwrap();
+        let id = device
+            .handle
+            .drive_upload(upload_request(&path, &root))
+            .await
+            .unwrap()
+            .unwrap();
+        ids.push(id);
+    }
+
+    device.handle.drive_cancel_uploads();
+
+    let events = device.events.clone();
+    eventually("every upload to be cancelled", || {
+        ids.iter().all(|id| {
+            events.any(|event| {
+                matches!(event, VaultEvent::Transfer(info)
+                    if info.id == *id && info.state == sealbook_vault::transfers::TransferState::Cancelled)
+            })
+        })
+    })
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !owner.list_attachments().await.unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "a reservation was left behind");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(drive_files(&*device.model().await).is_empty());
+}

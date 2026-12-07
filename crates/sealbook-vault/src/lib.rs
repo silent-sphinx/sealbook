@@ -692,6 +692,13 @@ impl VaultHandle {
             .send(Command::Transfer(transfers::TransferCommand::Cancel { id }));
     }
 
+    /// Cancels every upload, whether waiting, running or failed.
+    pub fn drive_cancel_uploads(&self) {
+        let _ = self
+            .commands
+            .send(Command::Transfer(transfers::TransferCommand::CancelUploads));
+    }
+
     /// Saves a file or opens a copy of it: decrypted a chunk at a time and
     /// checked against its hash before it is given a name, so a failed or
     /// withheld download leaves nothing behind. Answers with where it landed.

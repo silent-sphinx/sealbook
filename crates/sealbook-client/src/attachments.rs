@@ -394,6 +394,23 @@ impl SealbookClient {
         Ok(())
     }
 
+    /// [`SealbookClient::delete_attachment`] that waits out a rate limit, for a
+    /// cancelled upload: a reservation left behind counts against the few an
+    /// account may have open.
+    pub async fn release_attachment(&self, attachment_id: Uuid) -> Result<(), ClientError> {
+        let (_, collection_id, token) = self.attachment_target()?;
+        self.send_signed(&token, |challenge| {
+            Ok(sealbook_core::attachment_delete_request(
+                &self.core_state()?,
+                collection_id,
+                attachment_id,
+                challenge,
+            )?)
+        })
+        .await?;
+        Ok(())
+    }
+
     /// Every attachment the server holds for this collection, paged through.
     ///
     /// The walk ends on a cursor it has already followed, so a server whose
