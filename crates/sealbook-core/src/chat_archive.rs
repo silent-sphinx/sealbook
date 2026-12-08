@@ -392,6 +392,54 @@ pub struct CoreChatMessage {
     pub reply_to: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub edited: bool,
+    /// The `seq` of an archived message this is a fuller or later version of.
+    /// Parts are write-once, so a later import cannot change the original.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<u64>,
+}
+
+/// The messages as a thread shows them: superseded versions dropped, in time
+/// order, and a newer version where the one it replaced was.
+pub fn chat_thread_order(messages: Vec<CoreChatMessage>) -> Vec<CoreChatMessage> {
+    let replaced: HashMap<u64, u64> = messages
+        .iter()
+        .filter_map(|m| Some((m.seq, m.replaces?)))
+        .collect();
+    let gone: HashSet<u64> = replaced.values().copied().collect();
+    // A version only ever replaces an earlier one, which also ends any loop a
+    // damaged transcript could make.
+    let place = |mut seq: u64| {
+        while let Some(&earlier) = replaced.get(&seq).filter(|&&earlier| earlier < seq) {
+            seq = earlier;
+        }
+        seq
+    };
+    let mut shown: Vec<(u64, CoreChatMessage)> = messages
+        .into_iter()
+        .filter(|m| !gone.contains(&m.seq))
+        .map(|mut m| {
+            let at = place(m.seq);
+            m.replaces = None;
+            (at, m)
+        })
+        .collect();
+    shown.sort_by(|(a_seq, a), (b_seq, b)| a.at.cmp(&b.at).then(a_seq.cmp(b_seq)));
+    shown.into_iter().map(|(_, m)| m).collect()
+}
+
+/// Where the run of parts holding `from` begins, with `parts` ordered by their
+/// first message. Parts whose times overlap, as a later import of older history
+/// makes them, have to be read together to be put in order.
+pub fn chat_part_page_start(parts: &[&CoreChatPart], from: usize) -> usize {
+    let mut start = 0;
+    let mut reached: Option<&str> = None;
+    for (index, part) in parts.iter().enumerate().take(from.saturating_add(1)) {
+        if reached.is_none_or(|end| part.first_at.as_deref().is_some_and(|first| first > end)) {
+            start = index;
+        }
+        reached = reached.max(part.last_at.as_deref());
+    }
+    start
 }
 
 /// A kind a later build adds still shows its text.
@@ -833,6 +881,22 @@ pub mod ffi {
     #[uniffi::export(name = "chat_transcript_write")]
     pub fn chat_transcript_write(messages: Vec<CoreChatMessage>) -> String {
         super::chat_transcript_write(&messages)
+    }
+
+    #[uniffi::export(name = "chat_thread_order")]
+    pub fn chat_thread_order(messages: Vec<CoreChatMessage>) -> Vec<CoreChatMessage> {
+        super::chat_thread_order(messages)
+    }
+
+    /// `parts` in the order of their first message.
+    #[uniffi::export(name = "chat_part_page_start")]
+    pub fn chat_part_page_start(parts: Vec<super::CoreChatRow>, from: u32) -> u32 {
+        let parsed: Vec<_> = parts
+            .iter()
+            .map(|row| super::chat_part_parse(&row.id, &row.raw))
+            .collect();
+        let parsed: Vec<_> = parsed.iter().collect();
+        super::chat_part_page_start(&parsed, from as usize) as u32
     }
 
     #[uniffi::export(name = "chat_transcript_parse")]

@@ -2255,6 +2255,59 @@ fn only_chat(model: &VaultModel) -> sealbook_core::CoreChatConversation {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_later_export_fills_older_history_and_missing_files_even_when_renamed() {
+    let server = Server::start().await;
+    let (_, state) = register(&server, "chattopup").await;
+    let a = Device::adopt(state).await;
+    a.settled().await;
+
+    let source = tempfile::tempdir().unwrap();
+    let first = source.path().join("WhatsApp Chat - Anna.zip");
+    let recent = "13/01/2024, 10:00 - Anna: IMG-1.jpg (file attached)\n\
+                  13/01/2024, 10:05 - Anna: see the lighthouse\n";
+    whatsapp_zip(&first, recent, &[]);
+    assert_eq!(
+        import(&a, import_request(&first, None)).await,
+        TransferState::Done
+    );
+    let chat = only_chat(&*a.model().await);
+    assert_eq!((chat.message_count, chat.media_count), (2, 0));
+
+    let renamed = source.path().join("WhatsApp Chat - Anna Smith.zip");
+    let fuller = format!("12/01/2024, 09:00 - Anna: the very start\n{recent}")
+        .replace("Anna:", "Anna Smith:");
+    let picture = drive_file_bytes(1024);
+    whatsapp_zip(&renamed, &fuller, &[("IMG-1.jpg", &picture)]);
+    let request = import_request(&renamed, Some(chat.id.clone()));
+    assert_eq!(import(&a, request.clone()).await, TransferState::Done);
+
+    let grown = only_chat(&*a.model().await);
+    assert_eq!((grown.message_count, grown.media_count), (3, 1));
+    assert_eq!(grown.participants.len(), 1);
+    assert_eq!(grown.first_at.as_deref(), Some("2024-01-12T09:00:00"));
+    assert_eq!(grown.last_preview.as_deref(), Some("see the lighthouse"));
+    assert!(chats::matching(&*a.model().await, "whatsapp", &request.chats[0].key).is_some());
+
+    let thread = sealbook_core::chat_thread_order(messages_of(&a, &grown.id).await);
+    let shown: Vec<(&str, usize)> = thread
+        .iter()
+        .map(|message| (message.text.as_str(), message.media.len()))
+        .collect();
+    assert_eq!(
+        shown,
+        [("the very start", 0), ("", 1), ("see the lighthouse", 0)]
+    );
+    let found = a
+        .handle
+        .chat_search("the".into(), Some(grown.id.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.hits.len(), 2);
+    assert_eq!(import(&a, request).await, TransferState::Skipped);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_imported_chat_syncs_reads_and_takes_only_new_messages_later() {
     let server = Server::start().await;
     let (mut owner, state) = register(&server, "chatuser").await;

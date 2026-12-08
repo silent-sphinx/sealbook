@@ -1,15 +1,15 @@
 //! Adding a later export of a conversation to what is already archived, and
 //! cutting messages into parts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use super::CoreImportedChat;
 use crate::order::name_key;
 use crate::{
-    CoreChatMessage, CoreChatParticipant, CHAT_PART_MAX_MEDIA, CHAT_PART_MAX_MESSAGES,
-    CHAT_PART_MAX_TRANSCRIPT_BYTES,
+    chat_thread_order, CoreChatMessage, CoreChatMessageKind, CoreChatParticipant,
+    CHAT_PART_MAX_MEDIA, CHAT_PART_MAX_MESSAGES, CHAT_PART_MAX_TRANSCRIPT_BYTES,
 };
 
 /// Length of `YYYY-MM-DDTHH:MM`. Some exports carry seconds and some do not.
@@ -21,7 +21,8 @@ const MINUTE: usize = 16;
 pub struct CoreChatMerge {
     /// The archived participants, with anyone new added.
     pub participants: Vec<CoreChatParticipant>,
-    /// What to append, numbered after the archived messages.
+    /// What to append, numbered after the archived messages. One with
+    /// `replaces` set updates an archived message rather than adding one.
     pub messages: Vec<CoreChatMessage>,
     /// How many messages of the export were already there.
     pub already: u32,
@@ -37,28 +38,161 @@ fn same_person(a: &CoreChatParticipant, b: &CoreChatParticipant) -> bool {
         || name_key(&a.name) == name_key(&b.name)
 }
 
-fn fingerprint(message: &CoreChatMessage) -> (String, Option<String>, String) {
-    (
-        minute(&message.at).to_string(),
-        message.from.clone(),
-        message.text.clone(),
-    )
+/// The text to compare. An export without media puts a placeholder where one
+/// with media names the file, so neither counts.
+fn body(message: &CoreChatMessage) -> &str {
+    if message.kind != CoreChatMessageKind::Media {
+        return &message.text;
+    }
+    let (first, rest) = message.text.split_once('\n').unwrap_or((&message.text, ""));
+    if first == "<Media omitted>" || first.ends_with(" omitted") {
+        rest
+    } else {
+        &message.text
+    }
 }
 
-/// `last_part` is the archived conversation's newest messages, empty for a new
-/// one. Everything before its last minute counts as archived.
+/// Which archived person each incoming one is, by position in the two lists.
+fn match_people(
+    existing: &[CoreChatParticipant],
+    archived: &[CoreChatMessage],
+    incoming: &CoreImportedChat,
+) -> Vec<Option<usize>> {
+    let mut found: Vec<Option<usize>> = incoming
+        .participants
+        .iter()
+        .map(|person| existing.iter().position(|p| same_person(p, person)))
+        .collect();
+
+    // A contact renamed in the source app still said the same things.
+    let mut said: HashMap<(&str, &str), &str> = HashMap::new();
+    for message in archived {
+        if let Some(from) = message.from.as_deref() {
+            if !body(message).is_empty() {
+                said.insert((minute(&message.at), body(message)), from);
+            }
+        }
+    }
+    // With several unknown, one chance match is not enough to tell them apart.
+    let needed = if found.iter().filter(|each| each.is_none()).count() == 1 {
+        1
+    } else {
+        2
+    };
+    for (index, person) in incoming.participants.iter().enumerate() {
+        if found[index].is_some() {
+            continue;
+        }
+        let mut votes: HashMap<&str, u32> = HashMap::new();
+        for message in &incoming.messages {
+            if message.from.as_deref() == Some(person.id.as_str()) {
+                if let Some(from) = said.get(&(minute(&message.at), body(message))) {
+                    *votes.entry(from).or_default() += 1;
+                }
+            }
+        }
+        let total: u32 = votes.values().sum();
+        found[index] = votes
+            .into_iter()
+            .find(|(_, count)| *count >= needed && *count * 2 > total)
+            .and_then(|(id, _)| existing.iter().position(|p| p.id == id))
+            .filter(|at| !found.contains(&Some(*at)));
+    }
+
+    // In a chat between two, whoever is left over on each side is the same one.
+    if existing.len() == 2 && incoming.participants.len() == 2 {
+        if let Some(unknown) = found.iter().position(Option::is_none) {
+            if let Some(Some(known)) = found.iter().find(|each| each.is_some()) {
+                found[unknown] = Some(1 - known);
+            }
+        }
+    }
+    found
+}
+
+/// What to do with one message of the export.
+#[derive(Clone, Copy)]
+enum Fate {
+    New,
+    Known(usize),
+    Replaces(usize),
+}
+
+/// Pairs each incoming message with the archived one it is another copy of.
+fn pair(archived: &[CoreChatMessage], incoming: &[CoreChatMessage]) -> Vec<Fate> {
+    let mut by_time: HashMap<(&str, Option<&str>), Vec<usize>> = HashMap::new();
+    for (index, message) in archived.iter().enumerate() {
+        by_time
+            .entry((minute(&message.at), message.from.as_deref()))
+            .or_default()
+            .push(index);
+    }
+    let mut taken: HashSet<usize> = HashSet::new();
+    let mut fates = vec![Fate::New; incoming.len()];
+    // Identical messages first, so one that changed cannot take their partner.
+    for exact in [true, false] {
+        for (message, fate) in incoming.iter().zip(&mut fates) {
+            if !matches!(fate, Fate::New) {
+                continue;
+            }
+            let Some(candidates) = by_time.get(&(minute(&message.at), message.from.as_deref()))
+            else {
+                continue;
+            };
+            let found = candidates
+                .iter()
+                .copied()
+                .filter(|index| !taken.contains(index))
+                .find(|&index| {
+                    let old = &archived[index];
+                    if exact {
+                        body(old) == body(message)
+                    } else {
+                        message.edited
+                            || old.edited
+                            || message.kind == CoreChatMessageKind::Deleted
+                            || old.kind == CoreChatMessageKind::Deleted
+                    }
+                });
+            let Some(index) = found else { continue };
+            taken.insert(index);
+            let old = &archived[index];
+            let better = if exact {
+                old.media.is_empty() && !message.media.is_empty()
+            } else {
+                // The archive keeps what was said when the source later
+                // deletes it, and an older export cannot undo an edit.
+                message.kind != CoreChatMessageKind::Deleted
+                    && (message.edited || old.kind == CoreChatMessageKind::Deleted)
+            };
+            *fate = if better {
+                Fate::Replaces(index)
+            } else {
+                Fate::Known(index)
+            };
+        }
+    }
+    fates
+}
+
+/// `archived` is every stored message of the conversation, empty for a new one.
+/// A later export adds what is missing, wherever in time it falls.
 pub fn chat_import_merge(
     existing: &[CoreChatParticipant],
-    last_part: &[CoreChatMessage],
-    incoming: CoreImportedChat,
+    archived: &[CoreChatMessage],
+    mut incoming: CoreImportedChat,
 ) -> CoreChatMerge {
+    let mut seq = archived.iter().map(|m| m.seq).max().unwrap_or(0);
+    let archived = chat_thread_order(archived.to_vec());
+    let found = match_people(existing, &archived, &incoming);
+
     let mut participants = existing.to_vec();
     let mut ids: HashMap<String, String> = HashMap::new();
     let mut next = participants.len();
-    for person in incoming.participants {
-        let found = participants[..existing.len()]
-            .iter()
-            .position(|p| same_person(p, &person));
+    for (person, found) in std::mem::take(&mut incoming.participants)
+        .into_iter()
+        .zip(found)
+    {
         let id = match found {
             Some(at) => {
                 // What was chosen while importing fills a gap, never replaces.
@@ -87,45 +221,33 @@ pub fn chat_import_merge(
         };
         ids.insert(person.id, id);
     }
-
-    let newest = last_part
-        .iter()
-        .map(|m| minute(&m.at))
-        .max()
-        .unwrap_or_default();
-    let mut boundary: HashMap<_, u32> = HashMap::new();
-    for message in last_part.iter().filter(|m| minute(&m.at) == newest) {
-        *boundary.entry(fingerprint(message)).or_default() += 1;
+    for message in &mut incoming.messages {
+        message.from = message.from.take().and_then(|from| ids.get(&from).cloned());
     }
 
-    let mut seq = last_part.iter().map(|m| m.seq).max().unwrap_or(0);
+    let fates = pair(&archived, &incoming.messages);
     let mut seqs: HashMap<u64, u64> = HashMap::new();
     let mut merge = CoreChatMerge {
         participants,
         ..Default::default()
     };
-    for mut message in incoming.messages {
-        message.from = message.from.and_then(|from| ids.get(&from).cloned());
-        let old = !last_part.is_empty()
-            && match minute(&message.at).cmp(newest) {
-                std::cmp::Ordering::Less => true,
-                std::cmp::Ordering::Greater => false,
-                std::cmp::Ordering::Equal => match boundary.get_mut(&fingerprint(&message)) {
-                    Some(left) if *left > 0 => {
-                        *left -= 1;
-                        true
-                    }
-                    _ => false,
-                },
-            };
-        if old {
+    for (mut message, fate) in incoming.messages.into_iter().zip(fates) {
+        let source = message.seq;
+        if let Fate::Known(index) = fate {
+            seqs.insert(source, archived[index].seq);
             merge.already += 1;
             continue;
         }
         seq += 1;
-        seqs.insert(message.seq, seq);
+        seqs.insert(source, seq);
         message.seq = seq;
         message.reply_to = message.reply_to.and_then(|r| seqs.get(&r).copied());
+        if let Fate::Replaces(index) = fate {
+            let old = &archived[index];
+            message.replaces = Some(old.seq);
+            message.at = old.at.clone();
+            message.edited |= old.edited;
+        }
         merge.messages.push(message);
     }
     merge
@@ -185,6 +307,76 @@ mod tests {
             .collect();
         assert_eq!(added, [(3, "ok", Some("p1")), (4, "hi", Some("p2"))]);
         assert_eq!(merge.participants.len(), 2);
+    }
+
+    /// The thread after importing `later` on top of `first`, and what the
+    /// second import added.
+    fn topped_up(first: &str, later: &str) -> (Vec<String>, CoreChatMerge) {
+        let first = chat_import_merge(&[], &[], parsed(first));
+        let merge = chat_import_merge(&first.participants, &first.messages, parsed(later));
+        let stored = [first.messages, merge.messages.clone()].concat();
+        let thread = chat_thread_order(stored)
+            .into_iter()
+            .map(|m| m.text)
+            .collect();
+        (thread, merge)
+    }
+
+    #[test]
+    fn older_history_and_gaps_are_filled_in_time_order() {
+        let (thread, merge) = topped_up(
+            "13/01/2024, 10:00 - Anna: b\n13/01/2024, 10:05 - Anna: d\n",
+            "12/01/2024, 09:00 - Anna: a\n13/01/2024, 10:00 - Anna: b\n\
+             13/01/2024, 10:02 - Anna: c\n13/01/2024, 10:05 - Anna: d\n",
+        );
+        assert_eq!((merge.messages.len(), merge.already), (2, 2));
+        assert_eq!(thread, ["a", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn a_later_export_with_media_adds_the_files_once() {
+        let (_, merge) = topped_up(
+            "13/01/2024, 10:00 - Anna: <Media omitted>\n13/01/2024, 10:00 - Anna: hi\n",
+            "13/01/2024, 10:00 - Anna: IMG-1.jpg (file attached)\n\
+             13/01/2024, 10:00 - Anna: hi\n",
+        );
+        assert_eq!((merge.messages.len(), merge.already), (1, 1));
+        let update = &merge.messages[0];
+        assert_eq!((update.replaces, update.media.len()), (Some(1), 1));
+
+        let with = "13/01/2024, 10:00 - Anna: IMG-1.jpg (file attached)\n";
+        let (_, again) = topped_up(with, "13/01/2024, 10:00 - Anna: <Media omitted>\n");
+        assert_eq!((again.messages.len(), again.already), (0, 1));
+    }
+
+    #[test]
+    fn an_edit_replaces_and_a_deletion_keeps_the_original() {
+        let first = "13/01/2024, 10:00 - Anna: se you\n13/01/2024, 10:01 - Anna: secret\n\
+                     13/01/2024, 10:02 - Anna: bye\n";
+        let later = "13/01/2024, 10:00 - Anna: see you <This message was edited>\n\
+                     13/01/2024, 10:01 - Anna: This message was deleted\n\
+                     13/01/2024, 10:02 - Anna: bye\n";
+        let (thread, merge) = topped_up(first, later);
+        assert_eq!(thread, ["see you", "secret", "bye"]);
+        assert_eq!((merge.messages.len(), merge.already), (1, 2));
+
+        let (thread, merge) = topped_up(later, first);
+        assert_eq!(thread, ["see you", "secret", "bye"]);
+        assert_eq!((merge.messages.len(), merge.already), (1, 2));
+    }
+
+    #[test]
+    fn someone_renamed_in_the_source_app_is_still_the_same_person() {
+        let group = "13/01/2024, 10:00 - Anna: lunch?\n13/01/2024, 10:01 - Anna: today\n\
+                     13/01/2024, 10:02 - Bo: yes\n13/01/2024, 10:03 - Cy: no\n";
+        let (_, merge) = topped_up(group, &group.replace("Anna:", "Anna Smith:"));
+        assert_eq!((merge.messages.len(), merge.participants.len()), (0, 3));
+
+        let pair = "13/01/2024, 10:00 - Me: a\n13/01/2024, 10:01 - Bo: b\n";
+        let later = "14/01/2024, 10:00 - Me: c\n14/01/2024, 10:01 - Robert: d\n";
+        let (_, merge) = topped_up(pair, later);
+        assert_eq!(merge.participants.len(), 2);
+        assert_eq!(merge.messages[1].from.as_deref(), Some("p2"));
     }
 
     #[test]

@@ -225,6 +225,7 @@ async fn plan_chat(
     model: &VaultModel,
     chat: usize,
     incoming: CoreImportedChat,
+    media: &Media,
 ) -> Result<ChatPlan, VaultError> {
     let choice = &record.request.chats[chat];
     let target = record.target(chat);
@@ -232,6 +233,12 @@ async fn plan_chat(
         None => None,
         Some(id) => match model.get(id).map(|entry| &entry.item) {
             Some(Item::ChatConversation(found)) if !crate::trash::hidden(model).contains(id) => {
+                // Formats write times differently, so messages would not match.
+                if found.source.format != incoming.format {
+                    return Err(VaultError::File(
+                        "that conversation came from a different kind of export".into(),
+                    ));
+                }
                 Some(found)
             }
             _ => {
@@ -247,18 +254,21 @@ async fn plan_chat(
         .into_iter()
         .filter(|part| !own.contains(&part.id))
         .collect();
-    let newest = match before.last() {
-        Some(part) => {
-            let transcript = part.transcript.as_ref().ok_or_else(|| {
-                VaultError::File("the archived messages cannot be read on this device".into())
-            })?;
-            context.reader.transcript(transcript).await?.to_vec()
-        }
-        None => Vec::new(),
-    };
-    let first_index = before.last().map_or(0, |part| part.index + 1);
+    let mut archived = Vec::new();
+    for part in &before {
+        let transcript = part.transcript.as_ref().ok_or_else(|| {
+            VaultError::File("the archived messages cannot be read on this device".into())
+        })?;
+        archived.extend(context.reader.transcript(transcript).await?.iter().cloned());
+    }
+    let first_index = before.iter().map(|part| part.index + 1).max().unwrap_or(0);
 
-    let incoming = with_choices(incoming, choice);
+    let mut incoming = with_choices(incoming, choice);
+    // A file the export only mentions must not count as one to add to an
+    // archived message. The message stays marked as having had one.
+    for message in &mut incoming.messages {
+        message.media.retain(|name| media.holds(name));
+    }
     let (format, key) = (incoming.format.clone(), incoming.key.clone());
     let title = choice
         .title
@@ -266,7 +276,7 @@ async fn plan_chat(
         .filter(|title| !title.trim().is_empty())
         .unwrap_or_else(|| incoming.title.clone());
     let participants = existing.map_or(&[][..], |found| &found.participants);
-    let merge = chat_import_merge(participants, &newest, incoming);
+    let merge = chat_import_merge(participants, &archived, incoming);
     let mut parts = Vec::new();
     let mut start = 0;
     for size in chat_split_parts(&merge.messages) {
@@ -472,7 +482,7 @@ pub(crate) async fn run(
             .position(|found| found.key == choice.key)
             .ok_or_else(|| VaultError::File("the export no longer holds that chat".into()))?;
         let incoming = export.import.chats.swap_remove(at);
-        let plan = plan_chat(&context, &record, &model, chat, incoming).await?;
+        let plan = plan_chat(&context, &record, &model, chat, incoming, &export.media).await?;
         if !plan.messages.is_empty() {
             plans.push(plan);
         }
@@ -614,8 +624,8 @@ pub(crate) async fn run(
             let draft = CoreChatPartDraft {
                 conversation_id: plan.target.clone(),
                 index: plan.first_index + index as u32,
-                first_at: messages.first().map(|m| m.at.clone()),
-                last_at: messages.last().map(|m| m.at.clone()),
+                first_at: messages.iter().map(|m| &m.at).min().cloned(),
+                last_at: messages.iter().map(|m| &m.at).max().cloned(),
                 message_count: messages.len() as u32,
                 transcript: attachment_entry(
                     &transcript,
@@ -687,9 +697,15 @@ async fn finish_chat(
             }
         }
         draft.source.imported_at.push(stamp);
-        draft.message_count = draft
-            .message_count
-            .saturating_add(plan.messages.len() as u32);
+        // The chat may have been renamed in its app, and the next export should
+        // find this conversation by itself.
+        draft.source.key = plan.key.clone();
+        let added = plan
+            .messages
+            .iter()
+            .filter(|m| m.replaces.is_none())
+            .count();
+        draft.message_count = draft.message_count.saturating_add(added as u32);
         let files: usize = part_ids
             .iter()
             .filter_map(|id| match ctx.model.get(id).map(|entry| &entry.item) {
@@ -698,18 +714,25 @@ async fn finish_chat(
             })
             .sum();
         draft.media_count = draft.media_count.saturating_add(files as u32);
-        if draft.first_at.is_none() {
-            draft.first_at = plan.messages.first().map(|m| m.at.clone());
-        }
-        draft.last_at = plan.messages.last().map(|m| m.at.clone());
+        let times = || plan.messages.iter().map(|m| &m.at);
+        draft.first_at = draft
+            .first_at
+            .take()
+            .into_iter()
+            .chain(times().cloned())
+            .min();
+        let before = draft.last_at.take();
+        // Older history leaves the list's preview as it was.
         if let Some(last) = plan
             .messages
             .iter()
-            .rev()
-            .find(|m| m.kind != CoreChatMessageKind::System)
+            .filter(|m| m.kind != CoreChatMessageKind::System)
+            .max_by(|a, b| a.at.cmp(&b.at))
+            .filter(|m| before.as_ref().is_none_or(|end| &m.at >= end))
         {
             draft.last_preview = Some(last.text.clone());
         }
+        draft.last_at = before.into_iter().chain(times().cloned()).max();
         Ok(vec![ctx.editor.chat_conversation(&plan.target, &draft)?])
     })
     .await

@@ -6,7 +6,7 @@
 //! so downloaded history reads offline.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use sealbook_client::{file_part, verify_download, LocalState, SealbookClient, UploadedAttachment};
 use sealbook_core::{
-    chat_transcript_parse, CoreChatConversation, CoreChatMessage, CoreChatMessageKind,
-    CoreChatPart, CoreNoteAttachment, CHAT_PART_MAX_TRANSCRIPT_BYTES,
+    chat_thread_order, chat_transcript_parse, CoreChatConversation, CoreChatMessage,
+    CoreChatMessageKind, CoreChatPart, CoreNoteAttachment, CHAT_PART_MAX_TRANSCRIPT_BYTES,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -159,6 +159,8 @@ pub(crate) async fn search(
     }
     for chat in shown(model, only) {
         let mut missed = false;
+        let first = found.hits.len();
+        let mut superseded = HashSet::new();
         for part in model.chat_parts_of(&chat.id).into_iter().rev() {
             // Reading from the cache never waits, and the vault shares this
             // thread.
@@ -175,13 +177,14 @@ pub(crate) async fn search(
                 missed = true;
                 continue;
             };
+            superseded.extend(messages.iter().filter_map(|m| m.replaces));
             for message in messages.iter().rev() {
                 let Some(snippet) = snippet(&message.text, &needle) else {
                     continue;
                 };
                 if found.hits.len() >= MAX_HITS {
                     found.truncated = true;
-                    return found;
+                    break;
                 }
                 found.hits.push(ChatHit {
                     conversation_id: chat.id.clone(),
@@ -193,8 +196,15 @@ pub(crate) async fn search(
                 });
             }
         }
+        let mut hits: Vec<ChatHit> = found.hits.split_off(first);
+        hits.retain(|hit| !superseded.contains(&hit.seq));
+        hits.sort_by(|a, b| b.at.cmp(&a.at).then(b.seq.cmp(&a.seq)));
+        found.hits.append(&mut hits);
         if missed {
             found.unsearched.push(chat.id.clone());
+        }
+        if found.truncated {
+            break;
         }
     }
     found
@@ -401,7 +411,7 @@ async fn write_export(
         ExportFormat::Json => "messages.json",
     };
     let mut file = fs::File::create(folder.join(name)).map_err(io)?;
-    file.write_all(render(chat, &messages, &files, format).as_bytes())
+    file.write_all(render(chat, &chat_thread_order(messages), &files, format).as_bytes())
         .map_err(io)?;
     file.sync_all().map_err(io)
 }

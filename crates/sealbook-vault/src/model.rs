@@ -297,7 +297,8 @@ impl VaultModel {
             .chat_parts()
             .filter(|part| part.conversation_id == conversation_id)
             .collect();
-        parts.sort_by(|a, b| (a.index, &a.first_at, &a.id).cmp(&(b.index, &b.first_at, &b.id)));
+        // By time, not by index: a later import can add older history.
+        parts.sort_by(|a, b| (&a.first_at, a.index, &a.id).cmp(&(&b.first_at, b.index, &b.id)));
         parts
     }
 

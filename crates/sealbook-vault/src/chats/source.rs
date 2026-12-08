@@ -49,7 +49,7 @@ pub struct ExportRead {
 /// or zip, an SMS Backup & Restore `.xml`, or a `.csv`. It can take a while and
 /// blocks, so call it away from the UI thread.
 pub fn read_export(path: &Path, options: &ReadOptions) -> Result<ExportRead, VaultError> {
-    let mut export = open(path, options)?;
+    let export = open(path, options)?;
     let (mut found, mut missing) = (HashSet::new(), HashSet::new());
     for name in export
         .import
@@ -123,7 +123,7 @@ fn storable(size: u64) -> bool {
 }
 
 impl Media {
-    fn holds(&mut self, name: &str) -> bool {
+    pub fn holds(&self, name: &str) -> bool {
         match self {
             Self::Sms { parts } => parts.get(name).is_some_and(|(_, size)| storable(*size)),
             _ => self.find(name).is_some(),

@@ -224,10 +224,10 @@ pub mod ffi {
     #[uniffi::export(name = "chat_import_merge")]
     pub fn chat_import_merge(
         existing: Vec<CoreChatParticipant>,
-        last_part: Vec<CoreChatMessage>,
+        archived: Vec<CoreChatMessage>,
         incoming: CoreImportedChat,
     ) -> CoreChatMerge {
-        super::chat_import_merge(&existing, &last_part, incoming)
+        super::chat_import_merge(&existing, &archived, incoming)
     }
 
     #[uniffi::export(name = "chat_split_parts")]
