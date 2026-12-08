@@ -87,8 +87,9 @@ pub(crate) struct StoredMedia {
 
 /// The file whose size and time say whether the export is still the same.
 fn main_file(path: &Path) -> PathBuf {
-    if path.is_dir() {
-        path.join("result.json")
+    let result = path.join("result.json");
+    if path.is_dir() && result.is_file() {
+        result
     } else {
         path.to_path_buf()
     }

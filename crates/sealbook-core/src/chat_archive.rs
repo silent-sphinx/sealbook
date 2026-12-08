@@ -290,6 +290,7 @@ impl CoreChatConversation {
             .or(match self.source.format.as_str() {
                 "whatsapp" => Some("whatsapp"),
                 "telegram" => Some("telegram"),
+                "instagram" => Some("instagram"),
                 "sms-backup" => Some("sms"),
                 _ => None,
             })

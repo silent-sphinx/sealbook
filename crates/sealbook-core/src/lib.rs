@@ -157,11 +157,12 @@ pub use chat_archive::{
     DEFAULT_CHAT_COLLECTION_NAME, UNTITLED_CHAT_COLLECTION_NAME, UNTITLED_CONVERSATION_TITLE,
 };
 pub use chat_import::{
-    chat_csv_headers, chat_csv_parse, chat_import_merge, chat_split_parts, sms_conversations,
-    telegram_parse, whatsapp_parse, whatsapp_title, CoreChatCsvMapping, CoreChatImport,
-    CoreChatMerge, CoreImportedChat, CoreSmsMedia, CoreSmsMessage, SmsReader,
-    CHAT_IMPORT_MAX_BYTES, CHAT_IMPORT_MAX_MESSAGES, CHAT_IMPORT_MAX_PARTICIPANTS,
-    CHAT_IMPORT_MAX_TEXT_BYTES, FORMAT_CSV, FORMAT_SMS_BACKUP, FORMAT_TELEGRAM, FORMAT_WHATSAPP,
+    chat_csv_headers, chat_csv_parse, chat_import_merge, chat_split_parts, instagram_parse,
+    sms_conversations, telegram_parse, whatsapp_parse, whatsapp_title, CoreChatCsvMapping,
+    CoreChatImport, CoreChatMerge, CoreImportedChat, CoreInstagramThread, CoreSmsMedia,
+    CoreSmsMessage, SmsReader, CHAT_IMPORT_MAX_BYTES, CHAT_IMPORT_MAX_MESSAGES,
+    CHAT_IMPORT_MAX_PARTICIPANTS, CHAT_IMPORT_MAX_TEXT_BYTES, FORMAT_CSV, FORMAT_INSTAGRAM,
+    FORMAT_SMS_BACKUP, FORMAT_TELEGRAM, FORMAT_WHATSAPP,
 };
 pub use contact_match::{chat_contact_matches, CoreContactMatch};
 pub use contact_profile::{

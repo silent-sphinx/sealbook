@@ -5,6 +5,7 @@
 //! uploads the bytes and swaps each name for its attachment id.
 
 mod csv;
+mod instagram;
 mod merge;
 mod sms_backup;
 mod stamp;
@@ -18,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::{CoreChatMessage, CoreChatParticipant, CoreError};
 
 pub use self::csv::{chat_csv_headers, chat_csv_parse, CoreChatCsvMapping};
+pub use instagram::{instagram_parse, CoreInstagramThread};
 pub use merge::{chat_import_merge, chat_split_parts, CoreChatMerge};
 pub use sms_backup::{sms_conversations, CoreSmsMedia, CoreSmsMessage, SmsReader};
 pub use telegram::telegram_parse;
@@ -32,6 +34,7 @@ const CUT_MARKER: &str = " [cut]";
 
 pub const FORMAT_WHATSAPP: &str = "whatsapp";
 pub const FORMAT_TELEGRAM: &str = "telegram";
+pub const FORMAT_INSTAGRAM: &str = "instagram";
 pub const FORMAT_SMS_BACKUP: &str = "sms-backup";
 pub const FORMAT_CSV: &str = "csv";
 
@@ -199,6 +202,14 @@ pub mod ffi {
     #[uniffi::export(name = "telegram_parse")]
     pub fn telegram_parse(json: String) -> Result<CoreChatImport, CoreError> {
         super::telegram_parse(&json)
+    }
+
+    #[uniffi::export(name = "instagram_parse")]
+    pub fn instagram_parse(
+        threads: Vec<CoreInstagramThread>,
+        profile: Option<String>,
+    ) -> Result<CoreChatImport, CoreError> {
+        super::instagram_parse(&threads, profile.as_deref())
     }
 
     #[uniffi::export(name = "chat_csv_headers")]

@@ -11,9 +11,9 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use sealbook_core::{
-    chat_csv_headers, chat_csv_parse, sms_conversations, telegram_parse, whatsapp_parse,
-    whatsapp_title, CoreChatCsvMapping, CoreChatImport, CoreSmsMessage, SmsReader,
-    CHAT_IMPORT_MAX_BYTES, CHAT_IMPORT_MAX_MESSAGES,
+    chat_csv_headers, chat_csv_parse, instagram_parse, sms_conversations, telegram_parse,
+    whatsapp_parse, whatsapp_title, CoreChatCsvMapping, CoreChatImport, CoreInstagramThread,
+    CoreSmsMessage, SmsReader, CHAT_IMPORT_MAX_BYTES, CHAT_IMPORT_MAX_MESSAGES,
 };
 use sealbook_protocol::MAX_ATTACHMENT_SIZE;
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,14 @@ use crate::VaultError;
 const MAX_ZIP_ENTRIES: usize = 100_000;
 const MAX_ZIP_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const READ_BLOCK: usize = 1024 * 1024;
+/// How far below a chosen folder Instagram's thread files are looked for, and
+/// how many entries the search may visit.
+const INSTAGRAM_MAX_DEPTH: usize = 6;
+const INSTAGRAM_MAX_VISITS: usize = 200_000;
+const INSTAGRAM_PROFILE: [&str; 2] = [
+    "personal_information/personal_information/personal_information.json",
+    "personal_information/personal_information.json",
+];
 
 /// What the person has to say about a file that does not say it itself.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -46,7 +54,8 @@ pub struct ExportRead {
 }
 
 /// Reads `path`: a WhatsApp `.txt` or `.zip`, a Telegram `result.json`, folder
-/// or zip, an SMS Backup & Restore `.xml`, or a `.csv`. It can take a while and
+/// or zip, an Instagram JSON export as a zip, a folder or one thread's
+/// `message_N.json`, an SMS Backup & Restore `.xml`, or a `.csv`. It can take a while and
 /// blocks, so call it away from the UI thread.
 pub fn read_export(path: &Path, options: &ReadOptions) -> Result<ExportRead, VaultError> {
     let export = open(path, options)?;
@@ -81,7 +90,8 @@ pub(super) struct Export {
 /// Where the files an export names are held.
 pub(super) enum Media {
     None,
-    /// Beside the export. `nested` allows the subfolders Telegram uses.
+    /// Beside the export. `nested` allows the subfolders Telegram and
+    /// Instagram use.
     Folder {
         root: PathBuf,
         nested: bool,
@@ -222,10 +232,10 @@ pub(super) fn open(path: &Path, options: &ReadOptions) -> Result<Export, VaultEr
     let meta = fs::metadata(path).map_err(unreadable)?;
     if meta.is_dir() {
         let result = path.join("result.json");
-        if !result.is_file() {
-            return Err(refused("the folder has no result.json"));
+        if result.is_file() {
+            return telegram(&result);
         }
-        return telegram(&result);
+        return instagram_folder(path);
     }
     let extension = path
         .extension()
@@ -233,6 +243,12 @@ pub(super) fn open(path: &Path, options: &ReadOptions) -> Result<Export, VaultEr
         .unwrap_or_default();
     match extension.as_str() {
         "zip" => zipped(path, options),
+        "json" if is_instagram_part(&file_name(path)) => {
+            let parent = path
+                .parent()
+                .ok_or_else(|| refused("the file has no folder"))?;
+            instagram_folder(parent)
+        }
         "json" => telegram(path),
         "txt" => Ok(Export {
             import: whatsapp_parse(&text_file(path)?, &file_name(path), options.day_first)?,
@@ -303,6 +319,11 @@ fn zipped(path: &Path, options: &ReadOptions) -> Result<Export, VaultError> {
             .cloned()
     };
     let telegram_json = shallowest(&|name| name == "result.json");
+    if telegram_json.is_none() {
+        if let Some(import) = instagram_zip(path, &mut archive, &entries)? {
+            return Ok(import);
+        }
+    }
     let chat_text = shallowest(&|name| name == "_chat.txt" || whatsapp_title(name).is_some())
         .or_else(|| shallowest(&|name| name.ends_with(".txt")));
     let Some(main) = telegram_json.clone().or(chat_text) else {
@@ -334,6 +355,191 @@ fn zipped(path: &Path, options: &ReadOptions) -> Result<Export, VaultError> {
         },
         csv: None,
     })
+}
+
+/// A thread's `box/thread` folder and the names of its files.
+type ThreadFiles = (String, Vec<String>);
+
+/// `message_N.json`, the files Instagram splits a thread into.
+fn is_instagram_part(name: &str) -> bool {
+    name.strip_prefix("message_")
+        .and_then(|rest| rest.strip_suffix(".json"))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Reads one more JSON file of an export, held with the others it has read
+/// to the size one export may be.
+fn read_budgeted(source: impl Read, used: &mut usize) -> Result<String, VaultError> {
+    let left = CHAT_IMPORT_MAX_BYTES.saturating_sub(*used);
+    let mut bytes = Vec::new();
+    source
+        .take(left as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() > left {
+        return Err(refused("the export is too large"));
+    }
+    *used += bytes.len();
+    String::from_utf8(bytes).map_err(|_| refused("the export is not UTF-8 text"))
+}
+
+/// The threads under one `messages` folder, keyed by `box/thread`, each with
+/// the `message_N.json` files that make it up. Takes the paths of every such
+/// file, as parts below the export's top, and keeps only those under the
+/// shallowest `messages` folder, so a file someone sent cannot pose as one.
+fn instagram_threads(parts: Vec<Vec<String>>) -> Option<(Vec<String>, Vec<ThreadFiles>)> {
+    let root_of = |path: &[String]| path[..path.len() - 3].to_vec();
+    let root = parts
+        .iter()
+        .filter(|path| path.len() >= 3)
+        .map(|path| root_of(path))
+        .min_by_key(|root| (root.len(), root.join("/")))?;
+    let mut threads: Vec<ThreadFiles> = Vec::new();
+    for path in parts {
+        if path.len() < 3 || root_of(&path) != root {
+            continue;
+        }
+        let n = path.len();
+        let folder = format!("{}/{}", path[n - 3], path[n - 2]);
+        match threads.iter_mut().find(|(name, _)| *name == folder) {
+            Some((_, files)) => files.push(path[n - 1].clone()),
+            None => threads.push((folder, vec![path[n - 1].clone()])),
+        }
+    }
+    threads.sort();
+    Some((root, threads))
+}
+
+/// An Instagram export as a folder: the download itself, its `messages`
+/// folder, a box such as `inbox`, or one thread's folder.
+fn instagram_folder(dir: &Path) -> Result<Export, VaultError> {
+    let none = || refused("the folder holds no chat export");
+    let top = dir.canonicalize().map_err(unreadable)?;
+    let mut found: Vec<Vec<String>> = Vec::new();
+    let mut visits = 0;
+    let mut pending = vec![(top.clone(), Vec::<String>::new())];
+    while let Some((folder, below)) = pending.pop() {
+        for entry in fs::read_dir(&folder).map_err(unreadable)? {
+            visits += 1;
+            if visits > INSTAGRAM_MAX_VISITS {
+                return Err(refused("the folder holds too many files"));
+            }
+            let entry = entry.map_err(unreadable)?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            // Links are not followed, so the search stays inside the folder.
+            let kind = entry.file_type().map_err(unreadable)?;
+            let mut path = below.clone();
+            path.push(name.clone());
+            if kind.is_dir() && path.len() < INSTAGRAM_MAX_DEPTH && !name.starts_with('.') {
+                pending.push((entry.path(), path));
+            } else if kind.is_file() && is_instagram_part(&name) {
+                found.push(path);
+            }
+        }
+    }
+    // A thread or box chosen on its own still has its box and `messages`
+    // folder above it, which names are read against.
+    let lift = found.iter().map(Vec::len).min().ok_or_else(none)?;
+    let lift = 3usize.saturating_sub(lift);
+    let mut base = top.clone();
+    let mut above: Vec<String> = Vec::new();
+    for _ in 0..lift {
+        above.insert(0, file_name(&base));
+        base = base.parent().ok_or_else(none)?.to_path_buf();
+    }
+    let found = found
+        .into_iter()
+        .map(|path| above.iter().cloned().chain(path).collect())
+        .collect();
+    let (root, threads) = instagram_threads(found).ok_or_else(none)?;
+    let messages = root.iter().fold(base, |path, part| path.join(part));
+
+    let mut used = 0;
+    let mut read = Vec::new();
+    for (folder, files) in threads {
+        let mut texts = Vec::new();
+        for file in files {
+            let file = fs::File::open(messages.join(&folder).join(file)).map_err(unreadable)?;
+            texts.push(read_budgeted(file, &mut used)?);
+        }
+        read.push(CoreInstagramThread {
+            folder,
+            files: texts,
+        });
+    }
+    let profile = messages
+        .ancestors()
+        .skip(1)
+        .take(2)
+        .flat_map(|base| INSTAGRAM_PROFILE.iter().map(move |at| base.join(at)))
+        .find(|path| path.is_file())
+        .map(|path| text_file(&path))
+        .transpose()?;
+    Ok(Export {
+        import: instagram_parse(&read, profile.as_deref())?,
+        media: Media::Folder {
+            root: messages.canonicalize().map_err(unreadable)?,
+            nested: true,
+        },
+        csv: None,
+    })
+}
+
+/// An Instagram export as the zip it is downloaded in, or `None` for any
+/// other zip.
+fn instagram_zip(
+    path: &Path,
+    archive: &mut ZipArchive<fs::File>,
+    entries: &HashMap<String, ZipEntry>,
+) -> Result<Option<Export>, VaultError> {
+    let parts = entries
+        .keys()
+        .filter(|name| is_instagram_part(name.rsplit('/').next().unwrap_or(name)))
+        .map(|name| name.split('/').map(str::to_string).collect())
+        .collect();
+    let Some((root, threads)) = instagram_threads(parts) else {
+        return Ok(None);
+    };
+    let prefix: String = root.iter().map(|part| format!("{part}/")).collect();
+    let mut used = 0;
+    let mut read = Vec::new();
+    for (folder, files) in threads {
+        let mut texts = Vec::new();
+        for file in files {
+            let index = entries[&format!("{prefix}{folder}/{file}")].index;
+            let entry = archive.by_index(index).map_err(unreadable)?;
+            texts.push(read_budgeted(entry, &mut used)?);
+        }
+        read.push(CoreInstagramThread {
+            folder,
+            files: texts,
+        });
+    }
+    // The profile sits beside `messages` or one folder above it.
+    let profile_at = (1..=2)
+        .filter_map(|up| root.len().checked_sub(up))
+        .map(|keep| -> String { root[..keep].iter().map(|part| format!("{part}/")).collect() })
+        .flat_map(|base| {
+            INSTAGRAM_PROFILE
+                .iter()
+                .map(move |at| format!("{base}{at}"))
+        })
+        .find(|name| entries.contains_key(name));
+    let profile = match profile_at {
+        Some(name) => Some(read_text(
+            archive.by_index(entries[&name].index).map_err(unreadable)?,
+        )?),
+        None => None,
+    };
+    Ok(Some(Export {
+        import: instagram_parse(&read, profile.as_deref())?,
+        media: Media::Zip {
+            path: path.to_path_buf(),
+            prefix,
+            entries: entries.clone(),
+        },
+        csv: None,
+    }))
 }
 
 /// Streams an SMS backup, handing each message to `each`.
@@ -570,6 +776,87 @@ mod tests {
             }
         };
         assert!(error.to_string().contains("larger than it says"));
+    }
+
+    const INSTAGRAM_THREAD: &[u8] = br#"{"participants":[{"name":"Anna"},{"name":"Sam"}],"title":"Anna","thread_path":"inbox/anna_1","messages":[
+        {"sender_name":"Anna","timestamp_ms":2000,"photos":[{"uri":"your_instagram_activity/messages/inbox/anna_1/photos/a.jpg"}]},
+        {"sender_name":"Sam","timestamp_ms":1000,"photos":[{"uri":"your_instagram_activity/messages/inbox/anna_1/../../../../secret.txt"}]}]}"#;
+    const INSTAGRAM_OLDER: &[u8] = br#"{"participants":[],"messages":[
+        {"sender_name":"Sam","timestamp_ms":500,"content":"hi"}]}"#;
+    const INSTAGRAM_PROFILE_JSON: &[u8] =
+        br#"{"profile_user":[{"string_map_data":{"Name":{"value":"Sam"}}}]}"#;
+
+    #[test]
+    fn an_instagram_download_is_read_from_its_zip() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("instagram-sam-2026-12-01.zip");
+        let top = "your_instagram_activity/messages";
+        zip_of(
+            &path,
+            &[
+                (
+                    &format!("{top}/inbox/anna_1/message_1.json"),
+                    INSTAGRAM_THREAD,
+                ),
+                (
+                    &format!("{top}/inbox/anna_1/message_2.json"),
+                    INSTAGRAM_OLDER,
+                ),
+                (&format!("{top}/inbox/anna_1/photos/a.jpg"), b"picture"),
+                (
+                    "personal_information/personal_information/personal_information.json",
+                    INSTAGRAM_PROFILE_JSON,
+                ),
+                ("notes/message_1.json", b"not a thread"),
+            ],
+        );
+        let export = open(&path, &ReadOptions::default()).unwrap();
+        let chat = &export.import.chats[0];
+        assert_eq!(
+            (chat.format.as_str(), chat.key.as_str()),
+            ("instagram", "anna_1")
+        );
+        assert_eq!(chat.messages.len(), 3);
+        assert!(chat
+            .participants
+            .iter()
+            .any(|p| p.name == "Sam" && p.is_self));
+        assert!(export.media.find("inbox/anna_1/photos/a.jpg").is_some());
+        let read = read_export(&path, &ReadOptions::default()).unwrap();
+        assert_eq!((read.media_found, read.media_missing), (1, 1));
+    }
+
+    #[test]
+    fn an_instagram_folder_is_read_from_any_level() {
+        let root = tempfile::tempdir().unwrap();
+        let export = root.path().join("instagram-sam");
+        let thread = export.join("your_instagram_activity/messages/inbox/anna_1");
+        fs::create_dir_all(thread.join("photos")).unwrap();
+        fs::write(thread.join("message_1.json"), INSTAGRAM_THREAD).unwrap();
+        fs::write(thread.join("message_2.json"), INSTAGRAM_OLDER).unwrap();
+        fs::write(thread.join("photos/a.jpg"), b"picture").unwrap();
+        fs::write(root.path().join("secret.txt"), b"secret").unwrap();
+
+        for chosen in [
+            export.clone(),
+            thread.clone(),
+            thread.join("message_2.json"),
+        ] {
+            let read = read_export(&chosen, &ReadOptions::default()).unwrap();
+            assert_eq!(read.import.chats.len(), 1, "{chosen:?}");
+            assert_eq!(read.import.chats[0].messages.len(), 3, "{chosen:?}");
+            assert_eq!((read.media_found, read.media_missing), (1, 1), "{chosen:?}");
+        }
+        let renamed = root.path().join("Chats/Anna and me");
+        fs::create_dir_all(renamed.parent().unwrap()).unwrap();
+        fs::rename(&thread, &renamed).unwrap();
+        let read = read_export(&renamed, &ReadOptions::default()).unwrap();
+        assert_eq!(read.import.chats[0].key, "anna_1");
+        assert_eq!((read.media_found, read.media_missing), (1, 1));
+
+        let empty = root.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        assert!(read_export(&empty, &ReadOptions::default()).is_err());
     }
 
     #[test]
