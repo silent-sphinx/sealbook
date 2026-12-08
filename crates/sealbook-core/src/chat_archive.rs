@@ -98,6 +98,7 @@ pub const CHAT_COLLECTION_KEYS: &[&str] = &[
     "name",
     "parentId",
     "color",
+    "archived",
     "createdAt",
     "updatedAt",
 ];
@@ -168,6 +169,9 @@ pub struct CoreChatCollectionDraft {
     pub parent_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// Put away with everything under it, out of the conversation list.
+    #[serde(default)]
+    pub archived: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw: Option<String>,
 }
@@ -182,6 +186,8 @@ pub struct CoreChatCollection {
     pub parent_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -198,6 +204,7 @@ impl CoreChatCollection {
             name: self.name.clone(),
             parent_id: self.parent_id.clone(),
             color: self.color.clone(),
+            archived: self.archived,
             raw: Some(self.raw.clone()),
         }
     }
@@ -621,6 +628,7 @@ pub fn chat_collection_parse(id: &str, raw: &str) -> CoreChatCollection {
         name: trimmed(&object, "name").unwrap_or_else(|| untitled.into()),
         parent_id: trimmed(&object, "parentId").filter(|_| !default),
         color: trimmed(&object, "color"),
+        archived: !default && object.get("archived").and_then(Value::as_bool) == Some(true),
         created_at: trimmed(&object, "createdAt"),
         updated_at: trimmed(&object, "updatedAt"),
         trashed_at: crate::trash::stored_trashed_at(CorePayloadKind::ChatCollection, &object)
@@ -644,6 +652,9 @@ pub fn chat_collection_write(
         if let Some(value) = present(value.as_deref()) {
             fields.insert(key.into(), json!(value));
         }
+    }
+    if draft.archived {
+        fields.insert("archived".into(), json!(true));
     }
     stamp(&mut fields, draft.raw.as_deref(), now);
     Ok(write_payload(
@@ -956,6 +967,24 @@ mod tests {
         assert_eq!(value(" \t "), None);
         let long = value(&"é".repeat(100)).unwrap();
         assert_eq!(long.chars().count(), CHAT_PLATFORM_MAX_CHARS);
+    }
+
+    #[test]
+    fn a_collection_is_archived_only_when_written_so_and_never_the_default() {
+        let mut draft = CoreChatCollectionDraft {
+            name: "Old".into(),
+            ..Default::default()
+        };
+        let written = chat_collection_write(&draft, NOW).unwrap();
+        assert!(!written.contains("archived"));
+        assert!(!chat_collection_parse("c", &written).archived);
+
+        draft.archived = true;
+        let written = chat_collection_write(&draft, NOW).unwrap();
+        let read = chat_collection_parse("c", &written);
+        assert!(read.archived);
+        assert!(read.draft().archived);
+        assert!(!chat_collection_parse(&default_chat_collection_id(), &written).archived);
     }
 
     #[test]

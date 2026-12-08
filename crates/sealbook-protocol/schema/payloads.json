@@ -908,6 +908,10 @@
         "@type": {
           "const": "ChatCollection"
         },
+        "archived": {
+          "description": "Written only when true. Covers the collections under it.",
+          "type": "boolean"
+        },
         "color": {
           "description": "An accent key or a CSS colour.",
           "type": "string"

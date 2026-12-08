@@ -399,6 +399,7 @@ fn chat_collection() -> Value {
             "name": string(),
             "parentId": id("The collection this one sits under. Absent at the top level."),
             "color": text("An accent key or a CSS colour."),
+            "archived": { "type": "boolean", "description": "Written only when true. Covers the collections under it." },
             "createdAt": timestamp(),
             "updatedAt": timestamp(),
         }),
