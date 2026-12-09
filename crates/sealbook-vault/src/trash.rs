@@ -13,14 +13,76 @@ use sealbook_core::{
 };
 
 use crate::edits::Editor;
-use crate::model::VaultModel;
+use crate::model::{Entry, Item, VaultModel};
 
 /// The nodes for every item of a kind the trash holds.
 pub fn nodes(model: &VaultModel) -> Vec<TrashNode> {
-    model
-        .entries()
-        .filter_map(|entry| trash_node(&entry.id, entry.kind, &entry.raw))
-        .collect()
+    model.entries().filter_map(entry_node).collect()
+}
+
+/// The node for an entry, read off the record the model already parsed.
+fn entry_node(entry: &Entry) -> Option<TrashNode> {
+    let (parent_id, container_id, trashed_at) = match &entry.item {
+        Item::Contact(contact) => (
+            None,
+            Some(contact.address_book_id.clone()),
+            contact.trashed_at.clone(),
+        ),
+        Item::AddressBook(book) => (None, None, book.trashed_at.clone()),
+        Item::Calendar(calendar) => (None, None, calendar.trashed_at.clone()),
+        Item::Event(event) => (None, event.calendar_id.clone(), event.trashed_at.clone()),
+        Item::Notebook(notebook) => (
+            notebook.parent_id.clone(),
+            None,
+            notebook.trashed_at.clone(),
+        ),
+        Item::Note(note) => (
+            note.parent_id.clone(),
+            Some(note.notebook_id.clone()),
+            note.trashed_at.clone(),
+        ),
+        Item::TaskList(list) => (list.parent_id.clone(), None, list.trashed_at.clone()),
+        Item::Task(task) => (
+            task.parent_id.clone(),
+            Some(task.task_list_id.clone()),
+            task.trashed_at.clone(),
+        ),
+        Item::BookmarkCollection(collection) => (
+            collection.parent_id.clone(),
+            None,
+            collection.trashed_at.clone(),
+        ),
+        Item::Bookmark(bookmark) => (
+            None,
+            Some(bookmark.collection_id.clone()),
+            bookmark.trashed_at.clone(),
+        ),
+        Item::DriveFolder(folder) => (folder.parent_id.clone(), None, folder.trashed_at.clone()),
+        Item::DriveFile(file) => (None, Some(file.folder_id.clone()), file.trashed_at.clone()),
+        Item::ChatConversation(chat) => (
+            Some(chat.collection_id.clone()),
+            None,
+            chat.trashed_at.clone(),
+        ),
+        Item::ChatCollection(collection) => (
+            collection.parent_id.clone(),
+            None,
+            collection.trashed_at.clone(),
+        ),
+        Item::ChatPart(part) => (
+            None,
+            Some(part.conversation_id.clone()),
+            part.trashed_at.clone(),
+        ),
+        Item::Settings(_) | Item::DeviceLabel(_) => return None,
+    };
+    Some(TrashNode {
+        id: entry.id.clone(),
+        kind: entry.kind,
+        parent_id,
+        container_id,
+        trashed_at,
+    })
 }
 
 /// What the trash lists: the items trashed on their own, newest rules from core.
@@ -301,5 +363,25 @@ mod tests {
         let editor = Editor::new(&vault, NOW);
         assert!(trash(&editor, &model, &new_id(), NOW).unwrap().is_none());
         assert!(restore(&editor, &model, &new_id()).unwrap().is_none());
+    }
+
+    #[test]
+    fn nodes_read_from_the_parsed_item_match_parsing_the_raw_payload() {
+        let (parent, child) = (new_id(), new_id());
+        let (mut model, vault) = model_with(&[(&parent, "Parent"), (&child, "Child")]);
+        let editor = Editor::new(&vault, LATER);
+        let write = trash(&editor, &model, &parent, LATER).unwrap().unwrap();
+        let outbox = outbox_push(&Outbox::default(), write);
+        model.update(&vault, &outbox, std::slice::from_ref(&parent), false);
+
+        let from_items = nodes(&model);
+        assert_eq!(from_items.len(), 2);
+        for entry in model.entries() {
+            let expected = trash_node(&entry.id, entry.kind, &entry.raw);
+            assert_eq!(
+                from_items.iter().find(|node| node.id == entry.id),
+                expected.as_ref()
+            );
+        }
     }
 }
