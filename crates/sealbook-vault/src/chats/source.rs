@@ -302,7 +302,7 @@ fn zipped(path: &Path, options: &ReadOptions) -> Result<Export, VaultError> {
             return Err(refused("the zip unpacks to too much"));
         }
         entries.insert(
-            entry.name().to_string(),
+            entry.name().map_err(unreadable)?.into_owned(),
             ZipEntry {
                 index,
                 size: entry.size(),
