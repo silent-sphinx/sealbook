@@ -53,7 +53,6 @@ pub const PAIR_DESCRIPTION_MAX: usize = 64;
 /// Typed rather than free text because each of these is something to tell the
 /// user about, and each host has its own wording for it.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(tag = "refusal")]
 pub enum PairRefusal {
@@ -68,10 +67,7 @@ pub enum PairRefusal {
     )]
     KeyRotated { held: u64, roster: u64 },
     #[error("device {device} is already enrolled")]
-    AlreadyEnrolled {
-        #[cfg_attr(feature = "wasm", tsify(type = "string"))]
-        device: Uuid,
-    },
+    AlreadyEnrolled { device: Uuid },
     /// The new device's answer did not open: the code entered is not the one it
     /// shows, or the keys on offer are not the ones it holds. The code is spent.
     #[error("that code does not match the new device")]
@@ -83,7 +79,6 @@ pub enum PairRefusal {
 
 /// What the joining device holds once it has made its code.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PairStarted {
     /// The words to show, lowercase and space-separated.
@@ -99,18 +94,15 @@ pub struct PairStarted {
 
 /// What the joining device learns from the server's answer to its join.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PairJoined {
     /// What the joining device polls by. The server never shows it to anyone
     /// but the joining device and a device on the account.
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub pair_id: Uuid,
 }
 
 /// What a joining device does after a poll.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PairJoinPoll {
     /// The approving device has answered: run [`pair_confirm`] and post it,
@@ -126,7 +118,6 @@ pub enum PairJoinPoll {
 
 /// What an approving device does after a poll.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PairApprovePoll {
     /// The joining device has answered: run [`pair_preview`] on this body.
@@ -140,10 +131,8 @@ pub enum PairApprovePoll {
 /// The approving device's half of a pairing, kept from [`pair_respond`] to
 /// [`pair_approve`]. `keys` is secret: kept in memory only.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CorePairResponse {
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub pair_id: Uuid,
     /// What the approving device looks the pairing up by.
     pub nameplate: String,
@@ -158,7 +147,6 @@ pub struct CorePairResponse {
 
 /// The approving device's answer to a pairing: what to post, and what to keep.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PairResponded {
     pub response: CorePairResponse,
@@ -168,13 +156,11 @@ pub struct PairResponded {
 
 /// A joining device, as the approving device shows it before the user agrees.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CorePairPreview {
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub pair_id: Uuid,
     pub device: CoreDevice,
-    /// What the joining device says it is, such as "Firefox on macOS". Sealed
+    /// What the joining device says it is, such as "Desktop app on macOS". Sealed
     /// under the run's keys, so the server cannot change it, but chosen by
     /// whoever holds the code.
     pub description: String,
@@ -185,7 +171,6 @@ pub struct CorePairPreview {
 
 /// What an approval sends, and what it leaves this device pinned on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PairApproval {
     /// The approve request body, ready to post.
@@ -792,8 +777,8 @@ mod poll_tests {
     #[test]
     fn a_description_is_cleaned_before_it_is_shown() {
         assert_eq!(
-            clean_description("  Firefox\n on\u{7} macOS "),
-            "Firefox on macOS"
+            clean_description("  Desktop app\n on\u{7} macOS "),
+            "Desktop app on macOS"
         );
         assert_eq!(
             clean_description(&"x".repeat(200)).len(),

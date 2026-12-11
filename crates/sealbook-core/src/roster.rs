@@ -20,12 +20,9 @@ use crate::{CoreError, CoreSession, HttpRequest, HttpResponse, Method};
 /// Narrow on purpose: a host converts four fields rather than its whole stored
 /// format, and the transcript is base64 as all three already hold it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RosterContext {
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub collection_id: Uuid,
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub device_id: Uuid,
     /// 0 means unpinned.
     pub roster_seq: u64,
@@ -58,10 +55,8 @@ impl RosterContext {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreDevice {
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub device_id: Uuid,
     pub mldsa_pk: String,
     pub ed25519_pk: String,
@@ -72,13 +67,9 @@ pub struct CoreDevice {
 /// carries no device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CoreRosterSigner {
-    Device {
-        #[cfg_attr(feature = "wasm", tsify(type = "string"))]
-        device_id: Uuid,
-    },
+    Device { device_id: Uuid },
     Phrase,
 }
 
@@ -86,7 +77,6 @@ pub enum CoreRosterSigner {
 /// clients already hold them. The signature and MAC are not here: they are
 /// spent by the time this exists, and a host has no use for them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreRoster {
     pub roster_seq: u64,
@@ -98,7 +88,6 @@ pub struct CoreRoster {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreRosterPin {
     pub roster_seq: u64,
@@ -113,7 +102,6 @@ pub struct CoreRosterPin {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct VerifiedRoster {
     pub roster: CoreRoster,

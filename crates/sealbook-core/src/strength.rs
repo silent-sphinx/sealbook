@@ -11,7 +11,6 @@ use zxcvbn::Score;
 pub const MIN_SCORE: u8 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PasswordStrength {
     /// zxcvbn's score, 0 to 4.

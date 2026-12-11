@@ -27,12 +27,9 @@ use crate::{CoreDevice, CoreError, HttpRequest, HttpResponse, Method};
 
 /// Just what a manifest decision reads out of the persisted state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ManifestContext {
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub collection_id: Uuid,
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub device_id: Uuid,
     /// Highest sequence this device has accepted. 0 means none.
     pub manifest_seq: u64,
@@ -43,7 +40,6 @@ pub struct ManifestContext {
 /// The three numbers travel together everywhere: a read returns them, a write
 /// derives the next from them, and a signature covers them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ManifestPlan {
     pub manifest_seq: u64,
@@ -54,10 +50,8 @@ pub struct ManifestPlan {
 /// One object as the manifest commits to it, with the digest base64 as all
 /// three clients already hold it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreManifestEntry {
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub id: Uuid,
     pub revision: u64,
     pub tombstone: bool,
@@ -67,23 +61,19 @@ pub struct CoreManifestEntry {
 
 /// The key epoch and device a served manifest must be checked against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ManifestSigner {
     pub key_epoch: u64,
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub device_id: Uuid,
 }
 
 /// A manifest this device has signed, in the shape the server expects.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SignedManifest {
     pub plan: ManifestPlan,
     pub object_count: u64,
     pub digest: String,
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub device_id: Uuid,
     pub mldsa: String,
     pub ed25519: String,
@@ -96,7 +86,6 @@ pub struct SignedManifest {
 /// device just paired, recovered or reinstalled has seen none, so accepting the
 /// absence would let a server serve any subset of the vault.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ManifestOutcome {
     Signed {
@@ -112,7 +101,6 @@ pub enum ManifestOutcome {
 /// [`manifest_apply`] folds the write in and says what the next manifest must
 /// commit to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct BucketedManifest {
     pub plan: ManifestPlan,
@@ -127,7 +115,6 @@ pub struct BucketedManifest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum BucketsOutcome {
     Signed { held: BucketedManifest },
@@ -135,7 +122,6 @@ pub enum BucketsOutcome {
 
 /// What the manifest after a write has to carry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AppliedManifest {
     pub object_count: u64,

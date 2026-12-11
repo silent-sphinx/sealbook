@@ -122,7 +122,6 @@ const PARTICIPANT_KEYS: &[&str] = &["id", "name", "alias", "addresses", "contact
 /// Where a conversation was imported from. `key` is the thread's identity in
 /// that app, which is how a later import of the same thread is recognised.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreChatSource {
     pub format: String,
@@ -132,7 +131,6 @@ pub struct CoreChatSource {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreChatParticipant {
     /// Unique within the conversation; a message's `from` names it.
@@ -161,7 +159,6 @@ impl CoreChatParticipant {
 
 /// A folder of conversations. Collections nest.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreChatCollectionDraft {
     pub name: String,
@@ -177,7 +174,6 @@ pub struct CoreChatCollectionDraft {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreChatCollection {
     pub id: String,
@@ -211,7 +207,6 @@ impl CoreChatCollection {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreChatConversationDraft {
     pub title: String,
@@ -246,7 +241,6 @@ pub struct CoreChatConversationDraft {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreChatConversation {
     pub id: String,
@@ -317,7 +311,6 @@ impl CoreChatConversation {
 
 /// One media file a part's messages refer to, with its thumbnail blob.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreChatMedia {
     pub file: CoreNoteAttachment,
@@ -326,7 +319,6 @@ pub struct CoreChatMedia {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreChatPartDraft {
     pub conversation_id: String,
@@ -342,7 +334,6 @@ pub struct CoreChatPartDraft {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreChatPart {
     pub id: String,
@@ -365,7 +356,6 @@ pub struct CoreChatPart {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CoreChatMessageKind {
     #[default]
@@ -378,7 +368,6 @@ pub enum CoreChatMessageKind {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreChatMessage {
     /// Unique within the conversation and increasing.
@@ -759,7 +748,6 @@ pub fn chat_transcript_parse(raw: &str) -> Result<Vec<CoreChatMessage>, CoreErro
 
 /// A stored conversation or part, as a host holds it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreChatRow {
     pub id: String,
@@ -767,7 +755,6 @@ pub struct CoreChatRow {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreChatMediaFile {
     pub id: String,
@@ -775,7 +762,6 @@ pub struct CoreChatMediaFile {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreChatMediaFolder {
     pub id: String,

@@ -1,4 +1,4 @@
-//! The note body grammar against the corpus shared with sealbook-web.
+//! The note body grammar against the corpus the clients share.
 
 use sealbook_core::markdown::{attachment_ids_in, note_link_id, parse, safe_href, serialize};
 use serde_json::Value;
@@ -12,7 +12,7 @@ fn cases(path: &str) -> Vec<Value> {
     serde_json::from_value(fixture["cases"].take()).unwrap()
 }
 
-/// The corpus records the web's `line` indexes as null; this tree has none.
+/// The corpus records `line` indexes as null; this tree has none.
 fn without_lines(mut value: Value) -> Value {
     match &mut value {
         Value::Object(map) => {

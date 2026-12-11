@@ -774,7 +774,7 @@ fn device_label() -> Value {
             "deviceId": { "type": "string", "format": "uuid", "description": "The roster device this label describes." },
             "name": { "type": "string", "minLength": 1, "maxLength": MAX_DEVICE_NAME_CHARS },
             "kind": { "type": "string", "description": "One of the kinds this build knows, or a later one read as unknown.", "examples": DEVICE_KINDS },
-            "platform": { "type": "string", "maxLength": MAX_DEVICE_PLATFORM_CHARS, "description": "Coarse: browser and OS, or the phone model. Never a version or hostname." },
+            "platform": { "type": "string", "maxLength": MAX_DEVICE_PLATFORM_CHARS, "description": "Coarse: the OS, or the phone model. Never a version or hostname." },
         }),
         &["deviceId", "name"],
     )

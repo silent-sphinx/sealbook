@@ -53,7 +53,6 @@ use crate::{CoreDeviceState, CoreError, CoreSession};
 /// Typed rather than free text for the same reason pairing's refusals are: each
 /// is something to tell the user, and each host words it its own way.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(tag = "refusal")]
 pub enum AuthRefusal {
@@ -78,12 +77,7 @@ pub enum AuthRefusal {
     /// roster and the first manifest were signed over, so neither verifies
     /// against what it says it stored.
     #[error("this device asked for collection {chose} and the server answered with {served}")]
-    CollectionMoved {
-        #[cfg_attr(feature = "wasm", tsify(type = "string"))]
-        chose: Uuid,
-        #[cfg_attr(feature = "wasm", tsify(type = "string"))]
-        served: Uuid,
-    },
+    CollectionMoved { chose: Uuid, served: Uuid },
     /// Login returned no wrap this device can open. Its own wrap being gone is
     /// what a revocation looks like from here.
     #[error("this device has no collection key wrap in the account any more")]
@@ -93,7 +87,6 @@ pub enum AuthRefusal {
 /// An OPAQUE round in flight: the message to send, and the client state to hand
 /// back to core along with the server's answer.
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct OpaqueStart {
     pub request: String,
@@ -106,7 +99,6 @@ pub struct OpaqueStart {
 /// all three hosts post text here and two of them would otherwise copy a byte
 /// array across the binding for every round.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AuthRequest {
     /// Server-relative, leading slash.
@@ -118,7 +110,6 @@ pub struct AuthRequest {
 ///
 /// No `Debug`: it carries the signing and HPKE secrets.
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreDeviceSecrets {
     pub device: CoreDevice,
@@ -134,11 +125,9 @@ pub struct CoreDeviceSecrets {
 ///
 /// No `Debug`: it carries the collection key and the recovery phrase.
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RegisterIdentity {
     pub device: CoreDeviceSecrets,
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub collection_id: Uuid,
     pub collection_key: String,
     /// The 24 words to show the user once. Nothing can re-derive them.
@@ -147,7 +136,6 @@ pub struct RegisterIdentity {
 
 /// The register finish request, and the anchor it leaves this device on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Registering {
     pub request: AuthRequest,
@@ -159,7 +147,6 @@ pub struct Registering {
 
 /// Login step 2, with the challenge this device opened.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct LoginStarting {
     pub request: AuthRequest,
@@ -170,7 +157,6 @@ pub struct LoginStarting {
 
 /// Why the server says a rotation of the collection key is owed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "snake_case")]
 pub enum CoreRotationOwed {
@@ -194,7 +180,6 @@ impl From<sealbook_protocol::RotationOwed> for CoreRotationOwed {
 ///
 /// No `Debug`: it carries the collection key and the session token.
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct LoggedIn {
     /// The persisted state with the account, collection and token the
@@ -217,13 +202,10 @@ pub struct LoggedIn {
 ///
 /// No `Debug`: it carries the collection key the phrase opened.
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RecoverStarted {
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub recovery_id: Uuid,
     pub challenge: String,
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub collection_id: Uuid,
     pub collection_key: String,
     /// The roster the account is on, verified under the key the phrase opened.
@@ -235,7 +217,6 @@ pub struct RecoverStarted {
 
 /// The recover finish request, and what it leaves this device holding.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Recovering {
     pub request: AuthRequest,
@@ -246,10 +227,8 @@ pub struct Recovering {
 
 /// What a password change start established.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PasswordChangeStarted {
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub password_change_id: Uuid,
     /// Doubles as the account-operation challenge, so a password change stays
     /// two round trips rather than three.
@@ -259,7 +238,6 @@ pub struct PasswordChangeStarted {
 
 /// The password change request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PasswordChange {
     pub request: AuthRequest,

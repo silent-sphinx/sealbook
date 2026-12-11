@@ -7,9 +7,9 @@
 //! rotation refuses on, and the roster cases that decide who keeps a wrap of
 //! the new key.
 //!
-//! Held to the same document as `sealbook-web/src/lib/rotationParity.test.ts`
-//! and Android's `VaultRotationTest`, so a rotation that differs here differs
-//! from the other clients rather than from a copy of their output.
+//! Held to the same document as Android's `VaultRotationTest`, so a rotation that
+//! differs here differs from the other clients rather than from a copy of their
+//! output.
 //!
 //! Run `REGENERATE_ROTATION_FIXTURE=1 cargo test -p sealbook-core -- --ignored
 //! regenerate` to rewrite the fixture after a deliberate change.

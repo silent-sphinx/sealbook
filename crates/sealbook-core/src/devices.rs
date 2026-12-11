@@ -21,7 +21,9 @@ pub const DEVICE_LABEL_KEYS: &[&str] =
 pub const MAX_DEVICE_NAME_CHARS: usize = 40;
 pub const MAX_DEVICE_PLATFORM_CHARS: usize = 60;
 
-pub const DEVICE_KINDS: &[&str] = &["web", "firefox", "android", "cli"];
+/// Every kind this build reads. `web` and `firefox` are retired clients, kept so
+/// the labels they left in a vault still read as what they were.
+pub const DEVICE_KINDS: &[&str] = &["web", "firefox", "android", "cli", "desktop"];
 
 const ADJECTIVES: [&str; 64] = [
     "Amber", "Arctic", "Bold", "Brave", "Bright", "Brisk", "Calm", "Clever", "Cosmic", "Crimson",
@@ -45,13 +47,13 @@ const NOUNS: [&str; 64] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CoreDeviceKind {
     Web,
     Firefox,
     Android,
     Cli,
+    Desktop,
     Unknown,
 }
 
@@ -62,6 +64,7 @@ impl CoreDeviceKind {
             "firefox" => Self::Firefox,
             "android" => Self::Android,
             "cli" => Self::Cli,
+            "desktop" => Self::Desktop,
             _ => Self::Unknown,
         }
     }
@@ -72,16 +75,15 @@ impl CoreDeviceKind {
             Self::Firefox => Some("firefox"),
             Self::Android => Some("android"),
             Self::Cli => Some("cli"),
+            Self::Desktop => Some("desktop"),
             Self::Unknown => None,
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreDeviceLabel {
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub device_id: Uuid,
     /// Empty when the payload carries none; display falls back to the default.
     pub name: String,
@@ -92,7 +94,6 @@ pub struct CoreDeviceLabel {
 
 /// A sealed label as the host holds it: the object id and its plaintext.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreDeviceLabelObject {
     pub object_id: String,
@@ -101,19 +102,16 @@ pub struct CoreDeviceLabelObject {
 
 /// One roster device as the devices screen shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreDeviceEntry {
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub device_id: Uuid,
     pub name: String,
     pub kind: CoreDeviceKind,
-    /// "Firefox extension · macOS", or a note that the device has not reported.
+    /// "Desktop app · macOS", or a note that the device has not reported.
     pub detail: String,
     pub is_current: bool,
     /// The label object to write a rename over, absent when there is none yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional))]
     pub label: Option<CoreDeviceLabelObject>,
 }
 
@@ -154,65 +152,10 @@ pub fn device_kind_label(kind: CoreDeviceKind) -> String {
         CoreDeviceKind::Firefox => "Firefox extension",
         CoreDeviceKind::Android => "Android device",
         CoreDeviceKind::Cli => "CLI",
+        CoreDeviceKind::Desktop => "Desktop app",
         CoreDeviceKind::Unknown => "Device",
     }
     .to_string()
-}
-
-/// The browser family named by a user agent, or empty when none is recognised.
-pub fn user_agent_browser(ua: &str) -> String {
-    let has = |needle: &str| ua.contains(needle);
-    if has("Firefox/") || has("FxiOS/") {
-        "Firefox"
-    } else if has("Edg/") || has("EdgA/") || has("EdgiOS/") {
-        "Edge"
-    } else if has("OPR/") || has("Opera") {
-        "Opera"
-    } else if has("SamsungBrowser/") {
-        "Samsung Internet"
-    } else if has("Chrome/") || has("CriOS/") || has("Chromium/") {
-        "Chrome"
-    } else if has("Safari/") && has("Version/") {
-        "Safari"
-    } else {
-        ""
-    }
-    .to_string()
-}
-
-/// The operating system named by a user agent, or empty when none is recognised.
-pub fn user_agent_os(ua: &str) -> String {
-    let has = |needle: &str| ua.contains(needle);
-    if has("iPad") {
-        "iPadOS"
-    } else if has("iPhone") || has("iPod") {
-        "iOS"
-    } else if has("Android") {
-        "Android"
-    } else if has("CrOS") {
-        "ChromeOS"
-    } else if has("Windows") {
-        "Windows"
-    } else if has("Macintosh") || has("Mac OS X") {
-        "macOS"
-    } else if has("Linux") || has("X11") {
-        "Linux"
-    } else {
-        ""
-    }
-    .to_string()
-}
-
-/// "Firefox on macOS", for a web client's platform line.
-pub fn describe_user_agent(ua: &str) -> String {
-    let browser = user_agent_browser(ua);
-    let os = user_agent_os(ua);
-    match (browser.is_empty(), os.is_empty()) {
-        (false, false) => format!("{browser} on {os}"),
-        (false, true) => browser,
-        (true, false) => os,
-        (true, true) => String::new(),
-    }
 }
 
 /// A Rust `std::env::consts::OS` value as people write it.

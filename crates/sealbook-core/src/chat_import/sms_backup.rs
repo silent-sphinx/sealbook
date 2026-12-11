@@ -23,7 +23,6 @@ const SELF_NAME: &str = "Me";
 const MMS_FROM: &str = "137";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreSmsMedia {
     /// Unique within the backup, and what the message's `media` holds.
@@ -34,7 +33,6 @@ pub struct CoreSmsMedia {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreSmsMessage {
     /// Everyone in the thread but the owner of the phone.

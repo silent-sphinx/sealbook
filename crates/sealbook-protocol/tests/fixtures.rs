@@ -1,5 +1,4 @@
-//! The shared payload fixtures, read here as well as by the TypeScript and
-//! Kotlin suites.
+//! The shared payload fixtures, read here as well as by the Kotlin suite.
 //!
 //! What Rust can be held to without a client: that each fixture declares the
 //! content type's `@type` and a schema version this build speaks, that every

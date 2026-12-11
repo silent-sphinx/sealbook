@@ -125,8 +125,7 @@ fn blank() -> CoreNoteDraft {
     }
 }
 
-/// A note as the web client stores one with a photo, which is the richest
-/// payload any client writes.
+/// A note stored with a photo, which is the richest payload any client writes.
 fn stored_with_everything() -> String {
     serde_json::json!({
         "@type": "Note",

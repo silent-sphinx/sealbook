@@ -1,10 +1,11 @@
 //! Sealbook's client decisions, with no I/O and nothing async.
 //!
 //! Everything that decides what goes to the server and what is accepted back
-//! lives here, so that all four clients behaving the same is a property of the
+//! lives here, so that every client behaving the same is a property of the
 //! build rather than of review. The hosts keep transport, persistence and UI:
-//! `sealbook-client` wraps this in `reqwest` for the CLI, `sealbook-wasm` hands
-//! it to the web and Firefox, `sealbook-android` to Kotlin over uniffi.
+//! `sealbook-client` wraps this in `reqwest` for the CLI and, through
+//! `sealbook-vault`, the desktop app; `sealbook-android` hands it to Kotlin over
+//! uniffi.
 //!
 //! Two rules hold for every function added here. It is a pure function of its
 //! inputs, which means no clock and no network. And it is wire-identical to the
@@ -183,12 +184,11 @@ pub use contacts::{
     WORK_NOTE_PROP,
 };
 pub use devices::{
-    android_model_name, describe_user_agent, device_default_name, device_entries,
-    device_kind_label, device_label_ensure, device_label_parse, device_label_rename,
-    normalize_device_name, os_display_name, stale_device_labels, user_agent_browser, user_agent_os,
-    CoreDeviceEntry, CoreDeviceKind, CoreDeviceLabel, CoreDeviceLabelObject, DEVICE_KINDS,
-    DEVICE_LABEL_CONTENT_TYPE, DEVICE_LABEL_KEYS, MAX_DEVICE_NAME_CHARS, MAX_DEVICE_PLATFORM_CHARS,
-    UNREPORTED_DEVICE_DETAIL,
+    android_model_name, device_default_name, device_entries, device_kind_label,
+    device_label_ensure, device_label_parse, device_label_rename, normalize_device_name,
+    os_display_name, stale_device_labels, CoreDeviceEntry, CoreDeviceKind, CoreDeviceLabel,
+    CoreDeviceLabelObject, DEVICE_KINDS, DEVICE_LABEL_CONTENT_TYPE, DEVICE_LABEL_KEYS,
+    MAX_DEVICE_NAME_CHARS, MAX_DEVICE_PLATFORM_CHARS, UNREPORTED_DEVICE_DETAIL,
 };
 pub use drive::{
     default_drive_folder_id, drive_file_parse, drive_file_write, drive_folder_parse,
@@ -312,13 +312,7 @@ pub use vault_search::{
 pub use vcard::{vcard_import, vcard_parse, vcard_write, CoreContactImport, CoreContactSkipped};
 
 /// This core build, for the pinning check each client's build runs.
-///
-/// Boundary types derive `Tsify` for their TypeScript declaration only. The
-/// wasm ABI attributes are deliberately absent: they leak the whole wasm heap
-/// when JavaScript passes a value serde cannot read, so `sealbook-wasm` takes
-/// and returns `Ts<T>` and deserializes inside the function instead.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreBuild {
     pub core_version: String,

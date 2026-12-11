@@ -25,8 +25,8 @@ pub const ATTACHMENT_CHUNK_SIZE: usize = 4 * 1024 * 1024;
 ///
 /// Not a padding bucket and need not be a power of two. It bounds one file, not
 /// a whole account; the per-account ceiling is the server's attachment quota,
-/// which counts the padded ciphertext. A `u64`, since it does not fit the
-/// 32-bit `usize` of a wasm build.
+/// which counts the padded ciphertext. A `u64`, since it does not fit a 32-bit
+/// `usize`.
 pub const MAX_ATTACHMENT_SIZE: u64 = 4 * 1024 * 1024 * 1024;
 
 /// Largest plaintext an attachment inside a note or a contact may carry. These

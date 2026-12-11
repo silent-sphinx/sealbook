@@ -36,7 +36,6 @@ const ENVELOPE_OVERHEAD: usize = 256;
 
 /// One note as the file carries it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreNoteFileEntry {
     pub title: String,
@@ -53,7 +52,6 @@ pub struct CoreNoteFileEntry {
 
 /// A note left out of an import.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreNoteSkipped {
     pub title: String,
@@ -61,7 +59,6 @@ pub struct CoreNoteSkipped {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreNoteFile {
     /// `Markdown` or `JSON`.

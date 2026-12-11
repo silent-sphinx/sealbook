@@ -8,7 +8,7 @@ device and the server only ever sees ciphertext.
 
 > [!IMPORTANT]
 > This repository is the **server** and the **CLI**. To use Sealbook from a
-> phone or browser you also need a client: [sealbook-web](https://github.com/silent-sphinx/sealbook-web)
+> computer or phone you also need a client: [sealbook-desktop](https://github.com/silent-sphinx/sealbook-desktop)
 > or [sealbook-android](https://github.com/silent-sphinx/sealbook-android).
 
 > [!WARNING]
@@ -50,13 +50,10 @@ Registration is open by default. After the required accounts have signed up, set
 
 This repository is just a server, with a built-in CLI, day-to-day users will prefer the use of a client, choose one of the following below.
 
-Sealbook-Web will soon be decomissioned, this is because web browsers are inherently insecure compared to dedicated OS application.
-
 | Platform | Status | Repository |
 | --- | --- | --- |
 | CLI | Active development | This repository |
 | Desktop (Windows/Mac OS/Linux) | Active Development | [sealbook-desktop](https://github.com/silent-sphinx/sealbook-desktop) |
-| Web | To be decomissioned | [sealbook-web](https://github.com/silent-sphinx/sealbook-web) |
 | Android | Active development | [sealbook-android](https://github.com/silent-sphinx/sealbook-android) |
 | iOS | Planned | - |
 

@@ -16,7 +16,6 @@ const PHONE_SUFFIX: usize = 9;
 const PHONE_MIN: usize = 6;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreContactMatch {
     pub participant_id: String,

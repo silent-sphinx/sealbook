@@ -39,7 +39,6 @@ pub const FORMAT_SMS_BACKUP: &str = "sms-backup";
 pub const FORMAT_CSV: &str = "csv";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreImportedChat {
     pub title: String,
@@ -52,7 +51,6 @@ pub struct CoreImportedChat {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreChatImport {
     pub chats: Vec<CoreImportedChat>,

@@ -34,7 +34,6 @@ use crate::contacts::CONTACT_ATTACHMENTS_PROP;
 const MAX_LINE_EDITS: usize = 2000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum MergeOutcome {
     /// The server already holds what this device would write.

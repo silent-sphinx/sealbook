@@ -1,5 +1,5 @@
-//! The parsed form of a note body. It serialises to the same JSON shape as the
-//! web's tree, which is what the shared corpus records.
+//! The parsed form of a note body. Its JSON shape is what the shared corpus
+//! records.
 
 use std::collections::BTreeMap;
 

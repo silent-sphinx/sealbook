@@ -105,7 +105,6 @@ pub const MIN_ALERT_MINUTES_BEFORE: i32 = -1_439;
 /// would honour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CoreRecurrenceFrequency {
     Daily,
@@ -138,7 +137,6 @@ impl CoreRecurrenceFrequency {
 /// Which occurrence of a weekday within a month a monthly rule lands on, as in
 /// "the third Tuesday". `ordinal` is 1 to 5 and `weekday` is 0 (Sunday) to 6.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreNthWeekday {
     pub ordinal: u32,
@@ -154,7 +152,6 @@ pub struct CoreNthWeekday {
 /// `minutes_before` counts back from a timed event's start instant, or from local
 /// midnight on an all-day event's first day, so -540 is 09:00 on the day.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreEventAlert {
     pub minutes_before: i32,
@@ -179,7 +176,6 @@ fn valid_nth(nth: &CoreNthWeekday) -> bool {
 
 /// A repeat rule, in the shape the payload stores it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreRecurrence {
     pub frequency: CoreRecurrenceFrequency,
@@ -211,7 +207,6 @@ pub struct CoreRecurrence {
 /// A host editing an existing calendar builds this from [`calendar_parse`] and
 /// changes the fields its UI owns, which is what carries a field it cannot show.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreCalendarDraft {
     pub name: String,
@@ -235,7 +230,6 @@ pub struct CoreCalendarDraft {
 
 /// One calendar as it was read back.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreCalendar {
     pub id: String,
@@ -263,7 +257,6 @@ pub struct CoreCalendar {
 
 /// One event as it is drafted, before it is written.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreCalendarEventDraft {
     pub title: String,
@@ -309,7 +302,6 @@ pub struct CoreCalendarEventDraft {
 
 /// One event as it was read back.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreCalendarEvent {
     pub id: String,

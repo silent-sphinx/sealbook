@@ -25,7 +25,6 @@ pub const OUTBOX_VERSION: u32 = 1;
 /// One object as the device last read it. A delete keeps its revision with an
 /// empty payload, which is what tells "deleted elsewhere" from "never seen".
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct LocalObject {
     pub id: String,
@@ -37,7 +36,6 @@ pub struct LocalObject {
 
 /// The vault as the device last read it, with the revision that read reached.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct LocalVault {
     pub version: u32,
@@ -52,7 +50,6 @@ pub struct LocalVault {
 /// Repeated edits keep the first base, so the merge sees everything this device
 /// changed since it last agreed with the server.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PendingWrite {
     pub id: String,
@@ -67,7 +64,6 @@ pub struct PendingWrite {
 
 /// A write the server refused, kept for the person to export or discard.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FailedWrite {
     pub write: PendingWrite,
@@ -75,7 +71,6 @@ pub struct FailedWrite {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Outbox {
     pub version: u32,

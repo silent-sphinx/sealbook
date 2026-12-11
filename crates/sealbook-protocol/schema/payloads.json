@@ -1170,7 +1170,8 @@
             "web",
             "firefox",
             "android",
-            "cli"
+            "cli",
+            "desktop"
           ],
           "type": "string"
         },
@@ -1180,7 +1181,7 @@
           "type": "string"
         },
         "platform": {
-          "description": "Coarse: browser and OS, or the phone model. Never a version or hostname.",
+          "description": "Coarse: the OS, or the phone model. Never a version or hostname.",
           "maxLength": 60,
           "type": "string"
         },

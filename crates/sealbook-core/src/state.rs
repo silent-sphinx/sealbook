@@ -15,16 +15,12 @@ use zeroize::Zeroize;
 ///
 /// No `Debug`: it carries the device's signing and HPKE secrets.
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreDeviceState {
     pub server: String,
     pub username: String,
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub account_id: Uuid,
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub collection_id: Uuid,
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub device_id: Uuid,
     #[serde(default)]
     pub session_token: Option<String>,

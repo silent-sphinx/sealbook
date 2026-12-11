@@ -1,10 +1,8 @@
 //! The note and notebook payloads: which keys a writer owns, how one is
 //! written, and how one is read back.
 //!
-//! Notes are the first content type to move here, because they are the one with
-//! the widest spread of writers: the CLI, the web client, Firefox through the
-//! web's lib, and Android all write them, and three of the four had their own
-//! key list. The CLI's was the last writer in the codebase that rebuilt a record
+//! Notes were the first content type to move here, because they had the widest
+//! spread of writers, most with their own key list. The CLI's was the last writer in the codebase that rebuilt a record
 //! rather than merging onto it, so a note edited from the CLI came back without
 //! its place in the tree or its photos.
 //!
@@ -99,7 +97,6 @@ fn pinned_keys() -> Vec<&'static str> {
 /// so this reference is all the note payload carries. See
 /// `sealbook_core::attachments`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreNoteAttachment {
     pub id: String,
@@ -140,7 +137,6 @@ pub struct CoreNoteAttachment {
 /// changes the fields its UI owns, rather than assembling it from its own view
 /// model. That is what carries a field the host cannot show.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreNoteDraft {
     pub title: String,
@@ -160,13 +156,11 @@ pub struct CoreNoteDraft {
     /// takes the `now` passed to [`note_write`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
-    /// The one note key with three states, because one client manages it and
-    /// another has deliberately dropped it.
+    /// The one note key with three states, because not every client manages it.
     ///
     /// `Some` writes the value and owns the key. `None` leaves whatever is
-    /// stored alone, which is what the web client needs: it removed favouriting
-    /// in 2026-10 and must neither write `pinned` nor strip the values Android
-    /// wrote. Every other key is owned unconditionally, because every client
+    /// stored alone, for a writer that must neither write `pinned` nor strip the
+    /// values another client wrote. Every other key is owned unconditionally, because every client
     /// either manages it or round-trips it through [`CoreNote`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<bool>,
@@ -178,7 +172,6 @@ pub struct CoreNoteDraft {
 
 /// One note as it was read back.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreNote {
     pub id: String,
@@ -208,7 +201,6 @@ pub struct CoreNote {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreNotebook {
     pub id: String,

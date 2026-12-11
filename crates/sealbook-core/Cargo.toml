@@ -13,13 +13,11 @@ sealbook-protocol = { path = "../sealbook-protocol" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tsify = { version = "0.5", default-features = false, features = ["js"], optional = true }
 unicode-normalization = "0.1.26"
 # WHATWG parsing, so a note link normalises the way a browser's `URL` does.
 url = "2"
 uniffi = { version = "0.32", optional = true }
 uuid = { workspace = true }
-wasm-bindgen = { workspace = true, optional = true }
 zeroize.workspace = true
 # Password strength. Its dictionaries are about 1 MB gzipped, so hosts that do not
 # set a password leave the feature off.
@@ -31,6 +29,5 @@ serde_json.workspace = true
 
 [features]
 # Binding plumbing, off by default so the CLI links plain Rust.
-wasm = ["dep:tsify", "dep:wasm-bindgen", "uuid/js"]
 uniffi = ["dep:uniffi"]
 strength = ["dep:zxcvbn"]

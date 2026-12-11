@@ -24,7 +24,6 @@ services:
       # data volume. See the secrets section below.
       SEALBOOK_STORAGE_KEY_FILE: /run/secrets/sealbook_storage_key
       RUST_LOG: sealbook_server=info
-      SEALBOOK_CORS_ORIGINS: https://your-frontend-domain.example
       # Uncomment once your accounts exist. Signups are refused; existing
       # accounts, logins and device pairing carry on as normal.
       # SEALBOOK_DISABLE_REGISTRATION: 1

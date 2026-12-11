@@ -13,7 +13,8 @@
       "web",
       "firefox",
       "android",
-      "cli"
+      "cli",
+      "desktop"
     ],
     "kind_labels": [
       [
@@ -31,6 +32,10 @@
       [
         "cli",
         "CLI"
+      ],
+      [
+        "desktop",
+        "Desktop app"
       ],
       [
         "unknown",
@@ -61,85 +66,6 @@
     {
       "device_id": "ffffffff-ffff-4fff-bfff-ffffffffffff",
       "name": "Zesty Zephyr"
-    }
-  ],
-  "user_agents": [
-    {
-      "case": "Firefox on macOS",
-      "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:140.0) Gecko/20100101 Firefox/140.0",
-      "browser": "Firefox",
-      "os": "macOS",
-      "described": "Firefox on macOS"
-    },
-    {
-      "case": "Chrome on Windows",
-      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
-      "browser": "Chrome",
-      "os": "Windows",
-      "described": "Chrome on Windows"
-    },
-    {
-      "case": "Edge on Windows",
-      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0",
-      "browser": "Edge",
-      "os": "Windows",
-      "described": "Edge on Windows"
-    },
-    {
-      "case": "Safari on macOS",
-      "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
-      "browser": "Safari",
-      "os": "macOS",
-      "described": "Safari on macOS"
-    },
-    {
-      "case": "Safari on iOS",
-      "user_agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
-      "browser": "Safari",
-      "os": "iOS",
-      "described": "Safari on iOS"
-    },
-    {
-      "case": "Chrome on Android",
-      "user_agent": "Mozilla/5.0 (Linux; Android 15; Pixel 8a) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36",
-      "browser": "Chrome",
-      "os": "Android",
-      "described": "Chrome on Android"
-    },
-    {
-      "case": "Firefox on Linux",
-      "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
-      "browser": "Firefox",
-      "os": "Linux",
-      "described": "Firefox on Linux"
-    },
-    {
-      "case": "Chrome on ChromeOS",
-      "user_agent": "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
-      "browser": "Chrome",
-      "os": "ChromeOS",
-      "described": "Chrome on ChromeOS"
-    },
-    {
-      "case": "Firefox on iPadOS",
-      "user_agent": "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/140.0 Mobile/15E148 Safari/605.1.15",
-      "browser": "Firefox",
-      "os": "iPadOS",
-      "described": "Firefox on iPadOS"
-    },
-    {
-      "case": "nothing recognised",
-      "user_agent": "curl/8.7.1",
-      "browser": "",
-      "os": "",
-      "described": ""
-    },
-    {
-      "case": "empty",
-      "user_agent": "",
-      "browser": "",
-      "os": "",
-      "described": ""
     }
   ],
   "android_models": [
@@ -175,9 +101,9 @@
       "labels": [],
       "device_id": "5ea1b00c-0000-4000-8000-000000000001",
       "rename": null,
-      "kind": "firefox",
+      "kind": "desktop",
       "platform": "macOS",
-      "payload": "{\"@type\":\"DeviceLabel\",\"deviceId\":\"5ea1b00c-0000-4000-8000-000000000001\",\"kind\":\"firefox\",\"name\":\"Amber Beacon\",\"platform\":\"macOS\",\"version\":\"1.1\"}",
+      "payload": "{\"@type\":\"DeviceLabel\",\"deviceId\":\"5ea1b00c-0000-4000-8000-000000000001\",\"kind\":\"desktop\",\"name\":\"Amber Beacon\",\"platform\":\"macOS\",\"version\":\"1.1\"}",
       "reused_object": false
     },
     {
@@ -185,13 +111,13 @@
       "labels": [
         {
           "object_id": "00000000-0000-0000-0000-00000000000a",
-          "payload": "{\"@type\":\"DeviceLabel\",\"version\":\"1.0\",\"deviceId\":\"5ea1b00c-0000-4000-8000-000000000001\",\"name\":\"Work laptop\",\"kind\":\"web\",\"platform\":\"Firefox on macOS\",\"pinned\":true}"
+          "payload": "{\"@type\":\"DeviceLabel\",\"version\":\"1.0\",\"deviceId\":\"5ea1b00c-0000-4000-8000-000000000001\",\"name\":\"Work laptop\",\"kind\":\"desktop\",\"platform\":\"macOS\",\"pinned\":true}"
         }
       ],
       "device_id": "5ea1b00c-0000-4000-8000-000000000001",
       "rename": null,
-      "kind": "web",
-      "platform": "Firefox on macOS",
+      "kind": "desktop",
+      "platform": "macOS",
       "payload": null,
       "reused_object": false
     },
@@ -200,14 +126,14 @@
       "labels": [
         {
           "object_id": "00000000-0000-0000-0000-00000000000a",
-          "payload": "{\"@type\":\"DeviceLabel\",\"version\":\"1.0\",\"deviceId\":\"5ea1b00c-0000-4000-8000-000000000001\",\"name\":\"Work laptop\",\"kind\":\"web\",\"platform\":\"Firefox on macOS\",\"pinned\":true}"
+          "payload": "{\"@type\":\"DeviceLabel\",\"version\":\"1.0\",\"deviceId\":\"5ea1b00c-0000-4000-8000-000000000001\",\"name\":\"Work laptop\",\"kind\":\"desktop\",\"platform\":\"macOS\",\"pinned\":true}"
         }
       ],
       "device_id": "5ea1b00c-0000-4000-8000-000000000001",
       "rename": null,
-      "kind": "web",
-      "platform": "Firefox on Linux",
-      "payload": "{\"@type\":\"DeviceLabel\",\"deviceId\":\"5ea1b00c-0000-4000-8000-000000000001\",\"kind\":\"web\",\"name\":\"Work laptop\",\"pinned\":true,\"platform\":\"Firefox on Linux\",\"version\":\"1.1\"}",
+      "kind": "desktop",
+      "platform": "Linux",
+      "payload": "{\"@type\":\"DeviceLabel\",\"deviceId\":\"5ea1b00c-0000-4000-8000-000000000001\",\"kind\":\"desktop\",\"name\":\"Work laptop\",\"pinned\":true,\"platform\":\"Linux\",\"version\":\"1.1\"}",
       "reused_object": true
     },
     {
@@ -215,13 +141,13 @@
       "labels": [
         {
           "object_id": "00000000-0000-0000-0000-00000000000c",
-          "payload": "{\"@type\":\"DeviceLabel\",\"version\":\"9.0\",\"deviceId\":\"5ea1b00c-0000-4000-8000-000000000001\",\"name\":\"Future\",\"kind\":\"web\"}"
+          "payload": "{\"@type\":\"DeviceLabel\",\"version\":\"9.0\",\"deviceId\":\"5ea1b00c-0000-4000-8000-000000000001\",\"name\":\"Future\",\"kind\":\"desktop\"}"
         }
       ],
       "device_id": "5ea1b00c-0000-4000-8000-000000000001",
       "rename": null,
-      "kind": "web",
-      "platform": "Chrome on Windows",
+      "kind": "desktop",
+      "platform": "Windows",
       "payload": null,
       "reused_object": false
     },
@@ -230,14 +156,14 @@
       "labels": [
         {
           "object_id": "00000000-0000-0000-0000-00000000000a",
-          "payload": "{\"@type\":\"DeviceLabel\",\"version\":\"1.0\",\"deviceId\":\"5ea1b00c-0000-4000-8000-000000000001\",\"name\":\"Work laptop\",\"kind\":\"web\",\"platform\":\"Firefox on macOS\",\"pinned\":true}"
+          "payload": "{\"@type\":\"DeviceLabel\",\"version\":\"1.0\",\"deviceId\":\"5ea1b00c-0000-4000-8000-000000000001\",\"name\":\"Work laptop\",\"kind\":\"desktop\",\"platform\":\"macOS\",\"pinned\":true}"
         }
       ],
       "device_id": "5ea1b00c-0000-4000-8000-000000000001",
       "rename": "  Office   iMac ",
       "kind": "unknown",
       "platform": "",
-      "payload": "{\"@type\":\"DeviceLabel\",\"deviceId\":\"5ea1b00c-0000-4000-8000-000000000001\",\"kind\":\"web\",\"name\":\"Office iMac\",\"pinned\":true,\"platform\":\"Firefox on macOS\",\"version\":\"1.1\"}",
+      "payload": "{\"@type\":\"DeviceLabel\",\"deviceId\":\"5ea1b00c-0000-4000-8000-000000000001\",\"kind\":\"desktop\",\"name\":\"Office iMac\",\"pinned\":true,\"platform\":\"macOS\",\"version\":\"1.1\"}",
       "reused_object": true
     },
     {
@@ -260,14 +186,14 @@
       "labels": [
         {
           "object_id": "00000000-0000-0000-0000-00000000000a",
-          "payload": "{\"@type\":\"DeviceLabel\",\"version\":\"1.0\",\"deviceId\":\"5ea1b00c-0000-4000-8000-000000000001\",\"name\":\"Work laptop\",\"kind\":\"web\",\"platform\":\"Firefox on macOS\",\"pinned\":true}"
+          "payload": "{\"@type\":\"DeviceLabel\",\"version\":\"1.0\",\"deviceId\":\"5ea1b00c-0000-4000-8000-000000000001\",\"name\":\"Work laptop\",\"kind\":\"desktop\",\"platform\":\"macOS\",\"pinned\":true}"
         }
       ],
       "device_id": "5ea1b00c-0000-4000-8000-000000000001",
       "rename": "   ",
       "kind": "unknown",
       "platform": "",
-      "payload": "{\"@type\":\"DeviceLabel\",\"deviceId\":\"5ea1b00c-0000-4000-8000-000000000001\",\"kind\":\"web\",\"name\":\"Amber Beacon\",\"pinned\":true,\"platform\":\"Firefox on macOS\",\"version\":\"1.1\"}",
+      "payload": "{\"@type\":\"DeviceLabel\",\"deviceId\":\"5ea1b00c-0000-4000-8000-000000000001\",\"kind\":\"desktop\",\"name\":\"Amber Beacon\",\"pinned\":true,\"platform\":\"macOS\",\"version\":\"1.1\"}",
       "reused_object": true
     },
     {

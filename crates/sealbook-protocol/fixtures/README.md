@@ -7,34 +7,33 @@ Documents that every client must agree on.
 | reader | how |
 | --- | --- |
 | Rust | `concat!(env!("CARGO_MANIFEST_DIR"), "/../sealbook-protocol/fixtures/...")` |
-| TypeScript | `readFixture("...")` from `sealbook-web/src/test/fixtures.ts` |
-| Kotlin | `SharedFixtures.read("...")` from `sealbook-app`'s test sources |
+| Kotlin | `SharedFixtures.read("...")` from `sealbook-android`'s test sources |
 
-The TypeScript and Kotlin readers resolve a sibling `sealbook` checkout, which
-both builds already require for the wasm module and the JNI library.
+The desktop app and the CLI link core, so the Rust tests cover them. The Kotlin
+reader resolves a sibling `sealbook` checkout, which the Android build already
+requires for the JNI library.
 
 ## Contents
 
 - `design/tokens.json` — the colour tokens every client paints with: the
   dark surfaces, text, danger, and the six accent pairs, plus the light
   surfaces and the darker accent pairs that keep contrast on them (`colors_light`,
-  `accents_light`; only the desktop app paints with those so far). Web's `index.css` and
-  `ACCENT_COLORS`, Android's `Color.kt` and `AccentKey`, and Firefox's popup
-  stylesheet are each held to it by a test, so a colour changes here first.
+  `accents_light`; only the desktop app paints with those so far). The desktop's
+  theme and Android's `Color.kt` and `AccentKey` are each held to it by a test,
+  so a colour changes here first.
 
 - `notes/markdown.json` - note bodies and the block tree the reader shows for
-  each. Web and Android each parse every input and compare the tree (without
-  `line`). The web parser is the reference: change a rule there, regenerate with
-  `REGENERATE_MARKDOWN_FIXTURE=1 npx vitest run src/lib/markdownCorpus.test.ts`
-  in `sealbook-web`, then make Android agree. Android has no image inline, so it
-  skips inputs that hold an `attachment:` reference.
+  each. Core and Android each parse every input and compare the tree (without
+  `line`). Core's parser is the reference: the file is edited by hand, core's
+  `tests/markdown.rs` must pass against it, and then Android is made to agree.
+  Android has no image inline, so it skips inputs that hold an `attachment:`
+  reference.
 
 - `live/scenario.json` - the steps of the live-server scenario: register, write
   two contacts and a note, delete one contact, read back, sign in again, and
   refuse a wrong password. Not part of `corpus.json`; it needs a server. Run
-  `scripts/e2e-hosts.sh`, which starts one `sealbook-server` and drives web
-  (`src/test/liveServer.test.ts`, wasm under Node) and Android
-  (`LiveServerTest`, native library under a JVM) against it. Both skip when
+  `scripts/e2e-hosts.sh`, which starts one `sealbook-server` and drives Android
+  (`LiveServerTest`, native library under a JVM) against it. The test skips when
   `SEALBOOK_E2E_SERVER` is unset.
 
 - `crypto/known-answers.json` - fixed inputs and the outputs the pinned crypto
@@ -59,27 +58,24 @@ both builds already require for the wasm module and the JNI library.
   for the imported message archive. Every case is in `corpus.json`.
 
 - `payloads/drive.json` - drive folder and drive file writes and parses.
-  Hand-written drafts with core's output; every case is in `corpus.json`. The
-  web runner has no drive operations and is no longer kept current.
+  Hand-written drafts with core's output; every case is in `corpus.json`.
 
 - `payloads/trash.json` - the trash rules in core's `trash` module: stamping
   and restoring a payload, and which items a trashed one hides, lists,
   re-homes, purges and expires. Hand-written; every case is in `corpus.json`, so
-  Rust, the web and Android all run it.
+  Rust and Android both run it.
 
 - `v1.0.0-account-export.json` — the v1.0.0 release's own account export,
   carrying a content type that release had no parser for and a payload that is
-  not JSON. Pins that both the CLI and the web importer still round-trip every
-  object a released client could have written.
+  not JSON. Pins that the account importer still round-trips every object a
+  released client could have written.
 - `payloads/calendar-event.json`, `payloads/calendar.json`,
   `payloads/calendar-archived.json` — the output of the writers that predate
-  `sealbook-core`, which was sealbook-web's `putCalendarEvent` and
-  `putCalendar`, moved to payload 1.1 by hand (the version, the two dates, the
+  `sealbook-core`, moved to payload 1.1 by hand (the version, the two dates, the
   event's calendar, no `favorite: false`). Superseded as the calendar document
   by `payloads/calendars.json` below. The released 1.0 spelling is in
   `payloads/upgrade.json` now. Each must still read and write back unchanged
-  through core, which
-  `calendarParity.test.ts`, Android's `CalendarWireParityTest` and this crate's
+  through core, which Android's `CalendarWireParityTest` and this crate's
   `tests/fixtures.rs` are what assert.
 
 - `rosters/chain-with-revoke.json` — three roster steps under one collection
@@ -87,8 +83,7 @@ both builds already require for the wasm module and the JNI library.
   the collection key and the device ids, so a reader can verify the chain rather
   than only parse it. Pins the one case no other fixture covers, a device that
   was in the account and is no longer, and it is what `sealbook-core`'s roster
-  tests, `sealbook-web/src/lib/rosterParity.test.ts` and Android's
-  `RosterChainTest` are all held to.
+  tests and Android's `RosterChainTest` are both held to.
 
   Generated from fixed seeds by the ignored
   `regenerate_the_roster_chain_fixture` test in
@@ -108,8 +103,7 @@ both builds already require for the wasm module and the JNI library.
   it. The account then owes one rotation whatever the server says: the key it
   holds is only to be read with, and what it adopts is checked against the vault. Built from `chain-with-revoke.json` by the
   ignored `regenerate_the_legacy_roster_fixture` test, with the same command.
-  Read by `sealbook-core`'s roster tests, `sealbook-web/src/lib/client.test.ts`
-  and Android's `KeyAdoptionTest`.
+  Read by `sealbook-core`'s roster tests and Android's `KeyAdoptionTest`.
 
 - `manifests/one-write.json` — a five-object collection in four buckets, with
   its signed manifest served both ways (whole, and as the two buckets one write
@@ -117,9 +111,8 @@ both builds already require for the wasm module and the JNI library.
   the roster fixture, under the same collection, so the two describe one
   account. Pins that the bucketed check and the whole-collection check reach the
   same root, which is the property the bucket read rests on, and it is what
-  `sealbook-core`'s manifest tests,
-  `sealbook-web/src/lib/manifestParity.test.ts` and Android's
-  `ManifestChainTest` are all held to.
+  `sealbook-core`'s manifest tests and Android's `ManifestChainTest` are both
+  held to.
 
   Generated from fixed seeds by the ignored `regenerate_the_manifest_fixture`
   test in `crates/sealbook-core/tests/manifest.rs`:
@@ -145,9 +138,8 @@ both builds already require for the wasm module and the JNI library.
   same alpha device as the roster and manifest fixtures and under the same
   collection, so all three describe one account. Pins the object set, the
   tombstones and the unreadable list a read produces, which is phase 3's whole
-  claim, and it is what `sealbook-core`'s sync tests,
-  `sealbook-web/src/lib/syncParity.test.ts` and Android's `VaultWalkTest` are
-  all held to.
+  claim, and it is what `sealbook-core`'s sync tests and Android's
+  `VaultWalkTest` are both held to.
 
   Generated from fixed seeds by the ignored `regenerate_the_sync_fixture` test
   in `crates/sealbook-core/tests/sync.rs`:
@@ -169,8 +161,7 @@ both builds already require for the wasm module and the JNI library.
   same collection and alpha device as the fixtures above. Pins the one rule no
   server check covers: a rotation refuses on a row it cannot re-seal where every
   other read counts it and carries on, which is the area of the 2026-10-20
-  tombstone bug. Read by `sealbook-core`'s rotation tests,
-  `sealbook-web/src/lib/rotationParity.test.ts` and Android's
+  tombstone bug. Read by `sealbook-core`'s rotation tests and Android's
   `VaultRotationTest`.
 
   Generated from fixed seeds by the ignored `regenerate_the_rotation_fixture`
@@ -196,9 +187,7 @@ both builds already require for the wasm module and the JNI library.
   side: each computes the confirmation code itself and only ever compares the
   server's copy against it, because a server that substituted the joining
   device's keys could show the real code and keep the ones it swapped in. Read
-  by `sealbook-core`'s pairing tests,
-  `sealbook-web/src/lib/pairingParity.test.ts` and Android's
-  `DevicePairingTest`.
+  by `sealbook-core`'s pairing tests and Android's `DevicePairingTest`.
 
   Generated from fixed seeds by the ignored `regenerate_the_pairing_fixture`
   test in `crates/sealbook-core/tests/pairing.rs`:
@@ -216,13 +205,12 @@ both builds already require for the wasm module and the JNI library.
   posts to, the login responses and which form of the device wrap each opens and
   what rotation the server says is owed, the recovery start response as the server serves it, and every refusal any flow
   can raise. Under the same collection and alpha device as the fixtures above.
-  Pins the decisions the three clients had each been making for themselves: that
+  Pins the decisions the clients had each been making for themselves: that
   a username is trimmed before it is sent, that a phrase is lowercased before it
   is parsed, that the collection the server echoes has to be the one the genesis
   roster was signed over, and that a login with no wrap for this device is a
   revoked device rather than a crypto error. Read by `sealbook-core`'s auth
-  tests, `sealbook-web/src/lib/authParity.test.ts` and Android's
-  `AccountAuthTest`.
+  tests and Android's `AccountAuthTest`.
 
   Generated from fixed seeds by the ignored `regenerate_the_auth_fixture` test
   in `crates/sealbook-core/tests/auth.rs`:
@@ -246,9 +234,7 @@ both builds already require for the wasm module and the JNI library.
   Pins how an attachment's size becomes its padded size and chunk count, the paths of the four
   rounds, the nonce header, the per-chunk digests and the content hash rolled
   from them, the sweep's grace period, and what each refusal is called. Read by
-  `sealbook-core`'s attachment tests,
-  `sealbook-web/src/lib/attachmentParity.test.ts` and Android's
-  `AttachmentTest`.
+  `sealbook-core`'s attachment tests and Android's `AttachmentTest`.
 
   Generated by the ignored `regenerate` test in
   `crates/sealbook-core/tests/attachments.rs`:
@@ -259,18 +245,17 @@ both builds already require for the wasm module and the JNI library.
 
   `sealed_chunk` is the generator's output once, because `encrypt_chunk` draws a
   fresh nonce and so cannot be re-derived. Every language opens that one chunk,
-  which is what proves the three agree on the chunk AAD rather than only on the
+  which is what proves they agree on the chunk AAD rather than only on the
   key: the same chunk is also tried one position along, under one more chunk,
   and under another attachment and collection, and all four must fail.
 
 - `payloads/notes.json` is the note and notebook plaintext itself, byte for
   byte: a draft and the one spelling it writes, a stored payload and the record
-  it reads back as, for the cases the three clients disagreed about. Whether a
+  it reads back as, for the cases the clients disagreed about. Whether a
   title is trimmed, what an untitled and an unparsable note are listed as, which
   name an unnamed notebook takes, whether an edit keeps a field the editing host
   cannot show, and what happens to a payload from a newer schema major. Read by
-  `sealbook-core`'s note tests, `sealbook-web/src/lib/noteParity.test.ts` and
-  Android's `NotePayloadTest`.
+  `sealbook-core`'s note tests and Android's `NotePayloadTest`.
 
   Generated by the ignored `regenerate` test in
   `crates/sealbook-core/tests/notes.rs`:
@@ -280,7 +265,7 @@ both builds already require for the wasm module and the JNI library.
   ```
 
   Unlike every fixture above it this one pins bytes rather than verdicts, and it
-  can because core writes the payload for all three hosts: `serde_json::Map` is
+  can because core writes the payload for every host: `serde_json::Map` is
   ordered, so one payload has one spelling. That is also why it is the only
   fixture with no randomness in it — there is no key, nonce or signature at this
   layer, just the clock, which core takes from its caller and the fixture fixes.
@@ -298,15 +283,13 @@ both builds already require for the wasm module and the JNI library.
 - `payloads/calendars.json` is the calendar and event plaintext itself, byte
   for byte, as `payloads/notes.json` is for notes: a draft and the one spelling
   it writes, a stored payload and the record it reads back as, for the cases the
-  three clients disagreed about. Whether a field is trimmed, whether an absent
+  clients disagreed about. Whether a field is trimmed, whether an absent
   one is omitted or written null, which name an unnamed calendar takes, whether a
   rename keeps the colour and the flags, what becomes of a repeat rule this build
   cannot name, how reminders are ordered and which ones are carried unread, and
   what happens to a payload from a newer schema major. The constants include
   the reminder presets and the label every client shows for each. Read by
-  `sealbook-core`'s calendar tests,
-  `sealbook-web/src/lib/calendarParity.test.ts` and Android's
-  `CalendarPayloadTest`.
+  `sealbook-core`'s calendar tests and Android's `CalendarPayloadTest`.
 
   Generated by the ignored `regenerate` test in
   `crates/sealbook-core/tests/calendars.rs`:
@@ -372,21 +355,20 @@ operations are the queue and merge rules:
 `offline.outbox_push` folds a row's `pushes` through `outbox_push` from an empty
 outbox, the one operation a runner composes rather than calls once, and
 `offline.merge` returns the outcome in serde's tagged form with an absent
-`payload` as `null`. Rust calls them directly, the web through the wasm
-module and Android through uniffi, so a client does not implement an operation:
+`payload` as `null`. Rust calls them directly and Android through uniffi, so a
+client does not implement an operation:
 it binds it. A runner that meets an `op` it does not know fails the run, so a
 fixture cannot name one a host has not wired.
 
-### What a fifth client has to do
+### What a new client has to do
 
-1. Bind `sealbook-core` (wasm, uniffi, or link the crate) and expose each `op`
-   in the registry.
+1. Bind `sealbook-core` (uniffi, or link the crate) and expose each `op` in the
+   registry.
 2. Read `corpus.json`, then each listed file, and run the loop above.
 3. Read the fixture files from this directory rather than a copy.
 
-The existing runners are `crates/sealbook-core/tests/corpus.rs`,
-`sealbook-web/src/test/corpus.test.ts` and `sealbook-app`'s `CorpusTest.kt`.
-Firefox imports the web library and does not run its own.
+The existing runners are `crates/sealbook-core/tests/corpus.rs` and
+`sealbook-android`'s `CorpusTest.kt`.
 
 ### Forward compatibility
 
@@ -421,15 +403,15 @@ FUZZ_SEED=12345 cargo test -p sealbook-core --test corpus -- --ignored regenerat
 ```
 
 A seed that makes a host disagree with core is kept by committing the file it
-wrote. The web and Android repositories each run this nightly (`fuzz.yml`),
-with the date as the seed, against their pinned core.
+wrote. The Android repository runs this nightly (`fuzz.yml`), with the date as
+the seed, against its pinned core.
 
 ### Adding a case
 
 Add a row to the table that covers it. No runner changes. For a new operation,
 add its line to each runner's registry and a table to the manifest. For a new
 payload type, add a fixture file, list it in `corpus.json`, and add its
-operations to the three registries.
+operations to each runner's registry.
 
 ## Adding one
 
@@ -439,12 +421,11 @@ it pins, note it in the table above, and say in the comment which drift it
 catches.
 
 - `imports/contacts.vcf`, `imports/contacts.csv`, `imports/calendar.ics` and
-  `imports/expected.json` — sample files for the web and Android importers, and
-  the stored payloads both must produce from them. Written by hand, not
+  `imports/expected.json` — sample files for the importers, and the stored
+  payloads each must produce from them. Written by hand, not
   generated; `expected.json` is the contact and event payloads (timestamps
   without `created`/`updated`, instants without milliseconds) after each
-  client's own parser and core's writer. Held by `importParity.test.ts` and
-  Android's `ImportParityTest`.
+  client's own parser and core's writer. Held by Android's `ImportParityTest`.
 
 
 - `offline/offline.json` - the outbox, the three-way merge and the flush plan
@@ -464,7 +445,6 @@ catches.
   signed manifest entries for them, with core's answer for each case:
   `Verified`, `Moved` (the manifest is past a row, so read again) or
   `ManifestError` (a forged tombstone, a relabelled older ciphertext, an
-  unlisted or newer object). The cases are the web client's
-  `walkedRows.test.ts`. Generated by the ignored `regenerate` test in
+  unlisted or newer object). Generated by the ignored `regenerate` test in
   `sealbook-core/tests/walked_rows.rs`, which says how to run it. Read by core's
   tests only until a runner binds `check_rows_against_entries`.

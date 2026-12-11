@@ -96,7 +96,7 @@ pub fn payload_schema_readable(declared: &str) -> bool {
 ///
 /// Without this, a field written by a newer client is destroyed the first time an
 /// older one saves over it, which is silent data loss rather than a version error
-/// anyone would see. Mirrored by `mergePayload` in `sealbook-web`.
+/// anyone would see.
 pub fn merge_payload(
     previous: Option<&str>,
     fields: serde_json::Value,

@@ -133,7 +133,6 @@ pub const ADDRESS_BOOK_KEYS: &[&str] = &[
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CoreChannelKind {
     Work,
@@ -145,7 +144,6 @@ pub enum CoreChannelKind {
 
 /// An email or a phone number. `label` is only meaningful for `Custom`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreContactChannel {
     pub kind: CoreChannelKind,
@@ -161,7 +159,6 @@ pub struct CoreContactChannel {
 /// A postal address. `kind` is `Home`, `Work` or `Custom`, as the editors offer
 /// them; an unmarked one reads as `Home`. `label` is only meaningful for `Custom`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreContactAddress {
     pub kind: CoreChannelKind,
@@ -230,7 +227,6 @@ impl CoreContactAddress {
 
 /// One workplace and, when there is one, the title held there.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreContactWork {
     pub organization: String,
@@ -258,7 +254,6 @@ pub struct CoreContactWork {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CoreContactDateKind {
     Birthday,
@@ -267,7 +262,6 @@ pub enum CoreContactDateKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreContactDate {
     pub kind: CoreContactDateKind,
@@ -282,7 +276,6 @@ pub struct CoreContactDate {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreContactSocial {
     pub platform: String,
@@ -298,7 +291,6 @@ pub struct CoreContactSocial {
 /// A host editing an existing card builds this from [`contact_parse`] and changes
 /// the fields its UI owns, which is what carries a field it cannot show.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreContactDraft {
     pub name: String,
@@ -336,7 +328,6 @@ pub struct CoreContactDraft {
 
 /// One card as it was read back.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreContact {
     pub id: String,
@@ -380,7 +371,6 @@ pub struct CoreContact {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreAddressBookDraft {
     pub name: String,
@@ -399,7 +389,6 @@ pub struct CoreAddressBookDraft {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreAddressBook {
     pub id: String,

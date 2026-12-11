@@ -35,7 +35,6 @@ const DAY_SECS: i64 = 86_400;
 
 /// One item, as the trash rules need to see it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TrashNode {
     pub id: String,
@@ -54,7 +53,6 @@ pub struct TrashNode {
 
 /// An item the trash lists: trashed itself, and not inside anything trashed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TrashRoot {
     pub id: String,
@@ -70,7 +68,6 @@ pub struct TrashRoot {
 
 /// What restoring one item writes, besides clearing its stamp.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TrashRehome {
     /// The parent is still in the trash, so the item comes back at the top

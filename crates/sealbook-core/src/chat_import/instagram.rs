@@ -17,7 +17,6 @@ const MEDIA_FIELDS: [&str; 5] = ["photos", "videos", "audio_files", "gifs", "fil
 
 /// One thread of the export, as the host found it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreInstagramThread {
     /// The thread's folder below `messages/`, such as `inbox/anna_123`. Media

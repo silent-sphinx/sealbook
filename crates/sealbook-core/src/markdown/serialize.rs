@@ -1,5 +1,5 @@
-//! Writing a tree back to markdown, spelled as the web's `docToMarkdown` spells
-//! it after a note has been through its editor.
+//! Writing a tree back to markdown, spelled as a note is after it has been
+//! through an editor.
 
 use super::ast::{Block, Inline, ListItem, Table, TableCell, TableLayout};
 use super::table::write_layout;

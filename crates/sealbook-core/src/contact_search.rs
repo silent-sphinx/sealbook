@@ -17,7 +17,6 @@ use crate::{contact_parse, CoreContact};
 
 /// A stored card, as a host holds it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreContactSource {
     pub id: String,
@@ -26,7 +25,6 @@ pub struct CoreContactSource {
 
 /// An address book's name, which a search also reads.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreBookName {
     pub id: String,

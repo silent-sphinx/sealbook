@@ -461,8 +461,8 @@ pub fn rotation_sign(
 
 // ── Signed manifest ──
 //
-// Mirrors the WASM bindings exactly, so both clients compute the same digests and
-// signatures from the same Rust.
+// The same Rust every other client calls, so all compute the same digests and
+// signatures.
 
 fn digest32(b64_value: &str) -> Result<[u8; 32], CryptoError> {
     let bytes = unb64(b64_value)?;
@@ -869,7 +869,7 @@ pub fn server_safety_check(
     pinned_device_proof: Option<bool>,
 ) -> SafetyVerdict {
     use sealbook_protocol::profile::{
-        evaluate_crypto_profile, has_fatal, CryptoProfile, PinnedPosture, Severity, Transport,
+        evaluate_crypto_profile, has_fatal, CryptoProfile, PinnedPosture, Severity,
     };
 
     let profile: CryptoProfile = serde_json::from_str(&profile_json).unwrap_or_default();
@@ -878,7 +878,7 @@ pub fn server_safety_check(
             tls_kx_pq_required: pinned_pq_required.unwrap_or(false),
             opaque_requires_device_proof: pinned_device_proof.unwrap_or(false),
         });
-    let findings = evaluate_crypto_profile(&profile, Transport::Native, pinned);
+    let findings = evaluate_crypto_profile(&profile, pinned);
     let fatal = has_fatal(&findings);
     SafetyVerdict {
         findings: findings

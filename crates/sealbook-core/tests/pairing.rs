@@ -6,9 +6,9 @@
 //! sealed reply, the preview, the approval, and the roster pin the joining
 //! device ends up trusting. Then every refusal either side can raise.
 //!
-//! Held to the same document as `sealbook-web/src/lib/pairingParity.test.ts`
-//! and Android's `DevicePairingTest`, so a pairing that differs here differs
-//! from the other clients rather than from a copy of their output.
+//! Held to the same document as Android's `DevicePairingTest`, so a pairing that
+//! differs here differs from the other clients rather than from a copy of their
+//! output.
 //!
 //! Run `REGENERATE_PAIRING_FIXTURE=1 cargo test -p sealbook-core -- --ignored
 //! regenerate` to rewrite the fixture after a deliberate change.
@@ -49,7 +49,7 @@ const PAIR_ID: &str = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee";
 const USERNAME: &str = "alice";
 /// The manifest sequence the approver vouches for, sealed next to the roster pin.
 const APPROVER_MANIFEST_SEQ: u64 = 9;
-const DESCRIPTION: &str = "Firefox on macOS";
+const DESCRIPTION: &str = "Desktop app on macOS";
 const WAIT_JOIN: PairJoinPoll = PairJoinPoll::Wait {
     after_ms: PAIR_POLL_INTERVAL_MS,
 };

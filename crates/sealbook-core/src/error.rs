@@ -1,8 +1,7 @@
 //! The one error type every core decision returns.
 //!
-//! Variants are part of the binding surface: the TypeScript wrapper maps them
-//! onto the classes callers already catch and Kotlin matches on them, so a
-//! variant is renamed or removed only together with those two.
+//! Variants are part of the binding surface: Kotlin matches on them, so a
+//! variant is renamed or removed only together with the Android client.
 //!
 //! The free-text field is `detail`, not `message`: uniffi renders an error as a
 //! Kotlin exception, where a `message` field collides with `Throwable.message`
@@ -11,7 +10,6 @@
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Error))]
 #[serde(tag = "kind")]
 pub enum CoreError {
@@ -43,17 +41,11 @@ pub enum CoreError {
     )]
     StaleCollectionKey { expected: u64, held: u64 },
     #[error("object {object} has an envelope this build cannot read")]
-    Envelope {
-        #[cfg_attr(feature = "wasm", tsify(type = "string"))]
-        object: Uuid,
-    },
+    Envelope { object: Uuid },
     #[error(
         "attachment {object} failed its integrity check; the download was tampered with or corrupt"
     )]
-    AttachmentIntegrity {
-        #[cfg_attr(feature = "wasm", tsify(type = "string"))]
-        object: Uuid,
-    },
+    AttachmentIntegrity { object: Uuid },
     #[error(
         "server speaks protocol {reported}, this build speaks {expected}; update whichever is older",
         expected = sealbook_protocol::PROTOCOL_VERSION

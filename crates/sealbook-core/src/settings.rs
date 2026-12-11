@@ -31,8 +31,7 @@ pub use sealbook_protocol::ACCOUNT_SETTINGS_ID;
 /// toggles degrade to everything enabled there.
 pub const ACCOUNT_SETTINGS_CONTENT_TYPE: &str = "application/sealbook.settings+json";
 
-/// Where the web client sealed these settings before the default calendar took
-/// the id. Read only to migrate them off it.
+/// Where settings were sealed before the default calendar took the id. Read only to migrate them off it.
 pub const LEGACY_ACCOUNT_SETTINGS_ID: &str = "00000000-0000-0000-0000-000000000003";
 
 pub const ACCOUNT_SETTINGS_KEYS: &[&str] =
@@ -57,7 +56,6 @@ pub const ACCENTS: &[&str] = &["blue", "cyan", "green", "amber", "rose", "purple
 pub const DEFAULT_ACCENT: &str = "blue";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreFeatureFlag {
     pub key: String,
@@ -66,7 +64,6 @@ pub struct CoreFeatureFlag {
 
 /// The settings as they are drafted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreAccountSettingsDraft {
     /// A flag missing here is on.
@@ -83,7 +80,6 @@ pub struct CoreAccountSettingsDraft {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreAccountSettings {
     /// Every known feature, in [`FEATURES`] order.

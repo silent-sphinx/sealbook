@@ -1,8 +1,7 @@
 //! An incremental read's rows, checked against the signed manifest entries for
 //! them, against the fixture the clients share.
 //!
-//! The cases are the web client's `walkedRows.test.ts`, with the exact answer
-//! core gives for each. A host checks itself by calling its binding on the rows
+//! Each case carries the exact answer core gives. A host checks itself by calling its binding on the rows
 //! and entries and comparing.
 //!
 //! Regenerate with:

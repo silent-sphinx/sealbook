@@ -47,7 +47,6 @@ pub const TASK_EXPORT_VERSION: &str = "1.1";
 /// `due_local` and `anchor_local` are `YYYY-MM-DD` for an all-day value and
 /// `YYYY-MM-DDTHH:MM` (seconds optional) for a timed one.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreTaskClock {
     /// UTC, written as `completedAt` and into `completions`.
@@ -62,7 +61,6 @@ pub struct CoreTaskClock {
 
 /// One task to write, under its id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreTaskWrite {
     pub id: String,
@@ -70,7 +68,6 @@ pub struct CoreTaskWrite {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreTaskListWrite {
     pub id: String,
@@ -79,7 +76,6 @@ pub struct CoreTaskListWrite {
 
 /// What ticking a task writes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreTaskCompletion {
     pub task: CoreTaskDraft,
@@ -96,7 +92,6 @@ pub struct CoreTaskCompletion {
 /// The writes and deletes one task action makes. A non-empty `refusal` is the
 /// sentence to show instead, with nothing to write.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreTaskPlan {
     pub tasks: Vec<CoreTaskWrite>,
@@ -119,7 +114,6 @@ impl CoreTaskPlan {
 /// What the task order needs of one task. `due_at` is the due moment in epoch
 /// milliseconds, local midnight for an all-day task, and `None` for no due date.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreTaskOrderItem {
     pub id: String,
@@ -134,7 +128,6 @@ pub struct CoreTaskOrderItem {
 /// One task read from an import file. `source_id` is the id the file gave it,
 /// which a subtask's `draft.parent_id` still points at.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreImportedTask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -143,7 +136,6 @@ pub struct CoreImportedTask {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreTaskImport {
     /// Every parent before its subtasks.
@@ -502,7 +494,6 @@ pub fn order_tasks(items: &[CoreTaskOrderItem]) -> Vec<String> {
 /// `due_local` is `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, as in [`CoreTaskClock`].
 /// `completed_local` is the local `YYYY-MM-DDTHH:MM` of `completedAt`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreTaskAgendaItem {
     pub id: String,
@@ -521,7 +512,6 @@ pub struct CoreTaskAgendaItem {
 /// `week` holds the five days after tomorrow, so it and `tomorrow` cover the
 /// next seven. A timed task whose time has passed is overdue on its own day.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreTaskAgenda {
     pub overdue: Vec<String>,

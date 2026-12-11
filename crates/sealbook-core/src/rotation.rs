@@ -29,7 +29,6 @@ use crate::CoreError;
 /// Typed rather than free text because each of these is something to tell the
 /// user about, and each host has its own wording for it.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(tag = "refusal")]
 pub enum RotationRefusal {
@@ -53,7 +52,6 @@ pub enum RotationRefusal {
     /// counting it would drop the object from the collection for good.
     #[error("object {object} cannot be re-sealed: {}", reason.detail())]
     Unreadable {
-        #[cfg_attr(feature = "wasm", tsify(type = "string"))]
         object: Uuid,
         reason: UnreadableReason,
     },
@@ -61,7 +59,6 @@ pub enum RotationRefusal {
 
 /// Where the collection is when a rotation starts, as a verified read left it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RotationState {
     pub manifest_seq: u64,
@@ -73,10 +70,8 @@ pub struct RotationState {
 
 /// One row to be re-sealed, with the revision the rotation gives it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ResealRow {
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub id: Uuid,
     /// The revision after the rotation, not the one the row was served at.
     pub revision: u64,
@@ -87,7 +82,6 @@ pub struct ResealRow {
 
 /// What a rotation writes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RotationPlan {
     /// Re-sealed under the new key, in the order served, at consecutive
@@ -103,7 +97,6 @@ pub struct RotationPlan {
     /// signing for them again, named in the request's `drop_tombstones`. The
     /// manifest is what authorises that: the server retires exactly these rows
     /// and recomputes the digest from what it then holds.
-    #[cfg_attr(feature = "wasm", tsify(type = "string[]"))]
     pub retired: Vec<Uuid>,
     /// The sequence, epoch and revision the rotation's manifest is signed over.
     pub manifest: ManifestPlan,
@@ -112,7 +105,7 @@ pub struct RotationPlan {
 /// The rows and numbers a rotation writes, from the collection as read.
 ///
 /// Classifies by the row-level tombstone flag, which is what the manifest
-/// vouches for. A sealed tombstone, which only the web client writes, is a live
+/// vouches for. A sealed tombstone, which only a retired client wrote, is a live
 /// row here and is re-sealed with its envelope untouched, so a rotation never
 /// has to consult the label the server serves.
 pub fn rotation_plan(
@@ -230,7 +223,6 @@ pub fn reseal_row(
 /// A row re-sealed, and whether its payload was moved to the current schema on
 /// the way.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreResealed {
     pub row: CoreSealedRow,
@@ -408,7 +400,6 @@ pub fn rotation_wraps_typed(
 /// One wrap of the new key, with the binary fields base64url as the hosts hold
 /// them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreKeyWrap {
     pub recipient_kind: String,
@@ -420,7 +411,6 @@ pub struct CoreKeyWrap {
 
 /// [`RotationWraps`] as a host carries it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreRotationWraps {
     pub key_wraps: Vec<CoreKeyWrap>,

@@ -19,16 +19,15 @@ if [[ "${1:-}" == "--strict" ]]; then
 fi
 [[ $# -gt 0 ]] || { echo "usage: $0 [--strict] HOST_SRC_DIR..." >&2; exit 2; }
 
-SEAL_WRAPPERS='lib/wasm\.ts|lib/clientCore\.ts|api/VaultClient\.kt'
-EXCLUDE='/uniffi/|/pkg/|/test/|\.test\.|Test\.kt'
+SEAL_WRAPPERS='api/VaultClient\.kt'
+EXCLUDE='/uniffi/|/test/|Test\.kt'
 REGISTER="$(dirname "$0")/host-exceptions.txt"
 # path-suffix:rule pairs read from the register
 EXCEPTIONS=()
 while IFS='|' read -r rule location _; do
   rule="${rule//[[:space:]]/}"
   [[ "$rule" == seal || "$rule" == type ]] || continue
-  path="${location#*web }"
-  path="${path#*Android }"
+  path="${location#*Android }"
   path="${path//[[:space:]]/}"
   EXCEPTIONS+=("$path:$rule")
 done < <(grep -v '^#' "$REGISTER")
@@ -38,7 +37,7 @@ scan() {
   local rule="$1" pattern="$2" dir="$3"
   while IFS= read -r hit; do
     findings+=("$rule:$hit")
-  done < <(grep -rnE --include='*.ts' --include='*.tsx' --include='*.kt' "$pattern" "$dir" |
+  done < <(grep -rnE --include='*.kt' "$pattern" "$dir" |
     grep -vE "$EXCLUDE")
 }
 
@@ -46,7 +45,7 @@ for dir in "$@"; do
   scan type '"@type"|@type\\"' "$dir"
   while IFS= read -r hit; do
     grep -qE "$SEAL_WRAPPERS" <<<"${hit%%:*}" || findings+=("seal:$hit")
-  done < <(grep -rnE --include='*.ts' --include='*.tsx' --include='*.kt' \
+  done < <(grep -rnE --include='*.kt' \
     '\b(seal_object|open_object|sealObject|openObject)\(' "$dir" | grep -vE "$EXCLUDE")
 done
 

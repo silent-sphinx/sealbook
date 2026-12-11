@@ -15,7 +15,6 @@ const SELF_NAME: &str = "Me";
 
 /// Column numbers, from 0.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreChatCsvMapping {
     /// The header row, for the user to choose from.

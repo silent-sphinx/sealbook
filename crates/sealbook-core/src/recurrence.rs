@@ -292,8 +292,8 @@ pub fn recurrence_next(anchor: &str, rule: &CoreRecurrence, after: &str) -> Opti
     None
 }
 
-/// Whether `text` is a real calendar day, the check the hosts' own date parsing
-/// is too lenient to make: `2026-02-30` is a date to a JavaScript `Date`.
+/// Whether `text` is a real calendar day, the check lenient date parsers miss:
+/// many accept `2026-02-30` and roll it over to March.
 pub fn is_calendar_day(text: &str) -> bool {
     text.trim().len() == 10 && parse_day(text).is_some()
 }

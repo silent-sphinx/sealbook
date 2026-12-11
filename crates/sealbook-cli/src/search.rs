@@ -1,8 +1,8 @@
 //! `search`: one query across everything the vault holds.
 //!
 //! Ranking, folding, snippets and the per-kind cap are core's `VaultIndex`.
-//! What this file decides is what is put into it, which is what the web's
-//! search palette puts in: what each tab lists by default. Archived contacts
+//! What this file decides is what is put into it, which is what the other
+//! clients' search puts in: what each tab lists by default. Archived contacts
 //! and books, finished tasks, events in an archived calendar, notes, tasks and
 //! bookmarks in an archived notebook, list or collection, and any feature
 //! switched off are left out. Hiding a container from the overviews does not

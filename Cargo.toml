@@ -7,8 +7,6 @@ members = [
     "crates/sealbook-client",
     "crates/sealbook-server",
     "crates/sealbook-cli",
-    "crates/sealbook-wasm",
-    "crates/sealbook-strength",
     "crates/sealbook-android",
     "crates/sealbook-vault",
 ]
@@ -17,8 +15,9 @@ members = [
 edition = "2021"
 license = "Apache-2.0"
 version = "3.0.0"
-# `as_chunks` in sealbook-crypto, and the highest `rust-version` in the resolved
-# dependency graph, are both 1.88.
+# `as_chunks` in sealbook-crypto, and the highest `rust-version` in the server's
+# and CLI's dependency graphs, are both 1.88. Crates that need more
+# (sealbook-vault, sealbook-android) declare their own.
 rust-version = "1.88"
 
 [workspace.dependencies]
@@ -65,7 +64,4 @@ rcgen = "0.13"
 time = { version = "0.3", default-features = false, features = ["std", "formatting", "parsing"] }
 webpki-roots = "1"
 tower = { version = "0.5", features = ["limit"] }
-tower-http = { version = "0.6", features = ["cors", "timeout"] }
-wasm-bindgen = "0.2"
-js-sys = "0.3"
-console_error_panic_hook = "0.1"
+tower-http = { version = "0.6", features = ["timeout"] }

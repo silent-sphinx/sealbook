@@ -24,7 +24,6 @@ use crate::{CoreError, CoreManifestEntry, SYNC_RESTART_LIMIT};
 
 /// One object to seal and send.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FlushWrite {
     pub id: String,
@@ -46,7 +45,6 @@ pub struct FlushWrite {
 
 /// A queued write with nothing to send, taken out of the outbox at once.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FlushDrop {
     pub id: String,
@@ -57,7 +55,6 @@ pub struct FlushDrop {
 /// In queued order, so a container is written before the items in it. A
 /// conflict's two writes are adjacent.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FlushPlan {
     pub writes: Vec<FlushWrite>,
@@ -65,7 +62,6 @@ pub struct FlushPlan {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FlushGuard {
     /// Outbox writes whose object moved since the plan: walk and plan again.
@@ -76,7 +72,6 @@ pub struct FlushGuard {
 
 /// What a failed write request means for the writes in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum FlushFailure {
     /// Keep them and try again: the network, the server, or a write that lost

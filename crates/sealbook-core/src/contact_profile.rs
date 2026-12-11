@@ -46,7 +46,6 @@ pub const PROFILE_KEYS: &[&str] = &[
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CoreFoodPolarity {
     #[default]
@@ -55,7 +54,6 @@ pub enum CoreFoodPolarity {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreProfileFood {
     pub polarity: CoreFoodPolarity,
@@ -65,7 +63,6 @@ pub struct CoreProfileFood {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreProfilePet {
     pub name: String,
@@ -78,7 +75,6 @@ pub struct CoreProfilePet {
 /// Dates on the sections that carry them are partial ISO strings (`YYYY`,
 /// `YYYY-MM`, `YYYY-MM-DD`), since a job or a life event often has only a year.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreProfileCareer {
     pub organization: String,
@@ -93,7 +89,6 @@ pub struct CoreProfileCareer {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreProfileRelationship {
     pub name: String,
@@ -109,7 +104,6 @@ pub struct CoreProfileRelationship {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreProfileLifeEvent {
     pub title: String,
@@ -121,7 +115,6 @@ pub struct CoreProfileLifeEvent {
 
 /// Family, friends and colleagues share a shape; only family shows `relation`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreProfilePerson {
     pub name: String,
@@ -135,7 +128,6 @@ pub struct CoreProfilePerson {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreProfileCustom {
     pub title: String,
@@ -147,7 +139,6 @@ pub struct CoreProfileCustom {
 /// Every list is always present. An empty profile is not written at all, so a
 /// card nobody has filled the sections of carries no key and no bytes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreContactProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]

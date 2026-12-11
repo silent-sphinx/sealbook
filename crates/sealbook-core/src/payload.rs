@@ -216,7 +216,6 @@ pub(crate) fn as_object(raw: &str) -> Option<Map<String, Value>> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CorePayloadKind {
     Contact,

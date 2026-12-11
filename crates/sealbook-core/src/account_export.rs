@@ -31,7 +31,6 @@ use crate::CoreError;
 use sealbook_protocol::{ACCOUNT_EXPORT_TYPE, ACCOUNT_EXPORT_VERSION};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreExportAccount {
     pub server: String,
@@ -43,7 +42,6 @@ pub struct CoreExportAccount {
 
 /// One object as a vault holds it: `payload` is the plaintext as stored.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreExportObject {
     pub id: String,
@@ -52,7 +50,6 @@ pub struct CoreExportObject {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreAccountImport {
     /// In file order, ids lowercased, each payload the text that goes back.

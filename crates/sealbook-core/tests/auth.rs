@@ -13,9 +13,9 @@
 //! fixture pins those decisions, as the pairing fixture pins codes and paths
 //! rather than an approval's bytes.
 //!
-//! Held to the same document as `sealbook-web/src/lib/authParity.test.ts` and
-//! Android's `AccountAuthTest`, so an auth flow that differs here differs from
-//! the other clients rather than from a copy of their output.
+//! Held to the same document as Android's `AccountAuthTest`, so an auth flow that
+//! differs here differs from the other clients rather than from a copy of their
+//! output.
 //!
 //! Run `REGENERATE_AUTH_FIXTURE=1 cargo test -p sealbook-core -- --ignored
 //! regenerate` to rewrite the fixture after a deliberate change.

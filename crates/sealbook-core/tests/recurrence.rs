@@ -1,7 +1,7 @@
 //! Repeat rules, against the fixture every client's expansion is checked with.
 //!
-//! The cases are the ones the web's walk by period and Android's walk by day
-//! could read differently: short months, a fifth weekday, a leap day, a `count`
+//! The cases are the ones a walk by period and Android's walk by day could read
+//! differently: short months, a fifth weekday, a leap day, a `count`
 //! reached before the window opens, a zero `count`, an `until` that is not a
 //! date, and an interval that skips the anchor's own week.
 //!

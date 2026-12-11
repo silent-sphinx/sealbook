@@ -813,9 +813,9 @@ async fn notes_and_notebooks_are_encrypted_and_hidden_from_the_contact_list() {
         .iter()
         .all(|(_, json)| !json.contains("\"@type\":\"Notebook\"")));
 
-    // A note is not a contact. The web client's type dispatch has an
-    // "anything else is a contact" fallback, so this is the assertion that
-    // catches a content type going astray.
+    // A note is not a contact. A client whose type dispatch falls back to
+    // "anything else is a contact" would show it as one, so this is the
+    // assertion that catches a content type going astray.
     let contacts = client.list_contacts().await.expect("contacts");
     assert!(contacts.is_empty(), "a note was listed as a contact");
 
@@ -7461,7 +7461,7 @@ async fn the_root_serves_a_status_page_and_its_logo() {
     let body = resp.text().await.unwrap();
     assert!(body.contains("Server running"));
     assert!(body.contains(&format!("<code>{host}</code>")));
-    assert!(body.contains("sealbook-web"));
+    assert!(body.contains("sealbook-desktop"));
     // A client is the only way in, and the page has to say so.
     assert!(body.contains("you need a Sealbook client"));
 

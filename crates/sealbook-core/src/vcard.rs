@@ -134,7 +134,6 @@ fn channel(kind: CoreChannelKind, label: Option<String>, value: String) -> CoreC
 /// A card or row the file held that had nothing to name it by, so a host can say
 /// how many were left out rather than lose them quietly.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreContactSkipped {
     pub label: String,
@@ -142,7 +141,6 @@ pub struct CoreContactSkipped {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreContactImport {
     pub contacts: Vec<CoreContactDraft>,

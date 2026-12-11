@@ -1,9 +1,7 @@
 //! The server's self-described crypto posture, and the check a client runs before
 //! it authenticates or sends anything identifying.
 //!
-//! The web client carries the same check in `profile.ts`. There is no codegen
-//! between the two, so the pairing is kept by the tests on both sides. The profile
-//! is self-reported over TLS, so a dishonest server can lie about every field;
+//! The profile is self-reported over TLS, so a dishonest server can lie about every field;
 //! what makes the check bite is an honestly misconfigured server, and the pinned
 //! posture that catches a server weakening itself between visits.
 
@@ -39,16 +37,6 @@ pub struct CryptoProfile {
 pub enum Severity {
     Fatal,
     Warn,
-}
-
-/// How much of the transport a client controls. The web and the Firefox extension
-/// hand TLS to the browser, so they cannot require the post-quantum key exchange;
-/// a server that reports it does not require it is a warning there, and a hard
-/// stop on the native clients.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Transport {
-    Native,
-    Browser,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,13 +118,11 @@ fn exact(
 }
 
 /// Compares the server's advertised crypto posture against what this build
-/// requires, before anything identifying is sent. `transport` decides the one
-/// field whose severity depends on the client; `pinned` is the posture accepted
-/// for this server before, if any, so a flag that was required then and is not now
-/// is fatal whatever the transport.
+/// requires, before anything identifying is sent. `pinned` is the posture
+/// accepted for this server before, if any, so a flag that was required then and
+/// is not now is reported as a change rather than as a first sighting.
 pub fn evaluate_crypto_profile(
     reported: &CryptoProfile,
-    transport: Transport,
     pinned: Option<PinnedPosture>,
 ) -> Vec<ProfileFinding> {
     let mut findings = Vec::new();
@@ -232,7 +218,7 @@ pub fn evaluate_crypto_profile(
                      change."
                         .into(),
                 ));
-            } else if transport == Transport::Native {
+            } else {
                 findings.push(finding(
                     "pq_required",
                     Severity::Fatal,
@@ -240,17 +226,6 @@ pub fn evaluate_crypto_profile(
                     "false",
                     "This server reports that it does not require the post-quantum key exchange. \
                      Sealbook treats that as unsafe and will not connect."
-                        .into(),
-                ));
-            } else {
-                findings.push(finding(
-                    "pq_required",
-                    Severity::Warn,
-                    "true",
-                    "false",
-                    "This server reports that it does not require the post-quantum key exchange. \
-                     Your browser cannot verify the key exchange, so it cannot rule out a \
-                     downgrade. Continue only if you trust this server and your network."
                         .into(),
                 ));
             }
@@ -346,7 +321,7 @@ mod tests {
 
     #[test]
     fn a_standard_profile_has_no_findings() {
-        assert!(evaluate_crypto_profile(&standard(), Transport::Native, None).is_empty());
+        assert!(evaluate_crypto_profile(&standard(), None).is_empty());
     }
 
     #[test]
@@ -357,7 +332,7 @@ mod tests {
         profile.protocol = Some("sealbook-v9".into());
         profile.signature_algorithms = Some(vec!["Ed25519".into()]);
         profile.hpke_ciphersuite = Some("hpke-x25519".into());
-        let findings = evaluate_crypto_profile(&profile, Transport::Native, None);
+        let findings = evaluate_crypto_profile(&profile, None);
         assert!(has_fatal(&findings));
         assert_eq!(
             fields(&findings, Severity::Fatal),
@@ -376,7 +351,7 @@ mod tests {
         let mut profile = standard();
         profile.object_aead = None;
         profile.protocol = None;
-        let findings = evaluate_crypto_profile(&profile, Transport::Native, None);
+        let findings = evaluate_crypto_profile(&profile, None);
         assert!(!has_fatal(&findings));
         assert_eq!(
             fields(&findings, Severity::Warn),
@@ -385,23 +360,20 @@ mod tests {
     }
 
     #[test]
-    fn post_quantum_not_required_depends_on_the_transport() {
+    fn post_quantum_not_required_is_fatal() {
         let mut profile = standard();
         profile.tls_kx_pq_required = Some(false);
-        let native = evaluate_crypto_profile(&profile, Transport::Native, None);
-        assert_eq!(fields(&native, Severity::Fatal), ["pq_required"]);
-        let browser = evaluate_crypto_profile(&profile, Transport::Browser, None);
-        assert!(!has_fatal(&browser));
-        assert_eq!(fields(&browser, Severity::Warn), ["pq_required"]);
+        let findings = evaluate_crypto_profile(&profile, None);
+        assert_eq!(fields(&findings, Severity::Fatal), ["pq_required"]);
     }
 
     #[test]
-    fn a_pinned_requirement_that_was_dropped_is_fatal_even_in_a_browser() {
+    fn a_pinned_requirement_that_was_dropped_is_fatal() {
         let mut profile = standard();
         profile.tls_kx_pq_required = Some(false);
         profile.opaque_requires_device_proof = Some(false);
         let pinned = standard().pinned_posture();
-        let findings = evaluate_crypto_profile(&profile, Transport::Browser, Some(pinned));
+        let findings = evaluate_crypto_profile(&profile, Some(pinned));
         assert_eq!(
             fields(&findings, Severity::Fatal),
             ["pq_required", "device_proof"]
@@ -412,7 +384,7 @@ mod tests {
     fn device_proof_off_is_only_a_warning_until_it_has_been_seen_on() {
         let mut profile = standard();
         profile.opaque_requires_device_proof = Some(false);
-        let findings = evaluate_crypto_profile(&profile, Transport::Native, None);
+        let findings = evaluate_crypto_profile(&profile, None);
         assert!(!has_fatal(&findings));
         assert_eq!(fields(&findings, Severity::Warn), ["device_proof"]);
     }
@@ -422,7 +394,7 @@ mod tests {
         let mut profile = standard();
         profile.tls_version = Some("TLS1.2".into());
         profile.phrase_recovery_scheme = Some("other".into());
-        let findings = evaluate_crypto_profile(&profile, Transport::Native, None);
+        let findings = evaluate_crypto_profile(&profile, None);
         assert!(!has_fatal(&findings));
         assert_eq!(
             fields(&findings, Severity::Warn),
@@ -434,7 +406,7 @@ mod tests {
     fn a_profile_from_an_older_server_with_a_recovery_ciphersuite_is_still_read() {
         let old = r#"{"protocol":"sealbook-v1","recovery_ciphersuite":"aead-recovery-argon2id-m65536-t3-p1"}"#;
         let profile: CryptoProfile = serde_json::from_str(old).unwrap();
-        let findings = evaluate_crypto_profile(&profile, Transport::Native, None);
+        let findings = evaluate_crypto_profile(&profile, None);
         assert!(!findings.iter().any(|f| f.field == "recovery_ciphersuite"));
     }
 

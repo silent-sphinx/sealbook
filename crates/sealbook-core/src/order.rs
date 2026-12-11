@@ -11,7 +11,6 @@ use crate::recurrence::days_from_civil;
 /// What a list needs to order one entry: a name to compare, and for the
 /// recency orders the pin and the latest edit.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreOrderItem {
     pub id: String,
@@ -122,7 +121,6 @@ pub fn order_by_recency(items: &[CoreOrderItem], pinned_first: bool) -> Vec<Stri
 
 /// What a bookmark list can be put in order by.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "kebab-case")]
 pub enum CoreBookmarkSort {
@@ -140,7 +138,6 @@ pub enum CoreBookmarkSort {
 /// What ordering one bookmark needs: the title as listed, the address, and the
 /// two dates the payload may carry.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreBookmarkOrderItem {
     pub id: String,

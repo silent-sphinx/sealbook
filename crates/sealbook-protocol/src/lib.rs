@@ -47,8 +47,7 @@ pub const ADDRESS_BOOK_ID_PROP: &str = "sealbook:addressBookId";
 
 /// The `@type` and `version` of a full account export, the one file that carries
 /// a whole vault decrypted. Every client that writes one writes these, so an
-/// export from the CLI and one from `sealbook-web` are the same document;
-/// `sealbook-web` mirrors them in `src/lib/accountExport.ts`.
+/// export from any client is the same document.
 pub const ACCOUNT_EXPORT_TYPE: &str = "SealbookAccountExport";
 pub const ACCOUNT_EXPORT_VERSION: &str = "1.1";
 

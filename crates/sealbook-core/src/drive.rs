@@ -67,7 +67,6 @@ pub fn resolve_drive_folder_id(folder_id: Option<String>) -> String {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreDriveFolderDraft {
     pub name: String,
@@ -82,7 +81,6 @@ pub struct CoreDriveFolderDraft {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreDriveFolder {
     pub id: String,
@@ -115,7 +113,6 @@ impl CoreDriveFolder {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreDriveFileDraft {
     pub name: String,
@@ -132,7 +129,6 @@ pub struct CoreDriveFileDraft {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreDriveFile {
     pub id: String,

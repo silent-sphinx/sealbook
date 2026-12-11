@@ -57,7 +57,6 @@ use rate_limit::RateLimiter;
 use recovery::*;
 use session::*;
 use tower::limit::ConcurrencyLimitLayer;
-use tower_http::cors::CorsLayer;
 use tower_http::timeout::TimeoutLayer;
 
 /// A login challenge that has been issued but not yet opened by the device.
@@ -1122,7 +1121,6 @@ fn router(state: Shared) -> Router<Shared> {
         .merge(rotation)
         .merge(attachments)
         .layer(from_fn(security_headers))
-        .layer(cors_layer())
 }
 
 /// Most entries a pending-handshake table holds, for the tables whose entries

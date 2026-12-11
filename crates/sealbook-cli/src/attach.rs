@@ -4,11 +4,10 @@
 //! driven by `SealbookClient`. What is decided here is the host's part: which
 //! record holds the reference, and what the note body says about it.
 //!
-//! A note shows a photo through `![name](attachment:<id>)` in its body, and the
-//! web drops the entries its body no longer shows when an editing session ends.
-//! So `add --to <note>` writes that reference too, or the photo would be gone
-//! the next time the note was opened in the web. Notes hold photos only, as the
-//! web's do; any other file goes on a contact.
+//! A note shows a photo only where its body has `![name](attachment:<id>)`, so
+//! `add --to <note>` writes that reference too, or the photo would be stored but
+//! never shown. Notes hold photos only, as in the other clients; any other file
+//! goes on a contact.
 //!
 //! Every change writes the record first and touches the stored attachment
 //! after, so a failure never leaves a record pointing at bytes that are gone.

@@ -26,7 +26,6 @@ use crate::vcard::{trim, unescape};
 /// or a local wall-clock time with no zone (`2026-10-01T09:00:00`), which the host
 /// resolves in `start_zone` or `end_zone`, or its own zone where that is absent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreIcsEvent {
     pub title: String,
@@ -51,7 +50,6 @@ pub struct CoreIcsEvent {
 /// rather than lose it quietly. One unreadable date in an export of hundreds must
 /// not cost the rest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreIcsSkipped {
     pub title: String,
@@ -59,7 +57,6 @@ pub struct CoreIcsSkipped {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreIcsImport {
     pub events: Vec<CoreIcsEvent>,
@@ -71,7 +68,6 @@ pub struct CoreIcsImport {
 
 /// An event to write out, with the id its `UID` is made from.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreIcsExportEvent {
     pub id: String,

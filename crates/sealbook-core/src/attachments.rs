@@ -6,8 +6,8 @@
 //! therefore never rewrites a chunk and the eager sync never pulls one.
 //!
 //! The bytes stay in the host. A 4 MB chunk carried as a field of a boundary
-//! record would cross the wasm boundary element by element, so the sealed and
-//! opened buffers are function arguments and returns, which both bindings carry
+//! record would cross the uniffi boundary element by element, so the sealed and
+//! opened buffers are function arguments and returns, which the binding carries
 //! as a native byte array. Everything else here is a decision: the plan, the
 //! paths, the nonce header, the limits, the hash and what makes a download
 //! acceptable.
@@ -53,7 +53,6 @@ pub const ORPHAN_GRACE_SECS: i64 = 48 * 60 * 60;
 /// Typed rather than free text because each of these is something to tell the
 /// user about, and each host has its own wording for it.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(tag = "refusal")]
 pub enum AttachmentRefusal {
@@ -82,10 +81,8 @@ pub enum AttachmentRefusal {
 /// and both are returned for the owning record to keep: the key is the only way
 /// back to the bytes and nothing re-derives it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AttachmentPlan {
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub attachment_id: Uuid,
     /// Base64url of the 32-byte attachment key, as the owning record stores it.
     pub key: String,
@@ -105,7 +102,6 @@ pub struct AttachmentPlan {
 /// zeros are the Padme padding and only ever follow the file's last byte, so a
 /// chunk past it has `start == end` and is all zeros.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ChunkRange {
     pub index: u32,
@@ -121,7 +117,6 @@ pub struct ChunkRange {
 /// every host reads whole into memory. `max_file_size` is the ceiling for a
 /// drive file, which is streamed: see [`file_attachment_plan`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AttachmentLimits {
     pub max_size: u64,
@@ -134,10 +129,8 @@ pub struct AttachmentLimits {
 
 /// An attachment as the listing serves it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AttachmentRow {
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub attachment_id: Uuid,
     pub state: String,
     pub created_at: i64,
@@ -148,19 +141,15 @@ pub struct AttachmentRow {
 /// `seen` is what stops a server whose cursor does not advance from being paged
 /// forever. The CLI had no such guard.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SweepCursor {
-    #[cfg_attr(feature = "wasm", tsify(type = "string | undefined"))]
     pub after: Option<Uuid>,
-    #[cfg_attr(feature = "wasm", tsify(type = "string[]"))]
     #[serde(default)]
     pub seen: Vec<Uuid>,
 }
 
 /// One page of a sweep. `next` is `None` when the listing is exhausted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SweepPage {
     pub rows: Vec<AttachmentRow>,
@@ -595,7 +584,6 @@ pub fn attachment_verify(
 
 /// What one stored payload says about the attachments it names.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AttachmentReferences {
     pub ids: Vec<Uuid>,

@@ -16,7 +16,6 @@ use crate::{
 const MINUTE: usize = 16;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreChatMerge {
     /// The archived participants, with anyone new added.

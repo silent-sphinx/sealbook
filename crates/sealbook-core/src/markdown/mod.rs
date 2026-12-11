@@ -1,9 +1,9 @@
 //! The markdown subset a note body is stored in: parsing, writing back, and
 //! repair for text that arrives from another program.
 //!
-//! The parser and writer follow sealbook-web's `markdown.ts` and `noteDoc.ts`,
-//! pinned by the shared fixtures under `fixtures/notes/`. A host that writes a
-//! note must produce what the web would, or each client rewrites the other's text.
+//! The parser and writer are pinned by the shared fixtures under
+//! `fixtures/notes/`. A host that writes a note must produce what they record, or
+//! each client rewrites the other's text.
 
 mod ast;
 mod inline;

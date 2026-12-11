@@ -44,7 +44,6 @@ pub const BOOKMARK_UNRECOGNISED: &str =
 
 /// One bookmark from a file, and the folder it was in.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreImportedBookmark {
     /// `collection_id` is empty: the host chooses where it goes.
@@ -55,7 +54,6 @@ pub struct CoreImportedBookmark {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreBookmarkImport {
     pub bookmarks: Vec<CoreImportedBookmark>,
@@ -65,7 +63,6 @@ pub struct CoreBookmarkImport {
 
 /// A collection an import has to make, with the id it will be written under.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreNewBookmarkCollection {
     pub id: String,
@@ -74,7 +71,6 @@ pub struct CoreNewBookmarkCollection {
 
 /// What happens to one folder of an imported file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CoreFolderAction {
@@ -91,7 +87,6 @@ pub enum CoreFolderAction {
 
 /// What to do with the folder at `path`, outermost first, matched ignoring case.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreFolderRule {
     pub path: Vec<String>,
@@ -100,7 +95,6 @@ pub struct CoreFolderRule {
 
 /// How an import treats the folders of a file.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreBookmarkImportOptions {
     /// Folders this many levels down or fewer become collections unless a rule
@@ -112,7 +106,6 @@ pub struct CoreBookmarkImportOptions {
 
 /// One folder of an imported file, as the options would treat it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreImportFolder {
     /// Outermost first. A parent is listed before the folders in it.
@@ -129,7 +122,6 @@ pub struct CoreImportFolder {
 
 /// Where an import's bookmarks go.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreBookmarkImportPlan {
     /// Parents before the collections nested in them.

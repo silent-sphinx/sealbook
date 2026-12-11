@@ -163,7 +163,6 @@ pub fn normalize_tags(tags: &[String]) -> Vec<String> {
 
 /// One bookmark as it is drafted, before it is written.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreBookmarkDraft {
     pub url: String,
@@ -185,7 +184,6 @@ pub struct CoreBookmarkDraft {
 
 /// One bookmark as it was read back.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreBookmark {
     pub id: String,
@@ -234,7 +232,6 @@ impl CoreBookmark {
 
 /// A collection as it is drafted.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreBookmarkCollectionDraft {
     pub name: String,
@@ -255,7 +252,6 @@ pub struct CoreBookmarkCollectionDraft {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreBookmarkCollection {
     pub id: String,

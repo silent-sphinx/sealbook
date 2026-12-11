@@ -39,7 +39,6 @@ pub const SYNC_RESTART_LIMIT: u32 = 3;
 /// Carries no rows: the host accumulates those and drops them when core
 /// answers [`WalkStep::Restart`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct WalkCursor {
     /// The revision the walk started after. A restart returns here, so an
@@ -67,7 +66,6 @@ pub struct WalkCursor {
 
 /// What a walk decision reads out of a page, with the rows left to the host.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ChangesPage {
     /// The page's manifest, verbatim, or `None` for a collection with none.
@@ -83,7 +81,6 @@ pub struct ChangesPage {
 
 /// One turn of a walk.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum WalkStep {
     /// Ask again with this cursor, keeping the rows read so far.
@@ -97,7 +94,6 @@ pub enum WalkStep {
 
 /// A completed walk, apart from its rows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct WalkOutcome {
     /// To be checked against the rows with `manifest_verify`. `None` means the
@@ -117,10 +113,8 @@ pub struct WalkOutcome {
 
 /// An object as the feed served it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreSealedRow {
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub id: Uuid,
     pub revision: u64,
     pub tombstone: bool,
@@ -131,10 +125,8 @@ pub struct CoreSealedRow {
 
 /// Just what the dedupe reads out of a row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RowRef {
-    #[cfg_attr(feature = "wasm", tsify(type = "string"))]
     pub id: Uuid,
     pub revision: u64,
 }
@@ -148,7 +140,6 @@ pub struct RowRef {
 /// emptied one, and raising them is what made one unreadable object hide every
 /// readable one behind it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum UnreadableReason {
     /// Stored nonce is not 24 bytes, or the row is not base64.
@@ -175,7 +166,6 @@ impl UnreadableReason {
 
 /// What one served row turned out to be.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum RowOutcome {
     Object {
@@ -183,7 +173,7 @@ pub enum RowOutcome {
         payload: String,
     },
     /// A delete, with nothing to read. Either the row-level flag or a sealed
-    /// tombstone inside the envelope, which the web client writes.
+    /// tombstone inside the envelope, which a retired client wrote.
     Deleted,
     Unreadable {
         reason: UnreadableReason,
@@ -484,7 +474,6 @@ pub fn require_key_epoch(expected: u64, held: u64) -> Result<(), CoreError> {
 
 /// What an incremental read's rows came to, set against the signed entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum RowsCheck {
     Verified,

@@ -25,7 +25,6 @@ use crate::{
 /// What a search result is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CoreSearchKind {
     Contact,
@@ -39,7 +38,6 @@ pub enum CoreSearchKind {
 
 /// A stored note, task, bookmark, event or drive file, as a host holds it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreSearchSource {
     pub kind: CoreSearchKind,
@@ -50,7 +48,6 @@ pub struct CoreSearchSource {
 /// A notebook, task list, collection or calendar name, or a drive folder's path,
 /// shown beside a result and searched last.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreSearchContainer {
     pub kind: CoreSearchKind,
@@ -61,7 +58,6 @@ pub struct CoreSearchContainer {
 /// One result. `context` is the container's name, or a contact's employer.
 /// `snippet` is the text around the first hit, when the hit was in a body.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreSearchHit {
     pub kind: CoreSearchKind,

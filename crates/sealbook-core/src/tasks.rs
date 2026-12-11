@@ -231,7 +231,6 @@ fn string_entries(value: Option<&Value>) -> Vec<String> {
 
 /// One task as it is drafted, before it is written.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreTaskDraft {
     /// May be empty: the reader lists such a task as [`UNTITLED_TASK_TITLE`].
@@ -277,7 +276,6 @@ pub struct CoreTaskDraft {
 
 /// One task as it was read back.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreTask {
     pub id: String,
@@ -348,7 +346,6 @@ impl CoreTask {
 
 /// A task list as it is drafted.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreTaskListDraft {
     pub name: String,
@@ -369,7 +366,6 @@ pub struct CoreTaskListDraft {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreTaskList {
     pub id: String,

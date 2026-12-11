@@ -58,7 +58,6 @@ pub(crate) fn safe_avatar(value: String) -> Option<String> {
 
 /// The cards in a contacts file, and which format the file was read as.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CoreContactFile {
     /// `JSON`, `vCard` or `CSV`.
