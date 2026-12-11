@@ -2,7 +2,7 @@
 //!
 //! The rules are core's: a flag no build knows survives a save, a missing flag
 //! is on, and the last feature left on cannot be switched off. The display
-//! preferences (`contactMode`, `accent`) are the web's and Android's to set;
+//! preferences (`contactMode`, `accent`) are the apps' to set;
 //! they are shown here and written back as stored.
 
 use anyhow::{bail, Context, Result};
@@ -23,7 +23,7 @@ pub enum SettingsCommand {
     Show,
     /// Turn a feature on or off: contacts, calendar, notes, bookmarks, tasks, drive or chats.
     ///
-    /// Switching one off hides it in the web and Android apps; its data stays.
+    /// Switching one off hides it in the other apps; its data stays.
     /// The last feature left on cannot be switched off.
     Feature { name: String, state: Switch },
 }

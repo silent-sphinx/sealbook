@@ -208,7 +208,7 @@ enum Command {
         #[command(subcommand)]
         command: trash::TrashCommand,
     },
-    /// Search notes, tasks, bookmarks, events and contacts at once.
+    /// Search contacts, events, notes, bookmarks, tasks, Drive files and conversations at once.
     ///
     Search {
         query: String,
