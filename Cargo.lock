@@ -3240,6 +3240,7 @@ name = "sealbook-android"
 version = "3.0.0"
 dependencies = [
  "base64",
+ "rand 0.8.8",
  "reqwest",
  "sealbook-client",
  "sealbook-core",
@@ -3251,6 +3252,7 @@ dependencies = [
  "thiserror",
  "uniffi",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
