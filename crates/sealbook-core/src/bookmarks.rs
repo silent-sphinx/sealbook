@@ -22,6 +22,8 @@
 //! stored, so [`CoreBookmark::draft`] hands the writer an empty title and the
 //! address is not written onto the record.
 
+use std::borrow::Borrow;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
@@ -494,10 +496,14 @@ pub fn bookmark_collection_name_by_id(
 /// Only a top-level collection carries an explicit colour, so everything nested
 /// under it resolves to the same value. The hash is over UTF-16 units, so every
 /// client lands an uncoloured collection on the same tone.
-pub fn bookmark_collection_tone(collections: &[CoreBookmarkCollection], id: &str) -> String {
+pub fn bookmark_collection_tone<T: Borrow<CoreBookmarkCollection>>(
+    collections: &[T],
+    id: &str,
+) -> String {
     let nodes: Vec<ToneNode> = collections
         .iter()
-        .map(|collection| ToneNode {
+        .map(Borrow::borrow)
+        .map(|collection: &CoreBookmarkCollection| ToneNode {
             id: &collection.id,
             parent_id: collection.parent_id.as_deref(),
             color: collection.color.as_deref(),

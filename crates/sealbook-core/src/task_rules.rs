@@ -9,6 +9,7 @@
 //! a rolled [`CoreTaskCompletion::local_due`] back into UTC, the same boundary
 //! `ics_parse` draws.
 
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
@@ -150,20 +151,22 @@ pub struct CoreTaskImport {
     pub skipped: u32,
 }
 
-fn task_refs(tasks: &[CoreTask]) -> Vec<TreeRef<'_>> {
+fn task_refs<T: Borrow<CoreTask>>(tasks: &[T]) -> Vec<TreeRef<'_>> {
     tasks
         .iter()
-        .map(|task| TreeRef {
+        .map(Borrow::borrow)
+        .map(|task: &CoreTask| TreeRef {
             id: &task.id,
             parent_id: task.parent_id.as_deref(),
         })
         .collect()
 }
 
-fn list_refs(lists: &[CoreTaskList]) -> Vec<TreeRef<'_>> {
+fn list_refs<T: Borrow<CoreTaskList>>(lists: &[T]) -> Vec<TreeRef<'_>> {
     lists
         .iter()
-        .map(|list| TreeRef {
+        .map(Borrow::borrow)
+        .map(|list: &CoreTaskList| TreeRef {
             id: &list.id,
             parent_id: list.parent_id.as_deref(),
         })
@@ -185,13 +188,21 @@ pub fn task_subtree(tasks: &[CoreTask], id: &str) -> Vec<String> {
 }
 
 /// Whether `id` may be moved under `parent_id`.
-pub fn task_can_move(tasks: &[CoreTask], id: &str, parent_id: Option<String>) -> bool {
+pub fn task_can_move<T: Borrow<CoreTask>>(
+    tasks: &[T],
+    id: &str,
+    parent_id: Option<String>,
+) -> bool {
     can_reparent(&task_refs(tasks), id, blank_to_none(parent_id).as_deref())
 }
 
 /// Whether list `id` may be moved under `parent_id`. The default list stays at
 /// the top level.
-pub fn task_list_can_move(lists: &[CoreTaskList], id: &str, parent_id: Option<String>) -> bool {
+pub fn task_list_can_move<T: Borrow<CoreTaskList>>(
+    lists: &[T],
+    id: &str,
+    parent_id: Option<String>,
+) -> bool {
     let parent_id = blank_to_none(parent_id);
     if id == default_task_list_id() {
         return parent_id.is_none();

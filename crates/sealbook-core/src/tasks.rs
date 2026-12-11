@@ -29,6 +29,8 @@
 //! What ticking, moving and deleting a task do to the tasks around it is in
 //! `task_rules`.
 
+use std::borrow::Borrow;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
@@ -619,10 +621,11 @@ pub fn task_list_name_by_id(lists: &[CoreTaskList], task_list_id: Option<String>
 
 /// A list's colour: its root's explicit colour, else one hashed from the root's
 /// id. The same rule as a bookmark collection's.
-pub fn task_list_tone(lists: &[CoreTaskList], id: &str) -> String {
+pub fn task_list_tone<T: Borrow<CoreTaskList>>(lists: &[T], id: &str) -> String {
     let nodes: Vec<ToneNode> = lists
         .iter()
-        .map(|list| ToneNode {
+        .map(Borrow::borrow)
+        .map(|list: &CoreTaskList| ToneNode {
             id: &list.id,
             parent_id: list.parent_id.as_deref(),
             color: list.color.as_deref(),
