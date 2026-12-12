@@ -13,7 +13,9 @@ const EDITED_SUFFIX: &str = "<This message was edited>";
 struct Raw<'a> {
     at: Written,
     sender: Option<&'a str>,
-    lines: Vec<&'a str>,
+    /// Its lines as the file holds them, and how many.
+    body: &'a str,
+    lines: usize,
 }
 
 /// The stamp and the rest of a line that starts a message.
@@ -39,9 +41,9 @@ pub fn whatsapp_title(file_name: &str) -> Option<String> {
 
 fn read(raw: &Raw<'_>) -> CoreChatMessage {
     let mut lines: Vec<&str> = raw
-        .lines
-        .iter()
-        .map(|line| line.trim_matches(MARKS))
+        .body
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line).trim_matches(MARKS))
         .collect();
     let mut message = CoreChatMessage::default();
     if let Some(last) = lines.last_mut() {
@@ -65,7 +67,7 @@ fn read(raw: &Raw<'_>) -> CoreChatMessage {
         message.media.push(name.trim_matches(MARKS).to_string());
         lines.remove(0);
     } else if lines.len() == 1 {
-        let marked = raw.lines[0].starts_with(MARKS);
+        let marked = raw.body.starts_with(MARKS);
         match first {
             "<Media omitted>" => message.kind = CoreChatMessageKind::Media,
             "This message was deleted" | "You deleted this message" => {
@@ -105,13 +107,19 @@ pub fn whatsapp_parse(
                 raws.push(Raw {
                     at,
                     sender,
-                    lines: vec![body],
+                    body,
+                    lines: 1,
                 });
             }
             None => match raws.last_mut() {
                 // Bounded here as well as at the cap, so one endless message
                 // cannot grow a list without limit.
-                Some(raw) if raw.lines.len() < 10_000 => raw.lines.push(line),
+                Some(raw) if raw.lines < 10_000 => {
+                    let start = raw.body.as_ptr() as usize - text.as_ptr() as usize;
+                    let end = line.as_ptr() as usize - text.as_ptr() as usize + line.len();
+                    raw.body = &text[start..end];
+                    raw.lines += 1;
+                }
                 _ if line.trim().is_empty() => {}
                 _ => skipped += 1,
             },
@@ -210,5 +218,18 @@ mod tests {
         let kept = &import.chats[0].messages[0].text;
         assert!(kept.len() <= super::super::CHAT_IMPORT_MAX_TEXT_BYTES);
         assert!(kept.ends_with("[cut]"));
+    }
+
+    #[test]
+    fn windows_line_endings_and_blank_lines_are_kept_inside_a_message() {
+        let text = "31/12/2023, 23:59 - Anna: \r\nfirst\r\n\r\nsecond\r\n\
+                    01/01/2024, 00:01 - Anna: next\r\n";
+        let import = whatsapp_parse(text, "x.txt", true).unwrap();
+        let texts: Vec<&str> = import.chats[0]
+            .messages
+            .iter()
+            .map(|message| message.text.as_str())
+            .collect();
+        assert_eq!(texts, ["first\n\nsecond", "next"]);
     }
 }

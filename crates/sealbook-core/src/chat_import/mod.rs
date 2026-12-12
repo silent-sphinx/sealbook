@@ -6,6 +6,7 @@
 
 mod csv;
 mod instagram;
+mod loose;
 mod merge;
 mod sms_backup;
 mod stamp;
@@ -112,12 +113,29 @@ impl Builder {
 
     pub(crate) fn push(&mut self, mut message: CoreChatMessage) -> Result<(), CoreError> {
         if self.chat.messages.len() >= CHAT_IMPORT_MAX_MESSAGES {
-            return Err(CoreError::malformed("the export has too many messages"));
+            return Err(too_many());
         }
         cut(&mut message.text);
         message.seq = self.chat.messages.len() as u64 + 1;
         self.chat.messages.push(message);
         Ok(())
+    }
+
+    /// For a source that says what the conversation is after its messages.
+    pub(crate) fn name(&mut self, key: &str, title: &str) {
+        self.chat.key = key.to_string();
+        self.chat.title = title.to_string();
+    }
+
+    pub(crate) fn mark_self(&mut self, identity: &str) {
+        let id = self.ids.get(identity);
+        for person in &mut self.chat.participants {
+            person.is_self |= Some(&person.id) == id;
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.chat.messages.len()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -153,6 +171,10 @@ impl Builder {
     pub(crate) fn build(self) -> CoreImportedChat {
         self.chat
     }
+}
+
+fn too_many() -> CoreError {
+    CoreError::malformed("the export has too many messages")
 }
 
 fn cut(text: &mut String) {

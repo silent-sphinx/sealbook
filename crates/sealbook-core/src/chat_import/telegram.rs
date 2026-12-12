@@ -2,95 +2,148 @@
 
 use std::collections::HashMap;
 
-use serde_json::{Map, Value};
+use serde::Deserialize;
 
+use super::loose::{present, Gather, List, Loose, Object};
 use super::{check_size, Builder, CoreChatImport, FORMAT_TELEGRAM};
 use crate::bookmark_file::rfc3339_from_epoch;
 use crate::{CoreChatMessage, CoreChatMessageKind, CoreError};
 
-fn string<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
-    object
-        .get(key)
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Root {
+    personal_information: Object<Person>,
+    chats: Object<Chats>,
+    name: Loose,
+    id: Loose,
+    #[serde(deserialize_with = "messages")]
+    messages: Option<List<Messages>>,
 }
 
-/// An id Telegram writes as a number or a string.
-fn scalar(value: Option<&Value>) -> Option<String> {
-    match value? {
-        Value::String(text) => Some(text.clone()),
-        Value::Number(number) => Some(number.to_string()),
-        _ => None,
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Person {
+    user_id: Loose,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Chats {
+    list: List<AllChats>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Chat {
+    name: Loose,
+    id: Loose,
+    messages: List<Messages>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Entry {
+    id: Loose,
+    #[serde(rename = "type")]
+    kind: Loose,
+    date: Loose,
+    date_unixtime: Loose,
+    actor: Loose,
+    action: Loose,
+    text: Loose,
+    #[serde(deserialize_with = "present")]
+    edited: bool,
+    #[serde(deserialize_with = "present")]
+    edited_unixtime: bool,
+    from: Loose,
+    from_id: Loose,
+    reply_to_message_id: Loose,
+    photo: Loose,
+    file: Loose,
+}
+
+/// A lone chat is told from an account by having `messages` at all.
+fn messages<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<List<Messages>>, D::Error> {
+    List::deserialize(deserializer).map(Some)
+}
+
+struct Messages {
+    builder: Builder,
+    seqs: HashMap<String, u64>,
+    skipped: u32,
+    error: Option<CoreError>,
+}
+
+impl Default for Messages {
+    fn default() -> Self {
+        Self {
+            builder: Builder::new(FORMAT_TELEGRAM, "", ""),
+            seqs: HashMap::new(),
+            skipped: 0,
+            error: None,
+        }
     }
 }
 
-/// Plain text from a string or a list of strings and formatted runs.
-fn plain(value: Option<&Value>) -> String {
+fn plain(value: &Loose) -> &str {
     match value {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Array(runs)) => runs
-            .iter()
-            .filter_map(|run| run.as_str().or_else(|| run.get("text")?.as_str()))
-            .collect(),
-        _ => String::new(),
+        Loose::Text(text) | Loose::Runs(text) => text,
+        _ => "",
     }
 }
 
-fn time(object: &Map<String, Value>) -> Option<String> {
-    scalar(object.get("date_unixtime"))
+fn time(entry: &Entry) -> Option<String> {
+    entry
+        .date_unixtime
+        .scalar()
         .and_then(|seconds| seconds.parse().ok())
         .and_then(rfc3339_from_epoch)
-        .or_else(|| string(object, "date").map(ToOwned::to_owned))
+        .or_else(|| entry.date.text().map(ToOwned::to_owned))
 }
 
-fn chat(
-    object: &Map<String, Value>,
-    own: Option<&str>,
-    skipped: &mut u32,
-) -> Result<Option<super::CoreImportedChat>, CoreError> {
-    let title = string(object, "name").unwrap_or("Saved messages");
-    let key = scalar(object.get("id")).unwrap_or_else(|| title.to_string());
-    let mut builder = Builder::new(FORMAT_TELEGRAM, &key, title);
-    let mut seqs: HashMap<String, u64> = HashMap::new();
-    let entries = object.get("messages").and_then(Value::as_array);
-    for entry in entries.into_iter().flatten() {
-        let Some((entry, at)) = entry.as_object().and_then(|e| Some((e, time(e)?))) else {
-            *skipped += 1;
-            continue;
+impl Gather for Messages {
+    type Item = Entry;
+
+    fn take(&mut self, entry: Option<Entry>) -> bool {
+        let Some((entry, at)) = entry.and_then(|entry| time(&entry).map(|at| (entry, at))) else {
+            self.skipped += 1;
+            return true;
         };
         let mut message = CoreChatMessage {
             at,
             ..Default::default()
         };
-        if string(entry, "type") == Some("service") {
-            message.kind = if string(entry, "action") == Some("phone_call") {
+        if entry.kind.text() == Some("service") {
+            message.kind = if entry.action.text() == Some("phone_call") {
                 CoreChatMessageKind::Call
             } else {
                 CoreChatMessageKind::System
             };
+            let action = entry.action.text().unwrap_or_default().replace('_', " ");
             let words = [
-                string(entry, "actor").unwrap_or_default().to_string(),
-                string(entry, "action")
-                    .unwrap_or_default()
-                    .replace('_', " "),
-                plain(entry.get("text")),
+                entry.actor.text().unwrap_or_default(),
+                &action,
+                plain(&entry.text),
             ];
             message.text = words
-                .iter()
-                .filter(|w| !w.is_empty())
-                .cloned()
+                .into_iter()
+                .filter(|word| !word.is_empty())
                 .collect::<Vec<_>>()
                 .join(" ");
         } else {
-            message.text = plain(entry.get("text"));
-            message.edited = entry.contains_key("edited") || entry.contains_key("edited_unixtime");
-            let name = string(entry, "from").unwrap_or("Deleted account");
-            let identity = string(entry, "from_id").unwrap_or(name);
-            message.from = builder.participant(identity, name, &[], own == Some(identity));
-            message.reply_to =
-                scalar(entry.get("reply_to_message_id")).and_then(|id| seqs.get(&id).copied());
-            for field in ["photo", "file"] {
-                if let Some(path) = string(entry, field) {
+            message.text = plain(&entry.text).to_string();
+            message.edited = entry.edited || entry.edited_unixtime;
+            let name = entry.from.text().unwrap_or("Deleted account");
+            let identity = entry.from_id.text().unwrap_or(name);
+            message.from = self.builder.participant(identity, name, &[], false);
+            message.reply_to = entry
+                .reply_to_message_id
+                .scalar()
+                .and_then(|id| self.seqs.get(id).copied());
+            for path in [&entry.photo, &entry.file] {
+                if let Some(path) = path.text() {
                     message.kind = CoreChatMessageKind::Media;
                     // A file left out of the export is a sentence in brackets.
                     if !path.starts_with('(') {
@@ -99,45 +152,97 @@ fn chat(
                 }
             }
         }
-        builder.push(message)?;
-        if let Some(id) = scalar(entry.get("id")) {
-            seqs.insert(id, seqs.len() as u64 + 1);
+        if let Err(error) = self.builder.push(message) {
+            self.error = Some(error);
+            return false;
         }
+        if let Some(id) = entry.id.scalar() {
+            let seq = self.seqs.len() as u64 + 1;
+            self.seqs.insert(id.to_string(), seq);
+        }
+        true
     }
-    Ok((!builder.is_empty()).then(|| builder.build()))
 }
+
+#[derive(Default)]
+struct AllChats {
+    chats: Vec<Builder>,
+    messages: usize,
+    skipped: u32,
+    error: Option<CoreError>,
+}
+
+impl Gather for AllChats {
+    type Item = Chat;
+
+    fn take(&mut self, chat: Option<Chat>) -> bool {
+        let Some(Chat {
+            name,
+            id,
+            messages: List(Some(read)),
+        }) = chat
+        else {
+            return true;
+        };
+        self.skipped = self.skipped.saturating_add(read.skipped);
+        self.error = read.error;
+        if !read.builder.is_empty() {
+            let mut chat = read.builder;
+            chat.name(
+                id.scalar()
+                    .unwrap_or_else(|| name.text().unwrap_or(UNNAMED)),
+                name.text().unwrap_or(UNNAMED),
+            );
+            self.messages += chat.len();
+            if self.messages > super::CHAT_IMPORT_MAX_MESSAGES {
+                self.error = Some(super::too_many());
+            }
+            self.chats.push(chat);
+        }
+        self.error.is_none()
+    }
+}
+
+const UNNAMED: &str = "Saved messages";
 
 pub fn telegram_parse(json: &str) -> Result<CoreChatImport, CoreError> {
     check_size(json, super::CHAT_IMPORT_MAX_BYTES)?;
     let wrong = || CoreError::malformed("this is not a Telegram export");
-    let root: Value =
+    let Object(root) =
         serde_json::from_str(json.trim_start_matches('\u{feff}')).map_err(|_| wrong())?;
-    let root = root.as_object().ok_or_else(wrong)?;
+    let root: Root = root.ok_or_else(wrong)?;
     let own = root
-        .get("personal_information")
-        .and_then(|info| scalar(info.get("user_id")))
-        .map(|id| format!("user{id}"));
-    let listed = root
-        .get("chats")
-        .and_then(|chats| chats.get("list"))
-        .and_then(Value::as_array);
-    let objects: Vec<&Map<String, Value>> = match listed {
-        Some(list) => list.iter().filter_map(Value::as_object).collect(),
-        None if root.contains_key("messages") => vec![root],
-        None => return Err(wrong()),
-    };
-    let mut import = CoreChatImport::default();
-    let mut total = 0;
-    for object in objects {
-        if let Some(chat) = chat(object, own.as_deref(), &mut import.skipped)? {
-            total += chat.messages.len();
-            if total > super::CHAT_IMPORT_MAX_MESSAGES {
-                return Err(CoreError::malformed("the export has too many messages"));
-            }
-            import.chats.push(chat);
+        .personal_information
+        .0
+        .and_then(|person| person.user_id.scalar().map(|id| format!("user{id}")));
+    let read = match (root.chats.0.and_then(|chats| chats.list.0), root.messages) {
+        (Some(all), _) => all,
+        (None, Some(messages)) => {
+            let mut one = AllChats::default();
+            one.take(Some(Chat {
+                name: root.name,
+                id: root.id,
+                messages,
+            }));
+            one
         }
+        (None, None) => return Err(wrong()),
+    };
+    if let Some(error) = read.error {
+        return Err(error);
     }
-    Ok(import)
+    // The account is named before or after its chats, so this waits for both.
+    let finish = |mut chat: Builder| {
+        if let Some(own) = &own {
+            chat.mark_self(own);
+        }
+        chat.build()
+    };
+    Ok(CoreChatImport {
+        chats: read.chats.into_iter().map(finish).collect(),
+        skipped: read.skipped,
+        ..Default::default()
+    })
 }
 
 #[cfg(test)]
@@ -164,5 +269,28 @@ mod tests {
         assert!(chat.messages[2].media.is_empty());
         assert_eq!(chat.messages[3].text, "Anna pin message");
         assert!(telegram_parse("{}").is_err());
+    }
+
+    #[test]
+    fn fields_in_any_order_and_of_the_wrong_kind_are_read_past() {
+        let json = r#"{"chats":{"list":[5,{"messages":[7,[1],{"id":1,"date":"2024-01-01T00:00:00",
+            "from":"Sam","from_id":"user7","text":{"text":"no"},"photo":3,"edited":null,"extra":[[{}]]}],
+            "name":"Anna","id":99}]},"personal_information":{"user_id":7}}"#;
+        let import = telegram_parse(json).unwrap();
+        assert_eq!(import.skipped, 2);
+        let chat = &import.chats[0];
+        assert_eq!((chat.key.as_str(), chat.title.as_str()), ("99", "Anna"));
+        assert!(chat.participants[0].is_self);
+        assert!(chat.messages[0].edited && chat.messages[0].text.is_empty());
+    }
+
+    #[test]
+    fn too_many_messages_across_chats_are_refused() {
+        let half = super::super::CHAT_IMPORT_MAX_MESSAGES / 2 + 1;
+        let messages = vec![r#"{"date":"1"}"#; half].join(",");
+        let chat = format!(r#"{{"messages":[{messages}]}}"#);
+        let json = format!(r#"{{"chats":{{"list":[{chat},{chat}]}}}}"#);
+        let error = telegram_parse(&json).unwrap_err().to_string();
+        assert!(error.contains("too many messages"), "{error}");
     }
 }
