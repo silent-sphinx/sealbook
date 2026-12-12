@@ -231,14 +231,14 @@ pub enum KeyChange {
     /// Returns nothing; the vault's local records are sealed under the new
     /// password afterwards.
     ChangePassword {
-        current: String,
-        new: String,
+        current: Zeroizing<String>,
+        new: Zeroizing<String>,
     },
     /// Returns nothing; the vault's local records are sealed under the new
     /// name afterwards, and `accounts.json` follows.
     ChangeUsername {
         new: String,
-        password: String,
+        password: Zeroizing<String>,
     },
 }
 

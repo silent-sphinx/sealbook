@@ -22,6 +22,7 @@ use sealbook_vault::{
 };
 use tempfile::TempDir;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 const PASSWORD: &str = "correct horse battery";
 
@@ -778,8 +779,8 @@ async fn a_change_of_password_reseals_the_saved_data() {
     device
         .handle
         .key_change(sealbook_vault::KeyChange::ChangePassword {
-            current: PASSWORD.into(),
-            new: "a different phrase entirely".into(),
+            current: Zeroizing::new(PASSWORD.into()),
+            new: Zeroizing::new("a different phrase entirely".into()),
         })
         .await
         .unwrap()
@@ -816,7 +817,7 @@ async fn a_change_of_username_reseals_the_saved_data() {
         .handle
         .key_change(sealbook_vault::KeyChange::ChangeUsername {
             new: "monica".into(),
-            password: PASSWORD.into(),
+            password: Zeroizing::new(PASSWORD.into()),
         })
         .await
         .unwrap()
