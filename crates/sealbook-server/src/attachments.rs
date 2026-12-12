@@ -357,21 +357,50 @@ pub(crate) async fn create_attachment(
             "account attachment quota exceeded",
         ));
     }
+    // Deleting frees the quota at once, but the file stays for the grace period.
+    // Those files get an allowance of the same size again, so that uploading and
+    // deleting in turn cannot fill the disk.
+    let deleted: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(ciphertext_size), 0) FROM blob_gc WHERE account_id = ?",
+    )
+    .bind(&session.account_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    if bytes.saturating_add(deleted).saturating_add(reserved)
+        > state.limits.max_attachment_bytes.saturating_mul(2)
+    {
+        return Err(err(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "account attachment quota exceeded: recently deleted files still take up space \
+             and are removed after a few days",
+        ));
+    }
 
+    let (pending, promised): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*),
+                COALESCE(SUM(a.total_ciphertext_size - COALESCE(
+                    (SELECT SUM(c.ciphertext_size) FROM attachment_chunks c
+                     WHERE c.account_id = a.account_id
+                        AND c.collection_id = a.collection_id
+                        AND c.attachment_id = a.attachment_id), 0)), 0)
+         FROM attachments a WHERE a.account_id = ? AND a.state = ?",
+    )
+    .bind(&session.account_id)
+    .bind(ATTACHMENT_STATE_PENDING)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    // What this account's unfinished uploads have yet to send is spoken for.
+    // Other accounts' are left out, or one could turn everyone away by reserving
+    // space it never fills; the check on each chunk covers those.
     if !state
         .blobs
-        .has_room(reserved as u64)
+        .has_room(reserved.saturating_add(promised) as u64)
         .map_err(storage_error)?
     {
         return Err(out_of_storage());
     }
-    let pending: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM attachments WHERE account_id = ? AND state = ?")
-            .bind(&session.account_id)
-            .bind(ATTACHMENT_STATE_PENDING)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
     if pending >= MAX_PENDING_UPLOADS {
         return Err(err(
             StatusCode::TOO_MANY_REQUESTS,
@@ -519,16 +548,65 @@ pub(crate) async fn upload_chunk(
         return Err(err(StatusCode::BAD_REQUEST, "empty chunk"));
     }
 
+    if !state
+        .blobs
+        .has_room(body.len() as u64)
+        .map_err(storage_error)?
+    {
+        return Err(out_of_storage());
+    }
+
+    let mut payload = nonce;
+    payload.extend_from_slice(&body);
+    let owner = ChunkOwner {
+        account_id: session.account_id,
+        collection_id,
+        attachment_id,
+        index,
+    };
+    // In a task of its own, because a caller that hangs up cancels this one, and
+    // between the file and its row that would leave a file nothing counts.
+    tokio::spawn(store_chunk(
+        state,
+        owner,
+        wrap,
+        secret_hash,
+        payload,
+        body.len() as i64,
+    ))
+    .await
+    .map_err(storage_error)?
+}
+
+struct ChunkOwner {
+    account_id: String,
+    collection_id: Uuid,
+    attachment_id: Uuid,
+    index: u32,
+}
+
+/// Writes a chunk's file and then its row.
+async fn store_chunk(
+    state: Shared,
+    owner: ChunkOwner,
+    wrap: Vec<u8>,
+    secret_hash: Vec<u8>,
+    payload: Vec<u8>,
+    size: i64,
+) -> Result<StatusCode, (StatusCode, Json<ErrorBody>)> {
+    let ChunkOwner {
+        account_id,
+        collection_id,
+        attachment_id,
+        index,
+    } = owner;
     // Written before the write lock is taken, so that a slow disk does not hold
     // up every other writer.
-    let (name, size) = {
+    let name = {
         let blobs = state.blobs.clone();
-        let account_id = session.account_id.clone();
+        let account_id = account_id.clone();
         let wrap = wrap.clone();
-        let size = body.len() as i64;
-        let mut payload = nonce;
-        payload.extend_from_slice(&body);
-        let name = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let owner = BlobOwner {
                 account_id: &account_id,
                 collection_id: &collection_id.to_string(),
@@ -538,12 +616,11 @@ pub(crate) async fn upload_chunk(
         })
         .await
         .map_err(storage_error)?
-        .map_err(|error| storage_error(format!("{error:#}")))?;
-        (name, size)
+        .map_err(|error| storage_error(format!("{error:#}")))?
     };
 
     let chunk = PendingChunk {
-        account_id: &session.account_id,
+        account_id: &account_id,
         collection_id,
         attachment_id,
         index,

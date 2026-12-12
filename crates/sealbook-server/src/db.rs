@@ -163,7 +163,7 @@ async fn truncate_wal(conn: &mut sqlx::SqliteConnection) -> anyhow::Result<()> {
 /// Stored in SQLite's `user_version` header field, which is transactional, so a
 /// migration and the version bump that records it commit together or not at all.
 /// Bump this and add a step to `migrate` when the schema changes.
-pub(crate) const SCHEMA_VERSION: i64 = 7;
+pub(crate) const SCHEMA_VERSION: i64 = 8;
 
 /// Brings the database up to `SCHEMA_VERSION`.
 ///
@@ -207,7 +207,10 @@ pub(crate) async fn migrate(
     if version < 6 {
         migrate_to_v6(db).await?;
     }
-    migrate_to_v7(db).await?;
+    if version < 7 {
+        migrate_to_v7(db).await?;
+    }
+    migrate_to_v8(db).await?;
     Ok(blobs)
 }
 
@@ -891,6 +894,31 @@ async fn migrate_to_v7(db: &Pool<Sqlite>) -> anyhow::Result<()> {
         .await?;
     tx.commit().await?;
     tracing::info!(version = 7, "database schema upgraded");
+    Ok(())
+}
+
+/// Records whose a deleted file was and its size, so that files kept for the
+/// grace period count for something. Files already queued stay uncounted.
+async fn migrate_to_v8(db: &Pool<Sqlite>) -> anyhow::Result<()> {
+    let mut tx = db.begin().await?;
+    for statement in [
+        "ALTER TABLE blob_gc ADD COLUMN account_id TEXT",
+        "ALTER TABLE blob_gc ADD COLUMN ciphertext_size INTEGER NOT NULL DEFAULT 0",
+        "CREATE INDEX blob_gc_account ON blob_gc (account_id, ciphertext_size)",
+        "DROP TRIGGER attachment_chunks_queue_blob",
+        "CREATE TRIGGER attachment_chunks_queue_blob AFTER DELETE ON attachment_chunks
+         WHEN OLD.blob_id IS NOT NULL
+         BEGIN
+             INSERT OR IGNORE INTO blob_gc (blob_id, queued_at, account_id, ciphertext_size)
+             VALUES (OLD.blob_id, CAST(strftime('%s', 'now') AS INTEGER),
+                     OLD.account_id, COALESCE(OLD.ciphertext_size, 0));
+         END",
+        "PRAGMA user_version = 8",
+    ] {
+        sqlx::query(statement).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    tracing::info!(version = 8, "database schema upgraded");
     Ok(())
 }
 

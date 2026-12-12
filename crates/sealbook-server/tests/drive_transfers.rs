@@ -263,3 +263,72 @@ async fn a_folder_of_small_files_uploads_without_hitting_the_rate_limit() {
             .expect("every file in the folder");
     }
 }
+
+#[tokio::test]
+async fn uploading_and_deleting_in_turn_cannot_outgrow_the_quota() {
+    let quota = 3 * (ATTACHMENT_CHUNK_SIZE as i64 + 16);
+    let limits = sealbook_server::Limits {
+        max_attachment_bytes: quota,
+        ..Default::default()
+    };
+    let (base, dir) = serve(limits, 0).await;
+    let mut client = registered(&base, "churnalice").await;
+    let size = 2 * ATTACHMENT_CHUNK_SIZE as u64 + 1000;
+    let mut refused = None;
+    for _ in 0..6 {
+        let plan = sealbook_core::file_attachment_plan(size).unwrap();
+        if let Err(error) = client
+            .upload_file(&plan, &mut Pattern::new(size), |_| {})
+            .await
+        {
+            refused = Some(error.to_string());
+            break;
+        }
+        client.delete_attachment(plan.attachment_id).await.unwrap();
+    }
+    assert!(
+        refused.is_some_and(|error| error.contains("recently deleted files")),
+        "deleted files were never counted"
+    );
+    let stored = stored_bytes(&dir.join("blobs"));
+    assert!(stored <= 2 * quota as u64 + 1024, "{stored} on disk");
+    // What the person is shown is still what they keep.
+    assert_eq!(client.attachment_usage().await.unwrap().bytes, 0);
+}
+
+fn stored_bytes(dir: &std::path::Path) -> u64 {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let metadata = entry.metadata().unwrap();
+            if metadata.is_dir() {
+                stored_bytes(&entry.path())
+            } else {
+                metadata.len()
+            }
+        })
+        .sum()
+}
+
+#[tokio::test]
+async fn unfinished_uploads_keep_the_space_they_reserved() {
+    // Nothing is sent, so these can be far larger than what other tests write
+    // to the same disk meanwhile.
+    let free = free_bytes(&std::env::temp_dir());
+    let room = free.min(6 * 1024 * 1024 * 1024);
+    let (base, _dir) = serve(Default::default(), free - room).await;
+    let mut client = registered(&base, "promisealice").await;
+    let size = room / 3 * 2;
+    for (attempt, expected) in ["the disk went away", "out of attachment storage"]
+        .into_iter()
+        .enumerate()
+    {
+        let plan = sealbook_core::file_attachment_plan(size).unwrap();
+        let error = client
+            .upload_file(&plan, &mut Pattern::failing_from(size, 0), |_| {})
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(expected), "{attempt}: {error}");
+    }
+}
