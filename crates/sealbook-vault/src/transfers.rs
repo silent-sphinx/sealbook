@@ -54,6 +54,8 @@ const QUEUE_RECORD: &str = "transfers.sbx";
 const IMPORT_RECORD: &str = "chat-imports.sbx";
 const OPEN_DIR: &str = "open";
 const CACHE_DIR: &str = "drive-cache";
+/// How often a decrypted copy that would not go is tried again.
+const WIPE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -269,6 +271,8 @@ struct Worker {
     jobs: Vec<Job>,
     /// Work with no transfer to show for it, stopped with the session.
     tasks: Vec<AbortHandle>,
+    /// Decrypted copies that would not go, tried again until they do.
+    unwiped: Vec<PathBuf>,
     queued_downloads: VecDeque<(Uuid, DownloadWork)>,
     imports: VecDeque<ImportRecord>,
     /// Decoded messages, replaced when the session ends.
@@ -280,6 +284,7 @@ pub(crate) async fn run(
     sink: EventSink,
     vault: mpsc::WeakUnboundedSender<Command>,
     mut commands: mpsc::UnboundedReceiver<TransferCommand>,
+    unwiped: Vec<PathBuf>,
 ) {
     let (internal, mut inbox) = mpsc::unbounded_channel();
     let mut worker = Worker {
@@ -290,11 +295,13 @@ pub(crate) async fn run(
         uploads: VecDeque::new(),
         jobs: Vec::new(),
         tasks: Vec::new(),
+        unwiped,
         queued_downloads: VecDeque::new(),
         imports: VecDeque::new(),
         transcripts: Transcripts::default(),
         thumbnailer: None,
     };
+    let mut next_wipe = tokio::time::Instant::now() + WIPE_EVERY;
     loop {
         tokio::select! {
             command = commands.recv() => match command {
@@ -302,6 +309,10 @@ pub(crate) async fn run(
                 None => break,
             },
             Some(message) = inbox.recv() => worker.message(message),
+            () = tokio::time::sleep_until(next_wipe), if !worker.unwiped.is_empty() => {
+                worker.unwiped.retain(|copy| !remove_copy(copy));
+                next_wipe = tokio::time::Instant::now() + WIPE_EVERY;
+            }
         }
     }
     worker.stop_all();
@@ -331,7 +342,7 @@ impl Worker {
                     }
                 }
                 self.stop_all();
-                wipe(&account_dir.join(OPEN_DIR));
+                self.unwiped.extend(wipe(&account_dir.join(OPEN_DIR)));
                 self.live = Some(Live {
                     state: *state,
                     pinned,
@@ -959,7 +970,7 @@ impl Worker {
         // A new one, so a read still finishing cannot fill the next session's.
         self.transcripts = Transcripts::default();
         if let Some(live) = self.live.take() {
-            wipe(&live.account_dir.join(OPEN_DIR));
+            self.unwiped.extend(wipe(&live.account_dir.join(OPEN_DIR)));
         }
     }
 }
@@ -1013,10 +1024,11 @@ fn chunk_cache(live: &Live) -> ChunkCache {
 }
 
 /// Wipes the decrypted copies of every account under `root`, which a run that
-/// crashed could not.
-pub(crate) fn wipe_opened(root: &Path) {
+/// crashed could not. Answers with what would not go.
+pub(crate) fn wipe_opened(root: &Path) -> Vec<PathBuf> {
+    let mut left = Vec::new();
     let Ok(entries) = fs::read_dir(root) else {
-        return;
+        return left;
     };
     for entry in entries.flatten() {
         let is_account = entry
@@ -1024,13 +1036,44 @@ pub(crate) fn wipe_opened(root: &Path) {
             .to_str()
             .is_some_and(|name| Uuid::parse_str(name).is_ok());
         if is_account && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            wipe(&entry.path().join(OPEN_DIR));
+            left.extend(wipe(&entry.path().join(OPEN_DIR)));
         }
     }
+    left
 }
 
-fn wipe(dir: &Path) {
-    let _ = fs::remove_dir_all(dir);
+/// Removes every copy in an open folder that can be, and answers with the rest.
+/// Windows keeps a file that another program has open. The rest are named one
+/// by one, since the next unlock puts new copies in the same folder.
+fn wipe(open_dir: &Path) -> Vec<PathBuf> {
+    let Ok(copies) = fs::read_dir(open_dir) else {
+        return Vec::new();
+    };
+    let left: Vec<PathBuf> = copies
+        .flatten()
+        .map(|copy| copy.path())
+        .filter(|copy| !remove_copy(copy))
+        .collect();
+    let _ = fs::remove_dir(open_dir);
+    left
+}
+
+/// Removes one copy with the folder it is in, or as much of it as will go.
+fn remove_copy(copy: &Path) -> bool {
+    if let Ok(files) = fs::read_dir(copy) {
+        for file in files.flatten() {
+            let _ = fs::remove_file(file.path());
+        }
+    }
+    let removed = if copy.is_dir() {
+        fs::remove_dir_all(copy)
+    } else {
+        fs::remove_file(copy)
+    };
+    match removed {
+        Ok(()) => true,
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    }
 }
 
 pub(crate) fn modified_of(meta: &fs::Metadata) -> (u64, u32) {

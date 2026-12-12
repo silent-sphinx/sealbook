@@ -143,9 +143,13 @@ pub(crate) async fn run(
     let (attachment_tx, attachment_rx) = mpsc::unbounded_channel::<AttachmentCommand>();
     let attachment_task = tokio::task::spawn_local(crate::attachments::run(attachment_rx));
     let (transfer_tx, transfer_rx) = mpsc::unbounded_channel::<TransferCommand>();
-    crate::transfers::wipe_opened(&config.data_root);
-    let transfer_task =
-        tokio::task::spawn_local(crate::transfers::run(sink.clone(), own, transfer_rx));
+    let unwiped = crate::transfers::wipe_opened(&config.data_root);
+    let transfer_task = tokio::task::spawn_local(crate::transfers::run(
+        sink.clone(),
+        own,
+        transfer_rx,
+        unwiped,
+    ));
 
     let forward = {
         let state_tx = state_tx.clone();

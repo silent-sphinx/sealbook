@@ -1952,6 +1952,34 @@ async fn copies_left_open_by_a_crash_go_at_the_next_start() {
     assert!(other.join("secret.txt").exists(), "not an account's folder");
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_that_will_not_go_is_tried_again_and_holds_up_no_other() {
+    use std::os::unix::fs::PermissionsExt;
+    let allow = |dir: &Path, mode| {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let root = tempfile::tempdir().unwrap();
+    let open = root.path().join(Uuid::new_v4().to_string()).join("open");
+    let (stuck, free) = (open.join("1"), open.join("2"));
+    for dir in [&stuck, &free] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("secret.txt"), b"secret").unwrap();
+    }
+    // A folder closed to writing keeps its files, as Windows keeps one in use.
+    allow(&stuck, 0o500);
+
+    let _vault = spawn_vault(root.path(), &Events::default());
+    eventually("the other copy to be wiped", || !free.exists()).await;
+    assert!(stuck.join("secret.txt").exists());
+    // One made since, as the next unlock would.
+    let newer = open.join("3");
+    std::fs::create_dir(&newer).unwrap();
+    allow(&stuck, 0o700);
+    eventually("the stuck copy to go", || !stuck.exists()).await;
+    assert!(newer.exists());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lock_takes_back_a_part_written_download() {
     let server = Server::start().await;
