@@ -1932,6 +1932,27 @@ async fn an_opened_copy_is_private_and_gone_after_a_lock() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn copies_left_open_by_a_crash_go_at_the_next_start() {
+    let root = tempfile::tempdir().unwrap();
+    let account = root.path().join(Uuid::new_v4().to_string());
+    let copy = account.join("open").join("1");
+    let other = root.path().join("notes").join("open");
+    for dir in [&copy, &other] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("secret.txt"), b"secret").unwrap();
+    }
+    std::fs::write(account.join("kept"), b"kept").unwrap();
+
+    let _vault = spawn_vault(root.path(), &Events::default());
+    eventually("the open folder to be wiped", || {
+        !account.join("open").exists()
+    })
+    .await;
+    assert!(account.join("kept").exists());
+    assert!(other.join("secret.txt").exists(), "not an account's folder");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_lock_takes_back_a_part_written_download() {
     let server = Server::start().await;
     let (_owner, state) = register(&server, "downloadlock").await;
