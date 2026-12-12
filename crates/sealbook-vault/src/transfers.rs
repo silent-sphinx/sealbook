@@ -117,7 +117,7 @@ pub enum DownloadTarget {
     /// A file the person asked to keep, in a folder they chose.
     Export { dir: PathBuf },
     /// A copy to open in another program: in a private folder that is wiped on
-    /// lock, quit and start-up.
+    /// lock, quit and start-up, whether or not the account is unlocked again.
     Open,
 }
 
@@ -1009,6 +1009,23 @@ fn chunk_cache(live: &Live) -> ChunkCache {
     ChunkCache {
         dir: live.account_dir.join(CACHE_DIR),
         budget: CACHE_BUDGET,
+    }
+}
+
+/// Wipes the decrypted copies of every account under `root`, which a run that
+/// crashed could not.
+pub(crate) fn wipe_opened(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let is_account = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| Uuid::parse_str(name).is_ok());
+        if is_account && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            wipe(&entry.path().join(OPEN_DIR));
+        }
     }
 }
 
