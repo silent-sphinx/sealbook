@@ -837,13 +837,10 @@ impl NetWorker {
                 done.recovery_phrase = Some(client.change_phrase().await?);
             }
             KeyChange::ChangePassword { current, new } => {
-                let current = Zeroizing::new(current);
-                let new = Zeroizing::new(new);
                 client.change_password(&current, &new).await?;
                 new_password = Some(new);
             }
             KeyChange::ChangeUsername { new, password } => {
-                let password = Zeroizing::new(password);
                 let wanted = normalize_username(&new);
                 let result = client.change_username(&new, &password).await;
                 if client.core_state()?.username == wanted {
