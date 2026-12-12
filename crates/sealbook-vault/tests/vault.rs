@@ -1932,6 +1932,44 @@ async fn an_opened_copy_is_private_and_gone_after_a_lock() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_lock_takes_back_a_part_written_download() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "downloadlock").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    let source = tempfile::tempdir().unwrap();
+    let path = source.path().join("big.bin");
+    std::fs::write(&path, drive_file_bytes(13 * 1024 * 1024)).unwrap();
+    device
+        .handle
+        .drive_upload(upload_request(
+            &path,
+            &sealbook_core::default_drive_folder_id(),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    let file = wait_for_drive_files(&device, 1).await.remove(0);
+
+    let out = tempfile::tempdir().unwrap();
+    let written = || std::fs::read_dir(out.path()).unwrap().count();
+    let saved = device.handle.drive_download(
+        "big.bin".into(),
+        drive_reference(&file),
+        sealbook_vault::transfers::DownloadTarget::Export {
+            dir: out.path().to_path_buf(),
+        },
+    );
+    eventually("the download to be under way", || written() > 0).await;
+    device.handle.lock().await.unwrap();
+    assert!(
+        !matches!(saved.await, Ok(Ok(_))),
+        "the download finished before the lock"
+    );
+    eventually("the part-written file to go", || written() == 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_upload_cut_short_by_a_lock_finishes_after_the_next_unlock() {
     let server = Server::start().await;
     let (_owner, state) = register(&server, "restartdrive").await;
@@ -2606,6 +2644,44 @@ async fn an_import_cut_short_by_a_lock_finishes_once_and_purging_takes_its_parts
     let model = device.model().await;
     assert_eq!(model.chat_conversations().count(), 0);
     assert_eq!(model.chat_parts().count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lock_stops_a_chat_export_and_takes_back_what_it_wrote() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "chatexportlock").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+
+    let source = tempfile::tempdir().unwrap();
+    let path = source.path().join("WhatsApp Chat - Anna.zip");
+    // Enough to fetch that the lock lands part way.
+    let picture = drive_file_bytes(5 * 1024 * 1024);
+    let text = "13/01/2024, 10:00 - Anna: a.jpg (file attached)\n\
+                13/01/2024, 10:01 - Anna: b.jpg (file attached)\n";
+    whatsapp_zip(&path, text, &[("a.jpg", &picture), ("b.jpg", &picture)]);
+    assert_eq!(
+        import(&device, import_request(&path, None)).await,
+        TransferState::Done
+    );
+    let chat = only_chat(&*device.model().await);
+
+    let out = tempfile::tempdir().unwrap();
+    let exported = device
+        .handle
+        .chat_export(chat.id, out.path().into(), ExportFormat::Text);
+    let folder = out.path().join("Anna");
+    eventually("the first file to be under way", || {
+        folder.join("media").exists()
+    })
+    .await;
+    device.handle.lock().await.unwrap();
+
+    assert!(
+        !matches!(exported.await, Ok(Ok(_))),
+        "the export finished after the lock"
+    );
+    eventually("the part-written export to go", || !folder.exists()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

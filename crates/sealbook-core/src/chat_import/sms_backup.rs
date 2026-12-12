@@ -17,7 +17,10 @@ use crate::{CoreChatMessage, CoreChatMessageKind, CoreError};
 
 /// One tag, which for an MMS part holds a whole file in base64.
 const MAX_TAG_BYTES: usize = 96 * 1024 * 1024;
+const MAX_COMMENT_BYTES: usize = 1024 * 1024;
 const MAX_PARTS: usize = 100;
+/// Every file of one message, which is handed over whole.
+const MAX_MESSAGE_MEDIA_BYTES: usize = 2 * MAX_TAG_BYTES;
 const MAX_ADDRESSES: usize = 1_000;
 const SELF_NAME: &str = "Me";
 const MMS_FROM: &str = "137";
@@ -200,6 +203,9 @@ impl SmsReader {
             }
             if tag.starts_with(b"<!--") {
                 let Some(end) = tag.windows(3).position(|w| w == b"-->") else {
+                    if tag.len() > MAX_COMMENT_BYTES {
+                        return Err(broken("a comment is too long"));
+                    }
                     break;
                 };
                 start += end + 3;
@@ -263,12 +269,14 @@ impl SmsReader {
                 let Some(at) = when(&attributes).filter(|_| kind != "3") else {
                     return Ok(());
                 };
+                let mut text = value(&attributes, "body").unwrap_or_default();
+                super::cut(&mut text);
                 out.push(CoreSmsMessage {
                     sender: (kind == "1").then(|| addresses.first().cloned()).flatten(),
                     contact_name: contact_name(&attributes),
                     addresses,
                     at,
-                    text: value(&attributes, "body").unwrap_or_default(),
+                    text,
                     media: Vec::new(),
                 });
             }
@@ -299,6 +307,7 @@ impl SmsReader {
                         mms.message.sender =
                             mms.from.or_else(|| mms.message.addresses.first().cloned());
                     }
+                    super::cut(&mut mms.message.text);
                     out.push(mms.message);
                 }
             }
@@ -335,6 +344,10 @@ impl SmsReader {
             STANDARD.decode(compact).ok()
         });
         let Some(data) = data else { return };
+        let held: usize = mms.message.media.iter().map(|m| m.data.len()).sum();
+        if held + data.len() > MAX_MESSAGE_MEDIA_BYTES {
+            return;
+        }
         self.parts += 1;
         let called = value(attributes, "cl")
             .or_else(|| value(attributes, "name"))
@@ -459,5 +472,18 @@ mod tests {
         let mut cut = SmsReader::new();
         cut.feed(&BACKUP.as_bytes()[..200]).unwrap();
         assert!(cut.finish().is_err());
+    }
+
+    #[test]
+    fn an_endless_comment_is_refused_and_a_long_message_is_cut() {
+        let mut reader = SmsReader::new();
+        reader.feed(b"<smses><!--").unwrap();
+        let block = vec![b' '; MAX_COMMENT_BYTES];
+        assert!((0..3).any(|_| reader.feed(&block).is_err()));
+
+        let body = "a".repeat(super::super::CHAT_IMPORT_MAX_TEXT_BYTES * 2);
+        let sms = format!(r#"<smses><sms address="1" date="0" type="1" body="{body}" />"#);
+        let messages = SmsReader::new().feed(sms.as_bytes()).unwrap();
+        assert!(messages[0].text.len() <= super::super::CHAT_IMPORT_MAX_TEXT_BYTES);
     }
 }

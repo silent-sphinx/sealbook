@@ -23,6 +23,8 @@ use crate::VaultError;
 
 const MAX_ZIP_ENTRIES: usize = 100_000;
 const MAX_ZIP_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+const TELEGRAM_JSON: &str = "result.json";
+const IPHONE_CHAT: &str = "_chat.txt";
 const READ_BLOCK: usize = 1024 * 1024;
 /// How far below a chosen folder Instagram's thread files are looked for, and
 /// how many entries the search may visit.
@@ -231,11 +233,17 @@ fn folder_of(path: &Path, nested: bool) -> Result<Media, VaultError> {
 pub(super) fn open(path: &Path, options: &ReadOptions) -> Result<Export, VaultError> {
     let meta = fs::metadata(path).map_err(unreadable)?;
     if meta.is_dir() {
-        let result = path.join("result.json");
-        if result.is_file() {
-            return telegram(&result);
+        let result = path.join(TELEGRAM_JSON);
+        if !result.is_file() {
+            return instagram_folder(path);
         }
-        return instagram_folder(path);
+        let names = files_in(path)?;
+        if main_of(names.iter().map(String::as_str), &file_name(path))? != Some(TELEGRAM_JSON) {
+            return Err(refused(
+                "the folder holds a WhatsApp chat: choose its .txt file instead",
+            ));
+        }
+        return telegram(&result);
     }
     let extension = path
         .extension()
@@ -284,6 +292,70 @@ fn telegram(path: &Path) -> Result<Export, VaultError> {
     })
 }
 
+fn files_in(dir: &Path) -> Result<Vec<String>, VaultError> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir).map_err(unreadable)? {
+        let entry = entry.map_err(unreadable)?;
+        if entry.file_type().map_err(unreadable)?.is_file() {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    Ok(names)
+}
+
+/// Which of the files in a zip or folder called `holder` is the export. A
+/// WhatsApp export keeps the files people sent beside the chat, some under the
+/// name the sender gave them, so a name alone does not settle it: the chat is
+/// the one named as `holder` is, or else the only one it could be.
+fn main_of<'a>(
+    names: impl Iterator<Item = &'a str>,
+    holder: &str,
+) -> Result<Option<&'a str>, VaultError> {
+    fn called(name: &str) -> &str {
+        name.rsplit('/').next().unwrap_or(name)
+    }
+    let depth = |name: &str| name.matches('/').count();
+    let is_text = |name: &str| name.to_ascii_lowercase().ends_with(".txt");
+    let is_known = |name: &str| {
+        name == TELEGRAM_JSON
+            || name == IPHONE_CHAT
+            || (is_text(name) && whatsapp_title(name).is_some())
+    };
+    let mut found: Vec<&str> = names
+        .filter(|name| called(name) == TELEGRAM_JSON || is_text(called(name)))
+        .collect();
+    let any_known = found.iter().any(|name| is_known(called(name)));
+    let could_be = |name: &str| !any_known || is_known(called(name));
+    let Some(top) = found
+        .iter()
+        .filter(|name| could_be(name))
+        .map(|name| depth(name))
+        .min()
+    else {
+        return Ok(None);
+    };
+    found.retain(|name| depth(name) <= top);
+
+    let named = |wanted: &str| found.iter().copied().find(|name| called(name) == wanted);
+    // An iPhone writes `WhatsApp Chat - Anna.zip` around `_chat.txt`.
+    if holder.starts_with("WhatsApp Chat - ") {
+        if let Some(chat) = named(IPHONE_CHAT) {
+            return Ok(Some(chat));
+        }
+    }
+    if let Some(chat) = named(&format!("{holder}.txt")) {
+        return Ok(Some(chat));
+    }
+    found.retain(|name| could_be(name));
+    match found[..] {
+        [only] => Ok(Some(only)),
+        _ => Err(refused(
+            "more than one file here could be the chat. Give the zip the name it was exported \
+             with, or unpack it and choose the chat's .txt file",
+        )),
+    }
+}
+
 fn zipped(path: &Path, options: &ReadOptions) -> Result<Export, VaultError> {
     let mut archive =
         ZipArchive::new(fs::File::open(path).map_err(unreadable)?).map_err(unreadable)?;
@@ -310,23 +382,18 @@ fn zipped(path: &Path, options: &ReadOptions) -> Result<Export, VaultError> {
         );
     }
 
-    // The shallowest match, so a file someone sent cannot pose as the export.
-    let shallowest = |wanted: &dyn Fn(&str) -> bool| {
-        entries
-            .keys()
-            .filter(|name| wanted(name.rsplit('/').next().unwrap_or(name)))
-            .min_by_key(|name| (name.matches('/').count(), name.len(), name.as_str()))
-            .cloned()
-    };
-    let telegram_json = shallowest(&|name| name == "result.json");
-    if telegram_json.is_none() {
+    let is_telegram = |name: &str| name.rsplit('/').next() == Some(TELEGRAM_JSON);
+    if !entries.keys().any(|name| is_telegram(name)) {
         if let Some(import) = instagram_zip(path, &mut archive, &entries)? {
             return Ok(import);
         }
     }
-    let chat_text = shallowest(&|name| name == "_chat.txt" || whatsapp_title(name).is_some())
-        .or_else(|| shallowest(&|name| name.ends_with(".txt")));
-    let Some(main) = telegram_json.clone().or(chat_text) else {
+    let holder = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let Some(main) = main_of(entries.keys().map(String::as_str), &holder)?.map(str::to_string)
+    else {
         return Err(refused("the zip holds no chat export"));
     };
 
@@ -336,7 +403,7 @@ fn zipped(path: &Path, options: &ReadOptions) -> Result<Export, VaultError> {
         Some(slash) => (&main[..=slash], &main[slash + 1..]),
         None => ("", main.as_str()),
     };
-    let import = if telegram_json.is_some() {
+    let import = if is_telegram(&main) {
         telegram_parse(&text)?
     } else {
         // An iPhone names the chat on the zip, not on the text inside it.
@@ -394,18 +461,16 @@ fn instagram_threads(parts: Vec<Vec<String>>) -> Option<(Vec<String>, Vec<Thread
         .filter(|path| path.len() >= 3)
         .map(|path| root_of(path))
         .min_by_key(|root| (root.len(), root.join("/")))?;
-    let mut threads: Vec<ThreadFiles> = Vec::new();
+    let mut threads: HashMap<String, Vec<String>> = HashMap::new();
     for path in parts {
         if path.len() < 3 || root_of(&path) != root {
             continue;
         }
         let n = path.len();
         let folder = format!("{}/{}", path[n - 3], path[n - 2]);
-        match threads.iter_mut().find(|(name, _)| *name == folder) {
-            Some((_, files)) => files.push(path[n - 1].clone()),
-            None => threads.push((folder, vec![path[n - 1].clone()])),
-        }
+        threads.entry(folder).or_default().push(path[n - 1].clone());
     }
+    let mut threads: Vec<ThreadFiles> = threads.into_iter().collect();
     threads.sort();
     Some((root, threads))
 }
@@ -567,6 +632,7 @@ fn stream_sms(
 fn sms(path: &Path) -> Result<Export, VaultError> {
     let mut messages = Vec::new();
     let mut parts = HashMap::new();
+    let mut held = 0;
     stream_sms(path, |mut message| {
         if messages.len() >= CHAT_IMPORT_MAX_MESSAGES {
             return Err(refused("the export has too many messages"));
@@ -575,10 +641,15 @@ fn sms(path: &Path) -> Result<Export, VaultError> {
             // A backup can hold gigabytes of pictures; they are read again
             // when they are stored.
             let data = std::mem::take(&mut media.data);
+            held += media.name.len() + media.mime_type.len();
             parts.insert(
                 media.name.clone(),
                 (media.mime_type.clone(), data.len() as u64),
             );
+        }
+        held += message.text.len() + message.addresses.iter().map(String::len).sum::<usize>();
+        if held > CHAT_IMPORT_MAX_BYTES {
+            return Err(refused("the export is too large"));
         }
         messages.push(message);
         Ok(())
@@ -866,5 +937,76 @@ mod tests {
         fs::write(&path, b"%PDF").unwrap();
         assert!(read_export(&path, &ReadOptions::default()).is_err());
         assert!(read_export(root.path(), &ReadOptions::default()).is_err());
+    }
+
+    const FORGED_TELEGRAM: &[u8] = br#"{"name":"Anna","id":1,"messages":[
+        {"id":1,"date":"2024-01-01T00:00:00","from":"Anna","text":"forged"}]}"#;
+    const FORGED: &[u8] = b"13/01/2024, 10:00 - Anna: forged\n";
+
+    #[test]
+    fn a_file_someone_sent_cannot_pose_as_the_chat() {
+        let root = tempfile::tempdir().unwrap();
+        let sent: [(&str, &[u8]); 4] = [
+            ("result.json", FORGED_TELEGRAM),
+            ("_chat.txt", FORGED),
+            ("WhatsApp Chat with A.txt", FORGED),
+            ("a.txt", FORGED),
+        ];
+        // As Android names it in English and Spanish, and as an iPhone does.
+        for (zip, real) in [
+            ("WhatsApp Chat with Anna", "WhatsApp Chat with Anna.txt"),
+            ("Chat de WhatsApp con Anna", "Chat de WhatsApp con Anna.txt"),
+            ("WhatsApp Chat - Anna", "_chat.txt"),
+        ] {
+            let path = root.path().join(format!("{zip}.zip"));
+            let others: Vec<_> = sent.iter().filter(|(name, _)| *name != real).collect();
+            for (name, bytes) in others {
+                zip_of(&path, &[(real, CHAT), (name, bytes)]);
+                let export = open(&path, &ReadOptions::default()).unwrap();
+                let chat = &export.import.chats[0];
+                assert_eq!(chat.messages.len(), 2, "{name} in {zip}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_renamed_zip_that_could_hold_two_chats_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("backup.zip");
+        let real = ("WhatsApp Chat with Anna.txt", CHAT);
+        zip_of(&path, &[real, ("notes.txt", b"hello")]);
+        assert!(open(&path, &ReadOptions::default()).is_ok());
+        for (name, bytes) in [("result.json", FORGED_TELEGRAM), ("_chat.txt", FORGED)] {
+            zip_of(&path, &[real, (name, bytes)]);
+            let error = open(&path, &ReadOptions::default()).err().expect("refused");
+            assert!(error.to_string().contains("more than one"), "{error}");
+        }
+
+        let folder = root.path().join("unpacked");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("result.json"), FORGED_TELEGRAM).unwrap();
+        assert!(open(&folder, &ReadOptions::default()).is_ok());
+        fs::write(folder.join(real.0), CHAT).unwrap();
+        assert!(open(&folder, &ReadOptions::default()).is_err());
+        assert!(open(&folder.join(real.0), &ReadOptions::default()).is_ok());
+    }
+
+    #[test]
+    fn a_telegram_zip_is_read_past_the_texts_sent_in_it() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("ChatExport_2024-01-01.zip");
+        zip_of(
+            &path,
+            &[
+                ("ChatExport_2024-01-01/result.json", FORGED_TELEGRAM),
+                ("ChatExport_2024-01-01/files/_chat.txt", FORGED),
+                (
+                    "ChatExport_2024-01-01/files/ChatExport_2024-01-01.txt",
+                    FORGED,
+                ),
+            ],
+        );
+        let export = open(&path, &ReadOptions::default()).unwrap();
+        assert_eq!(export.import.chats[0].format, "telegram");
     }
 }

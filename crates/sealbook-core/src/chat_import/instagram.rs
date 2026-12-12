@@ -9,11 +9,15 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use super::loose::{some, Gather, List, Loose, Object};
 use super::{check_size, Builder, CoreChatImport, CoreImportedChat, FORMAT_INSTAGRAM};
 use crate::bookmark_file::rfc3339_from_epoch;
 use crate::{CoreChatMessage, CoreChatMessageKind, CoreError};
 
-const MEDIA_FIELDS: [&str; 5] = ["photos", "videos", "audio_files", "gifs", "files"];
+/// Far more than the files Instagram lets one message carry.
+const MAX_URIS: usize = 1_000;
+/// The profile is a few kilobytes, and is read as a whole tree.
+const MAX_PROFILE_BYTES: usize = 1024 * 1024;
 
 /// One thread of the export, as the host found it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -36,12 +40,126 @@ fn unmangle(text: &str) -> String {
     String::from_utf8(bytes).unwrap_or_else(|_| text.to_string())
 }
 
-fn string(object: &Map<String, Value>, key: &str) -> Option<String> {
-    object
-        .get(key)
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
+fn string(value: &Loose) -> Option<String> {
+    value
+        .text()
+        .filter(|text| !text.trim().is_empty())
         .map(unmangle)
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct File {
+    title: Loose,
+    thread_path: Loose,
+    participants: List<Members>,
+    messages: List<Messages>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Member {
+    name: Loose,
+}
+
+/// Distinct names in order, as many as a conversation can hold.
+#[derive(Default)]
+struct Members {
+    names: Vec<String>,
+    seen: HashSet<String>,
+}
+
+impl Members {
+    fn add(&mut self, name: String) -> bool {
+        if self.seen.insert(name.clone()) {
+            self.names.push(name);
+        }
+        self.names.len() < super::CHAT_IMPORT_MAX_PARTICIPANTS
+    }
+}
+
+impl Gather for Members {
+    type Item = Member;
+
+    fn take(&mut self, member: Option<Member>) -> bool {
+        match member.and_then(|member| string(&member.name)) {
+            Some(name) => self.add(name),
+            None => true,
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Attached {
+    uri: Loose,
+}
+
+#[derive(Default)]
+struct Uris(Vec<String>);
+
+impl Gather for Uris {
+    type Item = Attached;
+
+    fn take(&mut self, file: Option<Attached>) -> bool {
+        if let Some(Loose::Text(uri)) = file.map(|file| file.uri) {
+            self.0.push(uri);
+        }
+        self.0.len() < MAX_URIS
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Share {
+    share_text: Loose,
+    link: Loose,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Entry {
+    sender_name: Loose,
+    timestamp_ms: Loose,
+    content: Loose,
+    photos: List<Uris>,
+    videos: List<Uris>,
+    audio_files: List<Uris>,
+    gifs: List<Uris>,
+    files: List<Uris>,
+    sticker: Object<Attached>,
+    share: Object<Share>,
+    #[serde(deserialize_with = "some")]
+    call_duration: Option<Loose>,
+    is_unsent: Loose,
+}
+
+/// A message before its thread's folder is known: `media` holds the uris as
+/// the export wrote them.
+struct Read {
+    millis: i64,
+    sender: Option<String>,
+    message: CoreChatMessage,
+}
+
+/// Newest first, as the file lists them.
+#[derive(Default)]
+struct Messages {
+    read: Vec<Read>,
+    skipped: u32,
+}
+
+impl Gather for Messages {
+    type Item = Entry;
+
+    fn take(&mut self, entry: Option<Entry>) -> bool {
+        match entry.and_then(message) {
+            Some(read) => self.read.push(read),
+            None => self.skipped += 1,
+        }
+        // One more than the cap, for the caller to see it was passed.
+        self.read.len() <= super::CHAT_IMPORT_MAX_MESSAGES
+    }
 }
 
 /// The account holder's name from `personal_information.json`.
@@ -53,12 +171,13 @@ fn profile_name(json: &str) -> Option<String> {
         .first()?
         .get("string_map_data")?
         .as_object()?;
-    ["Name", "Username"].iter().find_map(|key| {
-        fields
-            .get(*key)?
-            .as_object()
-            .and_then(|field| string(field, "value"))
-    })
+    let value = |field: &Map<String, Value>| {
+        let value = field.get("value")?.as_str()?;
+        (!value.trim().is_empty()).then(|| unmangle(value))
+    };
+    ["Name", "Username"]
+        .iter()
+        .find_map(|key| value(fields.get(*key)?.as_object()?))
 }
 
 /// A file's name relative to `messages/`. The export writes it from the top
@@ -84,7 +203,8 @@ fn is_link(uri: &str) -> bool {
 }
 
 fn add_line(text: &mut String, line: &str) {
-    if line.is_empty() || text.contains(line) {
+    // Anything longer is cut, so there is no more to add.
+    if line.is_empty() || text.len() > super::CHAT_IMPORT_MAX_TEXT_BYTES || text.contains(line) {
         return;
     }
     if !text.is_empty() {
@@ -93,110 +213,117 @@ fn add_line(text: &mut String, line: &str) {
     text.push_str(line);
 }
 
-fn message(
-    entry: &Map<String, Value>,
-    folder: &str,
-    original: Option<&str>,
-) -> Option<(i64, CoreChatMessage)> {
-    let millis = entry.get("timestamp_ms")?.as_i64()?;
-    let at = rfc3339_from_epoch(millis.div_euclid(1000))?;
+fn message(entry: Entry) -> Option<Read> {
+    let millis: i64 = entry.timestamp_ms.number()?;
     let mut message = CoreChatMessage {
-        at,
-        text: string(entry, "content").unwrap_or_default(),
+        at: rfc3339_from_epoch(millis.div_euclid(1000))?,
+        text: string(&entry.content).unwrap_or_default(),
         ..Default::default()
     };
-    let mut uris: Vec<&str> = MEDIA_FIELDS
-        .iter()
-        .filter_map(|field| entry.get(*field)?.as_array())
-        .flatten()
-        .filter_map(|item| item.get("uri")?.as_str())
+    let listed = [
+        entry.photos,
+        entry.videos,
+        entry.audio_files,
+        entry.gifs,
+        entry.files,
+    ];
+    let mut uris: Vec<String> = listed
+        .into_iter()
+        .filter_map(|List(uris)| uris)
+        .flat_map(|uris| uris.0)
         .collect();
-    uris.extend(entry.get("sticker").and_then(|s| s.get("uri")?.as_str()));
-    for uri in uris {
-        if is_link(uri) {
-            add_line(&mut message.text, uri);
-        } else if let Some(name) = media_name(uri, folder, original) {
-            message.media.push(name);
-        }
-        message.kind = CoreChatMessageKind::Media;
+    if let Some(Loose::Text(uri)) = entry.sticker.0.map(|sticker| sticker.uri) {
+        uris.push(uri);
     }
-    if let Some(share) = entry.get("share").and_then(Value::as_object) {
-        for key in ["share_text", "link"] {
-            if let Some(line) = string(share, key) {
+    for uri in uris {
+        message.kind = CoreChatMessageKind::Media;
+        if is_link(&uri) {
+            add_line(&mut message.text, &uri);
+        } else {
+            message.media.push(uri);
+        }
+    }
+    if let Some(share) = entry.share.0 {
+        for line in [&share.share_text, &share.link] {
+            if let Some(line) = string(line) {
                 add_line(&mut message.text, &line);
             }
         }
     }
-    if entry.contains_key("call_duration") {
+    if let Some(length) = entry.call_duration {
         message.kind = CoreChatMessageKind::Call;
-        let seconds = entry.get("call_duration").and_then(Value::as_u64);
-        if let (true, Some(seconds)) = (message.text.is_empty(), seconds) {
+        if let (true, Some(seconds)) = (message.text.is_empty(), length.number::<u64>()) {
             message.text = format!("Call, {seconds} s");
         }
     }
-    if entry.get("is_unsent").and_then(Value::as_bool) == Some(true) {
+    if entry.is_unsent == Loose::Bool(true) {
         message.kind = CoreChatMessageKind::Deleted;
     }
-    Some((millis, message))
+    Some(Read {
+        millis,
+        sender: string(&entry.sender_name),
+        message,
+    })
 }
 
-fn thread(
-    thread: &CoreInstagramThread,
-    own: Option<&str>,
-    skipped: &mut u32,
-) -> Result<Option<CoreImportedChat>, CoreError> {
+/// One thread read from its files, before whose account it is is known.
+struct Thread<'a> {
+    folder: &'a str,
+    /// What the export called the folder, which may have been renamed.
+    original: Option<String>,
+    title: Option<String>,
+    members: Members,
+    entries: Vec<Read>,
+    skipped: u32,
+}
+
+/// `room` is how many more messages the whole import may hold.
+fn read_thread(thread: &CoreInstagramThread, room: usize) -> Result<Thread<'_>, CoreError> {
     let wrong = || CoreError::malformed("this is not an Instagram export");
-    let folder = thread.folder.trim_matches('/');
-    let mut original: Option<String> = None;
-    let mut title = None;
-    let mut members: Vec<String> = Vec::new();
-    let mut entries: Vec<(i64, Option<String>, CoreChatMessage)> = Vec::new();
-    for file in &thread.files {
-        let root: Value =
-            serde_json::from_str(file.trim_start_matches('\u{feff}')).map_err(|_| wrong())?;
-        let root = root.as_object().ok_or_else(wrong)?;
-        let listed = root.get("messages").and_then(Value::as_array);
-        let listed = listed.ok_or_else(wrong)?;
-        title = title.or_else(|| string(root, "title"));
-        // The folder may have been renamed; the export still says what it was.
-        original = original.or_else(|| {
-            let path = string(root, "thread_path")?;
+    let mut whole = Thread {
+        folder: thread.folder.trim_matches('/'),
+        original: None,
+        title: None,
+        members: Members::default(),
+        entries: Vec::new(),
+        skipped: 0,
+    };
+    for text in &thread.files {
+        let Object(file) =
+            serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| wrong())?;
+        let file: File = file.ok_or_else(wrong)?;
+        let messages = file.messages.0.ok_or_else(wrong)?;
+        whole.title = whole.title.or_else(|| string(&file.title));
+        whole.original = whole.original.or_else(|| {
+            let path = string(&file.thread_path)?;
             let name = path.trim_matches('/').rsplit('/').next()?.to_string();
             (!name.is_empty()).then_some(name)
         });
-        for person in root
-            .get("participants")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(name) = person.as_object().and_then(|p| string(p, "name")) {
-                if !members.contains(&name) {
-                    members.push(name);
-                }
+        for name in file.participants.0.unwrap_or_default().names {
+            if !whole.members.add(name) {
+                break;
             }
         }
+        whole.skipped = whole.skipped.saturating_add(messages.skipped);
         // Newest first in the file, so reversed before the stable sort keeps
         // messages sent in the same millisecond in their order.
-        for entry in listed.iter().rev() {
-            let read = entry
-                .as_object()
-                .and_then(|e| Some((e, message(e, folder, original.as_deref())?)));
-            let Some((entry, (millis, message))) = read else {
-                *skipped += 1;
-                continue;
-            };
-            entries.push((millis, string(entry, "sender_name"), message));
+        whole.entries.extend(messages.read.into_iter().rev());
+        if whole.entries.len() > room {
+            return Err(super::too_many());
         }
     }
-    entries.sort_by_key(|(millis, _, _)| *millis);
+    whole.entries.sort_by_key(|read| read.millis);
+    Ok(whole)
+}
+
+fn build(thread: Thread<'_>, own: Option<&str>) -> Result<Option<CoreImportedChat>, CoreError> {
+    let folder = thread.folder;
+    let original = thread.original.as_deref();
     // Its original name, so a thread imported from a renamed folder is still
     // the one a later full export tops up.
-    let key = original
-        .as_deref()
-        .unwrap_or_else(|| folder.rsplit('/').next().unwrap_or(folder));
-
-    let title = title.unwrap_or_else(|| {
+    let key = original.unwrap_or_else(|| folder.rsplit('/').next().unwrap_or(folder));
+    let members = thread.members.names;
+    let title = thread.title.unwrap_or_else(|| {
         let others: Vec<&str> = members
             .iter()
             .map(String::as_str)
@@ -212,10 +339,20 @@ fn thread(
     for name in &members {
         builder.participant(name, name, &[], Some(name.as_str()) == own);
     }
-    for (_, sender, mut message) in entries {
+    for Read {
+        sender,
+        mut message,
+        ..
+    } in thread.entries
+    {
         message.from = sender
             .as_deref()
             .and_then(|name| builder.participant(name, name, &[], Some(name) == own));
+        message.media = message
+            .media
+            .iter()
+            .filter_map(|uri| media_name(uri, folder, original))
+            .collect();
         builder.push(message)?;
     }
     Ok((!builder.is_empty()).then(|| builder.build()))
@@ -223,35 +360,17 @@ fn thread(
 
 /// The one name in every thread's participants, which can only be the account
 /// holder's when there are at least two threads.
-fn common_name(threads: &[CoreInstagramThread]) -> Option<String> {
-    let mut common: Option<HashSet<String>> = None;
-    let mut counted = 0;
-    for thread in threads {
-        let mut names = HashSet::new();
-        for file in &thread.files {
-            let Ok(Value::Object(root)) = serde_json::from_str(file.trim_start_matches('\u{feff}'))
-            else {
-                continue;
-            };
-            for person in root
-                .get("participants")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                names.extend(person.as_object().and_then(|p| string(p, "name")));
-            }
-        }
-        if names.is_empty() {
-            continue;
-        }
+fn common_name(threads: &[Thread<'_>]) -> Option<String> {
+    let mut named = threads
+        .iter()
+        .map(|thread| &thread.members.seen)
+        .filter(|names| !names.is_empty());
+    let mut common = named.next()?.clone();
+    let mut counted = 1;
+    for names in named {
+        common.retain(|name| names.contains(name));
         counted += 1;
-        common = Some(match common {
-            Some(before) => before.intersection(&names).cloned().collect(),
-            None => names,
-        });
     }
-    let common = common?;
     (counted >= 2 && common.len() == 1).then(|| common.into_iter().next())?
 }
 
@@ -270,27 +389,31 @@ pub fn instagram_parse(
         return Err(CoreError::malformed("the export is too large"));
     }
     if let Some(profile) = profile {
-        check_size(profile, super::CHAT_IMPORT_MAX_BYTES)?;
+        check_size(profile, MAX_PROFILE_BYTES)?;
+    }
+    let mut room = super::CHAT_IMPORT_MAX_MESSAGES;
+    let mut read = Vec::new();
+    for thread in threads {
+        let thread = read_thread(thread, room)?;
+        room -= thread.entries.len();
+        read.push(thread);
     }
     let own = profile
         .and_then(profile_name)
-        .or_else(|| common_name(threads));
+        .or_else(|| common_name(&read));
     let mut import = CoreChatImport::default();
-    let mut count = 0;
     let mut keys: HashMap<String, usize> = HashMap::new();
-    for each in threads {
-        let Some(mut chat) = thread(each, own.as_deref(), &mut import.skipped)? else {
+    for thread in read {
+        import.skipped = import.skipped.saturating_add(thread.skipped);
+        let folder = thread.folder;
+        let Some(mut chat) = build(thread, own.as_deref())? else {
             continue;
         };
-        count += chat.messages.len();
-        if count > super::CHAT_IMPORT_MAX_MESSAGES {
-            return Err(CoreError::malformed("the export has too many messages"));
-        }
         // The same thread can sit in two boxes; each is its own conversation.
         let seen = keys.entry(chat.key.clone()).or_default();
         *seen += 1;
         if *seen > 1 {
-            chat.key = each.folder.trim_matches('/').to_string();
+            chat.key = folder.to_string();
         }
         import.chats.push(chat);
     }
@@ -407,5 +530,27 @@ mod tests {
         );
         assert!(instagram_parse(&[thread("inbox/x", &["{}"])], None).is_err());
         assert!(instagram_parse(&[thread("inbox/x", &["[]"])], None).is_err());
+    }
+
+    #[test]
+    fn a_flood_of_names_and_files_is_held_to_a_limit() {
+        let names: Vec<String> = (0..5_000)
+            .map(|n| format!(r#"{{"name":"n{n}"}}"#))
+            .collect();
+        let uris: Vec<String> = (0..5_000)
+            .map(|n| format!(r#"{{"uri":"messages/inbox/a/photos/{n}.jpg"}}"#))
+            .collect();
+        let json = format!(
+            r#"{{"participants":[{}],"messages":[{{"timestamp_ms":1,"photos":[{}]}}]}}"#,
+            names.join(","),
+            uris.join(",")
+        );
+        let import = instagram_parse(&[thread("inbox/a", &[&json])], None).unwrap();
+        let chat = &import.chats[0];
+        assert_eq!(
+            chat.participants.len(),
+            super::super::CHAT_IMPORT_MAX_PARTICIPANTS
+        );
+        assert_eq!(chat.messages[0].media.len(), MAX_URIS);
     }
 }
