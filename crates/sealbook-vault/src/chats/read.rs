@@ -25,7 +25,7 @@ use uuid::Uuid;
 use super::reference_of;
 use crate::model::{Item, VaultModel};
 use crate::transfers::{
-    chunk, download, free_name, safe_file_name, ChunkCache, DownloadTarget, Internal,
+    chunk, download, free_name, safe_file_name, ChunkCache, DownloadTarget, Internal, Unfinished,
 };
 use crate::VaultError;
 
@@ -341,7 +341,7 @@ fn render(
 }
 
 /// Writes a conversation and its files into a new folder in `dir`, and answers
-/// with that folder. Nothing is left behind when any of it fails.
+/// with that folder. Nothing is left behind when any of it fails or is stopped.
 pub(crate) async fn export(
     reader: &Reader,
     model: &VaultModel,
@@ -356,12 +356,10 @@ pub(crate) async fn export(
     fs::create_dir_all(dir).map_err(io)?;
     let folder = free_name(dir, &safe_file_name(&chat.title));
     fs::create_dir(&folder).map_err(io)?;
+    let unfinished = Unfinished::new(&folder);
     let parts = model.chat_parts_of(conversation_id);
-    let outcome = write_export(reader, chat, &parts, &folder, format).await;
-    if let Err(error) = outcome {
-        let _ = fs::remove_dir_all(&folder);
-        return Err(error);
-    }
+    write_export(reader, chat, &parts, &folder, format).await?;
+    unfinished.finish();
     Ok(folder)
 }
 

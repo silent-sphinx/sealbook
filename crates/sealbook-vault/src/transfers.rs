@@ -22,6 +22,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::fs;
+use std::future::Future;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -266,6 +267,8 @@ struct Worker {
     live: Option<Live>,
     uploads: VecDeque<UploadRecord>,
     jobs: Vec<Job>,
+    /// Work with no transfer to show for it, stopped with the session.
+    tasks: Vec<AbortHandle>,
     queued_downloads: VecDeque<(Uuid, DownloadWork)>,
     imports: VecDeque<ImportRecord>,
     /// Decoded messages, replaced when the session ends.
@@ -286,6 +289,7 @@ pub(crate) async fn run(
         live: None,
         uploads: VecDeque::new(),
         jobs: Vec::new(),
+        tasks: Vec::new(),
         queued_downloads: VecDeque::new(),
         imports: VecDeque::new(),
         transcripts: Transcripts::default(),
@@ -397,7 +401,7 @@ impl Worker {
                 };
                 let (state, pinned) = (live.state.clone(), live.pinned.clone());
                 let cache = chunk_cache(live);
-                tokio::task::spawn_local(async move {
+                self.spawn(async move {
                     let result = preview(state, pinned, cache, &reference, max).await;
                     let _ = reply.send(result);
                 });
@@ -408,7 +412,7 @@ impl Worker {
                     return;
                 };
                 let (state, pinned) = (live.state.clone(), live.pinned.clone());
-                tokio::task::spawn_local(async move {
+                self.spawn(async move {
                     let result = async {
                         Ok(build_client(state, pinned)
                             .await?
@@ -420,6 +424,13 @@ impl Worker {
                 });
             }
         }
+    }
+
+    /// Runs `work` until it ends or the session does.
+    fn spawn(&mut self, work: impl Future<Output = ()> + 'static) {
+        self.tasks.retain(|task| !task.is_finished());
+        self.tasks
+            .push(tokio::task::spawn_local(work).abort_handle());
     }
 
     fn reader(&self) -> Option<Reader> {
@@ -448,7 +459,7 @@ impl Worker {
                 let _ = reply.send(self.enqueue_import(*request));
             }
             ChatCommand::Transcript { entry, reply } => {
-                tokio::task::spawn_local(async move {
+                self.spawn(async move {
                     let _ = reply.send(reader.transcript(&entry).await);
                 });
             }
@@ -457,7 +468,7 @@ impl Worker {
                 conversation,
                 reply,
             } => {
-                tokio::task::spawn_local(async move {
+                self.spawn(async move {
                     let result = async {
                         let model = current_model(&vault).await?;
                         Ok(read::search(&reader, &model, &query, conversation.as_deref()).await)
@@ -467,7 +478,7 @@ impl Worker {
                 });
             }
             ChatCommand::Prefetch { reply } => {
-                tokio::task::spawn_local(async move {
+                self.spawn(async move {
                     let result = async {
                         let model = current_model(&vault).await?;
                         read::prefetch(&reader, &model).await
@@ -482,7 +493,7 @@ impl Worker {
                 format,
                 reply,
             } => {
-                tokio::task::spawn_local(async move {
+                self.spawn(async move {
                     let result = async {
                         let model = current_model(&vault).await?;
                         read::export(&reader, &model, &conversation, &dir, format).await
@@ -939,6 +950,9 @@ impl Worker {
                 abort.abort();
             }
         }
+        for task in self.tasks.drain(..) {
+            task.abort();
+        }
         self.uploads.clear();
         self.imports.clear();
         self.queued_downloads.clear();
@@ -1377,6 +1391,30 @@ async fn preview(
     Ok(bytes)
 }
 
+/// A file or folder being written, removed unless it is finished. A lock drops
+/// the work where it stands, so this cannot wait for an error.
+pub(crate) struct Unfinished(Option<PathBuf>);
+
+impl Unfinished {
+    pub(crate) fn new(path: &Path) -> Self {
+        Self(Some(path.to_path_buf()))
+    }
+
+    pub(crate) fn finish(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        match &self.0 {
+            Some(path) if path.is_dir() => drop(fs::remove_dir_all(path)),
+            Some(path) => drop(fs::remove_file(path)),
+            None => {}
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn download(
     state: LocalState,
@@ -1402,7 +1440,8 @@ pub(crate) async fn download(
     }
     let client = build_client(state, pinned).await?;
     let partial = dir.join(format!(".{}.part", Uuid::new_v4()));
-    let outcome = async {
+    let unfinished = Unfinished::new(&partial);
+    {
         let mut file = if private {
             crate::store::create_private_file(&partial)
         } else {
@@ -1425,18 +1464,10 @@ pub(crate) async fn download(
         }
         verify_download(reference, &digests, decrypted)?;
         file.sync_all().map_err(io)?;
-        Ok::<_, VaultError>(())
-    }
-    .await;
-    if let Err(error) = outcome {
-        let _ = fs::remove_file(&partial);
-        return Err(error);
     }
     let destination = free_name(&dir, &safe_file_name(name));
-    if let Err(error) = fs::rename(&partial, &destination) {
-        let _ = fs::remove_file(&partial);
-        return Err(io(error));
-    }
+    fs::rename(&partial, &destination).map_err(io)?;
+    unfinished.finish();
     Ok(destination)
 }
 
