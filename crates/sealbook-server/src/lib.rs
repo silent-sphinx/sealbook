@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::Context;
 use axum::extract::DefaultBodyLimit;
 use axum::http::StatusCode;
-use axum::middleware::from_fn;
+use axum::middleware::{from_fn, from_fn_with_state};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use sqlx::{Pool, Sqlite};
@@ -34,6 +34,7 @@ mod decoy;
 mod devices;
 mod http;
 mod landing;
+mod large_body;
 mod objects;
 mod pairing;
 mod recovery;
@@ -51,12 +52,12 @@ use client_ip::TrustedProxies;
 use db::*;
 use devices::*;
 use http::*;
+use large_body::{Gate, Policy};
 use objects::*;
 use pairing::*;
 use rate_limit::RateLimiter;
 use recovery::*;
 use session::*;
-use tower::limit::ConcurrencyLimitLayer;
 use tower_http::timeout::TimeoutLayer;
 
 /// A login challenge that has been issued but not yet opened by the device.
@@ -970,9 +971,16 @@ const MAX_BODY: usize = 256 * 1024;
 /// a tenth to spare, and `the_object_body_limit_covers_a_maximum_object` holds
 /// the two constants together.
 ///
-/// Unlike the rotation route this one has no concurrency limit, so this figure
-/// is also the server's memory cost per write in flight.
+/// Times `OBJECT_SLOTS`, this is what object writes can cost in buffered bodies.
 const MAX_OBJECT_BODY: usize = 12 * 1024 * 1024;
+
+/// Object writes the server, and one account, may have in flight.
+const OBJECT_SLOTS: usize = 8;
+const OBJECT_SLOTS_PER_ACCOUNT: usize = 2;
+
+/// Attachment chunks the server, and one account, may have in flight.
+const CHUNK_SLOTS: usize = 12;
+const CHUNK_SLOTS_PER_ACCOUNT: usize = 4;
 
 /// How long a small, fixed-shape request gets before it is abandoned.
 ///
@@ -991,12 +999,11 @@ const OBJECT_TIMEOUT: Duration = Duration::from_secs(120);
 /// not going to.
 const ROTATION_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// Largest request body on the attachment routes.
+/// Largest attachment chunk upload.
 ///
-/// The chunk upload carries one sealed chunk as raw bytes — plaintext up to
+/// It carries one sealed chunk as raw bytes — plaintext up to
 /// `ATTACHMENT_CHUNK_SIZE` plus the AEAD tag, with no base64 expansion since the
 /// body is octet-stream, not JSON. The small slack covers the tag and framing.
-/// The other attachment routes are small JSON and comfortably under this.
 const MAX_ATTACHMENT_BODY: usize = sealbook_protocol::ATTACHMENT_CHUNK_SIZE + 64 * 1024;
 
 /// What a client of the retired protocol is told, in the same error shape it
@@ -1058,9 +1065,18 @@ fn router(state: Shared) -> Router<Shared> {
         .route("/v2/collections/{id}/objects", put(put_object))
         .route("/v2/collections/{id}/objects/batch", put(put_objects))
         .layer(DefaultBodyLimit::max(MAX_OBJECT_BODY))
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            OBJECT_TIMEOUT,
+        .layer(from_fn_with_state(
+            Gate::new(
+                state.clone(),
+                Policy {
+                    needs_recent_session: false,
+                    max_body: MAX_OBJECT_BODY,
+                    time_limit: OBJECT_TIMEOUT,
+                    slots: OBJECT_SLOTS,
+                    slots_per_account: OBJECT_SLOTS_PER_ACCOUNT,
+                },
+            ),
+            large_body::admit,
         ));
 
     // A rotation carries the entire vault re-encrypted under the new collection
@@ -1069,25 +1085,46 @@ fn router(state: Shared) -> Router<Shared> {
     // would push the vault past what fits — so a rotation is never the request
     // that discovers the vault has grown too large.
     //
-    // The concurrency limit sits outside the body limit, so requests over the
-    // limit wait before their bodies are buffered rather than after. That is what
-    // bounds peak memory: at most `max_concurrent_rotations` bodies exist at
-    // once, however many clients ask at the same time.
+    // A request waits for its slot before its body is buffered rather than after.
+    // That is what bounds peak memory: at most `max_concurrent_rotations` bodies
+    // exist at once, however many clients ask at the same time. An account queues
+    // one at a time, so it cannot keep another from revoking a device.
     let rotation = Router::new()
         .route("/v2/collections/{id}/rotate", post(rotate))
         .layer(DefaultBodyLimit::max(state.limits.max_rotation_body))
-        .layer(ConcurrencyLimitLayer::new(
-            state.limits.max_concurrent_rotations.max(1),
-        ))
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            ROTATION_TIMEOUT,
+        .layer(from_fn_with_state(
+            Gate::new(
+                state.clone(),
+                Policy {
+                    needs_recent_session: true,
+                    max_body: state.limits.max_rotation_body,
+                    time_limit: ROTATION_TIMEOUT,
+                    slots: state.limits.max_concurrent_rotations.max(1),
+                    slots_per_account: 1,
+                },
+            ),
+            large_body::admit,
         ));
 
     // Attachments are their own path: large raw-byte chunk bodies, but no
     // manifest, no rotation, and a lazy per-chunk fetch rather than the eager
-    // change feed. They get the object timeout (a chunk may be slow on a poor
-    // uplink) and a chunk-sized body limit.
+    // change feed. They get the object timeout, since a chunk may be slow on a
+    // poor uplink, and only the upload gets a chunk-sized body limit.
+    let chunk_upload = put(upload_chunk)
+        .layer(DefaultBodyLimit::max(MAX_ATTACHMENT_BODY))
+        .layer(from_fn_with_state(
+            Gate::new(
+                state.clone(),
+                Policy {
+                    needs_recent_session: false,
+                    max_body: MAX_ATTACHMENT_BODY,
+                    time_limit: OBJECT_TIMEOUT,
+                    slots: CHUNK_SLOTS,
+                    slots_per_account: CHUNK_SLOTS_PER_ACCOUNT,
+                },
+            ),
+            large_body::admit,
+        ));
     let attachments = Router::new()
         .route("/v2/attachments/challenge", post(attachment_challenge))
         .route(
@@ -1108,13 +1145,18 @@ fn router(state: Shared) -> Router<Shared> {
         )
         .route(
             "/v2/collections/{id}/attachments/{attachment_id}/chunks/{index}",
-            put(upload_chunk).get(download_chunk),
+            get(download_chunk),
         )
-        .layer(DefaultBodyLimit::max(MAX_ATTACHMENT_BODY))
+        .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             OBJECT_TIMEOUT,
-        ));
+        ))
+        // After the layers above, so the upload keeps its own limits.
+        .route(
+            "/v2/collections/{id}/attachments/{attachment_id}/chunks/{index}",
+            chunk_upload,
+        );
 
     small
         .merge(objects)
