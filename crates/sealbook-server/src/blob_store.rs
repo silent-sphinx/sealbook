@@ -823,6 +823,12 @@ mod tests {
             let (name, _) = attachment(&f, "committed").await;
             sqlx::query(delete).execute(&f.db).await.unwrap();
             assert_eq!(queued(&f.db).await, vec![name], "{delete}");
+            let (account, size): (String, i64) =
+                sqlx::query_as("SELECT account_id, ciphertext_size FROM blob_gc")
+                    .fetch_one(&f.db)
+                    .await
+                    .unwrap();
+            assert_eq!((account.as_str(), size), ("acct", 5), "{delete}");
         }
         let f = fixture().await;
         let (name, _) = attachment(&f, "pending").await;

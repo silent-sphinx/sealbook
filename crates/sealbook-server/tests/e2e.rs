@@ -8346,6 +8346,124 @@ async fn a_chunk_upload_needs_the_secret_from_a_signed_create() {
     assert_eq!(put(Some(second)).await, reqwest::StatusCode::CONFLICT);
 }
 
+/// An upload accepted while there was room stops when the room has gone, and a
+/// chunk whose sender hangs up leaves no file without a row.
+#[tokio::test]
+async fn a_chunk_is_refused_on_a_full_disk_and_counted_when_its_sender_hangs_up() {
+    let dir = std::env::temp_dir().join(format!("sealbook-att-chunk-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+    let mut client = SealbookClient::plaintext_http();
+    client
+        .register(&base, "chunkalice", "correct horse battery")
+        .await
+        .expect("register");
+    let (_, collection_id, token) = session_of(&client);
+    let http = reqwest::Client::new();
+    let count = 20;
+    let chunk_size = sealbook_protocol::ATTACHMENT_CHUNK_SIZE;
+    let plan = sealbook_core::file_attachment_plan(count * chunk_size as u64).unwrap();
+    let challenge = attachment_challenge(&http, &base, &token).await;
+    let create = sealbook_core::attachment_create_request(
+        &client.core_state().unwrap(),
+        collection_id,
+        &plan,
+        &challenge,
+    )
+    .unwrap();
+    let created = http
+        .post(format!("{base}{}", create.path))
+        .bearer_auth(&token)
+        .header("content-type", "application/json")
+        .body(create.body)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .expect("create")
+        .text()
+        .await
+        .unwrap();
+    let secret = sealbook_core::attachment_upload_secret(&created)
+        .unwrap()
+        .unwrap();
+    let path =
+        |index| sealbook_core::attachment_chunk_path(collection_id, plan.attachment_id, index);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let full = listener.local_addr().unwrap();
+    let app = sealbook_server::app_with_storage(
+        db.to_str().unwrap(),
+        sealbook_server::Limits::default(),
+        sealbook_server::Registration::Open,
+        sealbook_server::StorageConfig {
+            min_free_bytes: u64::MAX,
+            ..sealbook_server::StorageConfig::beside(db.to_str().unwrap())
+        },
+    )
+    .await
+    .unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let refused = http
+        .put(format!("http://{full}{}", path(0)))
+        .bearer_auth(&token)
+        .header("x-sealbook-nonce", URL_SAFE_NO_PAD.encode([1u8; 24]))
+        .header(sealbook_core::attachment_upload_header(), &secret)
+        .body(vec![2u8; chunk_size + 16])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), reqwest::StatusCode::INSUFFICIENT_STORAGE);
+    assert!(blob_files(&dir).is_empty(), "a refused chunk was written");
+
+    let addr = base.strip_prefix("http://").unwrap();
+    for index in 0..count as u32 {
+        use tokio::io::AsyncWriteExt;
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let head = format!(
+            "PUT {} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\n\
+             x-sealbook-nonce: {}\r\n{}: {secret}\r\nContent-Length: {}\r\n\r\n",
+            path(index),
+            URL_SAFE_NO_PAD.encode([1u8; 24]),
+            sealbook_core::attachment_upload_header(),
+            chunk_size + 16
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(&vec![2u8; chunk_size + 16]).await.unwrap();
+        // Hung up at a different point of the write each time.
+        tokio::time::sleep(std::time::Duration::from_millis(index as u64 * 3)).await;
+    }
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+        .await
+        .unwrap();
+    let mut settled = 0;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let (mut files, mut rows) = (0, 0);
+    while settled < 5 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        files = blob_files(&dir).len();
+        rows = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM attachment_chunks")
+            .fetch_one(&pool)
+            .await
+            .unwrap() as usize;
+        settled = if files == rows && files > 0 {
+            settled + 1
+        } else {
+            0
+        };
+    }
+    assert_eq!(files, rows, "files on disk that no row counts");
+    assert!(files > 0, "no chunk was stored at all");
+}
+
 /// With the volume nearly full, new attachments are refused before they can
 /// starve the database.
 #[tokio::test]
