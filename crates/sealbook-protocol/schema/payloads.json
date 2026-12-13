@@ -985,6 +985,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "mergedInto": {
+          "description": "The conversation this one is shown as part of. Absent when it stands alone.",
+          "format": "uuid",
+          "type": "string"
+        },
         "messageCount": {
           "minimum": 0,
           "type": "integer"
@@ -1017,6 +1022,10 @@
               },
               "name": {
                 "description": "As the export gave it.",
+                "type": "string"
+              },
+              "sameAs": {
+                "description": "Who this is in a conversation merged with this one, as conversationId/participantId.",
                 "type": "string"
               }
             },

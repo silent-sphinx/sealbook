@@ -47,6 +47,11 @@ pub struct TrashNode {
     /// kind's default container, and is ignored on a container.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container_id: Option<String>,
+    /// The conversation this one is merged into. Where that is there, it goes
+    /// into the trash with it rather than with its own collection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub merged_into: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trashed_at: Option<String>,
 }
@@ -131,10 +136,14 @@ pub fn trash_restore_write(
     object.remove(trash_key(kind));
     if let Some(rehome) = rehome {
         if rehome.clear_parent {
-            object.remove(match kind {
-                CorePayloadKind::ChatConversation => "collectionId",
-                _ => "parentId",
-            });
+            if kind == CorePayloadKind::ChatConversation {
+                // One restored while what it was merged into stays in the trash
+                // stands alone again.
+                object.remove("mergedInto");
+                object.remove("collectionId");
+            } else {
+                object.remove("parentId");
+            }
         }
         if let (Some(key), Some(container)) =
             (crate::payload::container_key_of(kind), &rehome.container_id)
@@ -156,6 +165,7 @@ fn writable(raw: &str) -> Result<Map<String, Value>, CoreError> {
 /// parsed records. `None` for a kind the trash does not hold.
 pub fn trash_node(id: &str, kind: CorePayloadKind, raw: &str) -> Option<TrashNode> {
     use CorePayloadKind::*;
+    let mut merged_into = None;
     let (parent_id, container_id, trashed_at) = match kind {
         Contact => {
             let contact = crate::contact_parse(id, raw);
@@ -203,6 +213,7 @@ pub fn trash_node(id: &str, kind: CorePayloadKind, raw: &str) -> Option<TrashNod
         // collection is still trashed takes it out rather than leaving it hidden.
         ChatConversation => {
             let conversation = crate::chat_conversation_parse(id, raw);
+            merged_into = conversation.merged_into;
             (
                 Some(conversation.collection_id),
                 None,
@@ -224,6 +235,7 @@ pub fn trash_node(id: &str, kind: CorePayloadKind, raw: &str) -> Option<TrashNod
         kind,
         parent_id,
         container_id,
+        merged_into,
         trashed_at,
     })
 }
@@ -255,12 +267,19 @@ impl<'a> Graph<'a> {
             .map(|node| (node.id.clone(), node.parent_id.clone()))
             .collect();
         let resolved = crate::resolved_parents(&folders);
+        let merged = crate::chat_thread::merge_roots(
+            nodes
+                .iter()
+                .filter(|node| node.kind == CorePayloadKind::ChatConversation)
+                .map(|node| (node.id.as_str(), node.merged_into.as_deref())),
+        );
         let mut ups = HashMap::new();
         for node in nodes {
             let mut links = Vec::new();
             let looped =
                 is_folder(node.kind) && resolved.get(&node.id).is_some_and(Option::is_none);
-            if let Some(parent) = node.parent_id.as_deref().filter(|_| !looped) {
+            let kept = merged.get(node.id.as_str()).copied();
+            if let Some(parent) = kept.or(node.parent_id.as_deref().filter(|_| !looped)) {
                 if parent != node.id && by_id.contains_key(parent) {
                     links.push(parent);
                 }
@@ -363,8 +382,10 @@ pub fn trash_restore_plan(nodes: &[TrashNode], id: &str) -> Option<TrashRehome> 
     let graph = Graph::new(nodes);
     let node = graph.nodes.get(id)?;
     let clear_parent = node
-        .parent_id
+        .merged_into
         .as_deref()
+        .filter(|kept| graph.nodes.contains_key(kept))
+        .or(node.parent_id.as_deref())
         .is_some_and(|parent| graph.nodes.contains_key(parent) && graph.hidden(parent));
     let container_hidden = crate::payload::container_key_of(node.kind).is_some()
         && node.container_id.as_deref().is_some_and(|container| {
@@ -502,6 +523,7 @@ mod tests {
             kind,
             parent_id: parent.map(Into::into),
             container_id: container.map(Into::into),
+            merged_into: None,
             trashed_at: trashed.map(Into::into),
         }
     }
@@ -628,5 +650,37 @@ mod tests {
     fn a_newer_major_is_not_rewritten() {
         let raw = r#"{"@type":"Note","version":"99.0","title":"x"}"#;
         assert!(trash_write(Note, raw, T).is_err());
+    }
+
+    #[test]
+    fn a_merged_conversation_goes_into_the_trash_with_the_one_it_is_part_of() {
+        let merged = |trashed: Option<&str>| {
+            let mut other = node("other", ChatConversation, Some("filed"), None, None);
+            other.merged_into = Some("kept".into());
+            vec![
+                node("filed", ChatCollection, None, None, Some(T)),
+                node("top", ChatCollection, None, None, None),
+                node("kept", ChatConversation, Some("top"), None, trashed),
+                other,
+                node("part", ChatPart, None, Some("other"), None),
+            ]
+        };
+        // Its own collection no longer counts.
+        assert_eq!(trash_hidden(&merged(None)), HashSet::from(["filed".into()]));
+
+        let nodes = merged(Some(T));
+        assert!(trash_hidden(&nodes).contains("part"));
+        assert_eq!(
+            trash_purge_plan(&nodes, &["kept".into()]),
+            ["part", "other", "kept"]
+        );
+        assert!(trash_restore_plan(&nodes, "other").is_some_and(|plan| plan.clear_parent));
+        let raw = r#"{"mergedInto":"kept","collectionId":"filed","trashedAt":"x"}"#;
+        let rehome = TrashRehome {
+            clear_parent: true,
+            container_id: None,
+        };
+        let restored = trash_restore_write(ChatConversation, raw, Some(&rehome)).unwrap();
+        assert_eq!(restored, "{}");
     }
 }

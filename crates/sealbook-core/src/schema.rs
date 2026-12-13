@@ -365,6 +365,7 @@ fn chat_conversation() -> Value {
         "addresses": { "type": "array", "items": string() },
         "contactId": id("The contact this sender is."),
         "isSelf": { "type": "boolean", "description": "Written only when true." },
+        "sameAs": text("Who this is in a conversation merged with this one, as conversationId/participantId."),
     }));
     payload(
         "ChatConversation",
@@ -379,6 +380,7 @@ fn chat_conversation() -> Value {
             "timeZone": text("The IANA zone of message times that carry no offset."),
             "platform": text("The app the thread is from, when the person said: a known key such as whatsapp, or a name they typed."),
             "collectionId": id("The collection it is filed in. Absent when unfiled."),
+            "mergedInto": id("The conversation this one is shown as part of. Absent when it stands alone."),
             "participants": { "type": "array", "items": participant },
             "messageCount": { "type": "integer", "minimum": 0 },
             "mediaCount": { "type": "integer", "minimum": 0 },

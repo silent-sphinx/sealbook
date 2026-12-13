@@ -28,6 +28,7 @@ mod bookmarks;
 mod calendars;
 mod chat_archive;
 mod chat_import;
+mod chat_thread;
 mod contact_json;
 mod contact_match;
 mod contact_profile;
@@ -165,6 +166,10 @@ pub use chat_import::{
     CoreSmsMessage, SmsReader, CHAT_IMPORT_MAX_BYTES, CHAT_IMPORT_MAX_MESSAGES,
     CHAT_IMPORT_MAX_PARTICIPANTS, CHAT_IMPORT_MAX_TEXT_BYTES, FORMAT_CSV, FORMAT_INSTAGRAM,
     FORMAT_SMS_BACKUP, FORMAT_TELEGRAM, FORMAT_WHATSAPP,
+};
+pub use chat_thread::{
+    chat_hide_repeats, chat_people_matches, chat_seq_source, chat_thread_messages, chat_threads,
+    CoreChatThread,
 };
 pub use contact_match::{chat_contact_matches, CoreContactMatch};
 pub use contact_profile::{

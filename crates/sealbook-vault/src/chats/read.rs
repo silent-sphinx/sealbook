@@ -15,15 +15,15 @@ use std::sync::Arc;
 
 use sealbook_client::{file_part, verify_download, LocalState, SealbookClient, UploadedAttachment};
 use sealbook_core::{
-    chat_thread_order, chat_transcript_parse, CoreChatConversation, CoreChatMessage,
-    CoreChatMessageKind, CoreChatPart, CoreNoteAttachment, CHAT_PART_MAX_TRANSCRIPT_BYTES,
+    chat_transcript_parse, CoreChatConversation, CoreChatMessage, CoreChatMessageKind,
+    CoreNoteAttachment, CHAT_PART_MAX_TRANSCRIPT_BYTES,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use super::reference_of;
-use crate::model::{Item, VaultModel};
+use super::{reference_of, thread, threads, ChatThread};
+use crate::model::VaultModel;
 use crate::transfers::{
     chunk, download, free_name, safe_file_name, ChunkCache, DownloadTarget, Internal, Unfinished,
 };
@@ -123,16 +123,17 @@ pub struct ChatSearch {
     pub truncated: bool,
 }
 
-/// The conversations that show, newest first.
-fn shown<'a>(model: &'a VaultModel, only: Option<&str>) -> Vec<&'a CoreChatConversation> {
-    let hidden = crate::trash::hidden(model);
-    let mut chats: Vec<_> = model
-        .chat_conversations()
-        .filter(|chat| !hidden.contains(&chat.id))
-        .filter(|chat| only.is_none_or(|id| chat.id == id))
-        .collect();
-    chats.sort_by(|a, b| b.last_at.cmp(&a.last_at).then_with(|| a.id.cmp(&b.id)));
-    chats
+/// The threads that show, newest first, or the one holding `only`.
+fn shown(model: &VaultModel, only: Option<&str>) -> Vec<ChatThread> {
+    let mut found = match only {
+        Some(id) => thread(model, id).into_iter().collect(),
+        None => threads(model),
+    };
+    found.sort_by(|a, b| {
+        let (a, b) = (&a.conversation, &b.conversation);
+        b.last_at.cmp(&a.last_at).then_with(|| a.id.cmp(&b.id))
+    });
+    found
 }
 
 /// The part of `text` around the first match of `needle`, which is lowercase.
@@ -159,9 +160,10 @@ pub(crate) async fn search(
     }
     for chat in shown(model, only) {
         let mut missed = false;
-        let first = found.hits.len();
         let mut superseded = HashSet::new();
-        for part in model.chat_parts_of(&chat.id).into_iter().rev() {
+        let mut matches = Vec::new();
+        let mut held_in = HashMap::new();
+        for part in chat.parts.iter().rev() {
             // Reading from the cache never waits, and the vault shares this
             // thread.
             tokio::task::yield_now().await;
@@ -177,31 +179,40 @@ pub(crate) async fn search(
                 missed = true;
                 continue;
             };
+            let messages = chat.adopt(part, &messages);
             superseded.extend(messages.iter().filter_map(|m| m.replaces));
-            for message in messages.iter().rev() {
-                let Some(snippet) = snippet(&message.text, &needle) else {
+            for message in messages.into_iter().rev() {
+                if snippet(&message.text, &needle).is_none() {
                     continue;
-                };
-                if found.hits.len() >= MAX_HITS {
+                }
+                if found.hits.len() + matches.len() >= MAX_HITS {
                     found.truncated = true;
                     break;
                 }
-                found.hits.push(ChatHit {
-                    conversation_id: chat.id.clone(),
-                    part_id: part.id.clone(),
-                    seq: message.seq,
-                    at: message.at.clone(),
-                    from: message.from.clone(),
-                    snippet,
-                });
+                held_in.insert(message.seq, part.id.clone());
+                matches.push(message);
             }
         }
-        let mut hits: Vec<ChatHit> = found.hits.split_off(first);
-        hits.retain(|hit| !superseded.contains(&hit.seq));
-        hits.sort_by(|a, b| b.at.cmp(&a.at).then(b.seq.cmp(&a.seq)));
-        found.hits.append(&mut hits);
+        matches.retain(|message| !superseded.contains(&message.seq));
+        // What replaced them has been dealt with, so only copies are left to
+        // drop.
+        for message in &mut matches {
+            message.replaces = None;
+        }
+        let mut matches = chat.order(matches);
+        matches.sort_by(|a, b| b.at.cmp(&a.at).then(b.seq.cmp(&a.seq)));
+        found.hits.extend(matches.into_iter().filter_map(|message| {
+            Some(ChatHit {
+                conversation_id: chat.conversation.id.clone(),
+                part_id: held_in.get(&message.seq)?.clone(),
+                seq: message.seq,
+                snippet: snippet(&message.text, &needle)?,
+                at: message.at,
+                from: message.from,
+            })
+        }));
         if missed {
-            found.unsearched.push(chat.id.clone());
+            found.unsearched.push(chat.conversation.id.clone());
         }
         if found.truncated {
             break;
@@ -215,7 +226,7 @@ pub(crate) async fn search(
 pub(crate) async fn prefetch(reader: &Reader, model: &VaultModel) -> Result<u32, VaultError> {
     let mut fetched = 0;
     for chat in shown(model, None) {
-        for part in model.chat_parts_of(&chat.id) {
+        for part in &chat.parts {
             let Some(entry) = &part.transcript else {
                 continue;
             };
@@ -349,24 +360,21 @@ pub(crate) async fn export(
     dir: &Path,
     format: ExportFormat,
 ) -> Result<PathBuf, VaultError> {
-    let Some(Item::ChatConversation(chat)) = model.get(conversation_id).map(|entry| &entry.item)
-    else {
+    let Some(chat) = thread(model, conversation_id) else {
         return Err(VaultError::File("the conversation is gone".into()));
     };
     fs::create_dir_all(dir).map_err(io)?;
-    let folder = free_name(dir, &safe_file_name(&chat.title));
+    let folder = free_name(dir, &safe_file_name(&chat.conversation.title));
     fs::create_dir(&folder).map_err(io)?;
     let unfinished = Unfinished::new(&folder);
-    let parts = model.chat_parts_of(conversation_id);
-    write_export(reader, chat, &parts, &folder, format).await?;
+    write_export(reader, &chat, &folder, format).await?;
     unfinished.finish();
     Ok(folder)
 }
 
 async fn write_export(
     reader: &Reader,
-    chat: &CoreChatConversation,
-    parts: &[&CoreChatPart],
+    chat: &ChatThread,
     folder: &Path,
     format: ExportFormat,
 ) -> Result<(), VaultError> {
@@ -374,9 +382,10 @@ async fn write_export(
     let mut files = HashMap::new();
     // Progress has no transfer to report against.
     let (quiet, _) = mpsc::unbounded_channel::<Internal>();
-    for part in parts {
+    for part in &chat.parts {
         let transcript = part.transcript.as_ref().ok_or_else(unreadable)?;
-        messages.extend(reader.transcript(transcript).await?.iter().cloned());
+        let read = reader.transcript(transcript).await?;
+        messages.extend(chat.adopt(part, &read));
         for media in &part.media {
             if files.contains_key(&media.file.id) {
                 continue;
@@ -409,7 +418,8 @@ async fn write_export(
         ExportFormat::Json => "messages.json",
     };
     let mut file = fs::File::create(folder.join(name)).map_err(io)?;
-    file.write_all(render(chat, &chat_thread_order(messages), &files, format).as_bytes())
+    let messages = chat.order(messages);
+    file.write_all(render(&chat.conversation, &messages, &files, format).as_bytes())
         .map_err(io)?;
     file.sync_all().map_err(io)
 }

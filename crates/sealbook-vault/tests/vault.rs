@@ -2813,3 +2813,196 @@ async fn an_sms_backup_brings_its_pictures() {
         .unwrap();
     assert_eq!(bytes, b"hello");
 }
+
+async fn thread_texts(device: &Device, id: &str) -> Vec<String> {
+    let thread = chats::thread(&*device.model().await, id).expect("a thread");
+    let mut messages = Vec::new();
+    for part in &thread.parts {
+        let transcript = part.transcript.clone().expect("a stored transcript");
+        let read = device
+            .handle
+            .chat_transcript(transcript)
+            .await
+            .unwrap()
+            .expect("readable");
+        messages.extend(thread.adopt(part, &read));
+    }
+    thread.order(messages).into_iter().map(|m| m.text).collect()
+}
+
+fn without_stamp(model: &VaultModel, id: &str) -> serde_json::Value {
+    let raw = &model.get(id).expect("stored").raw;
+    let mut payload: serde_json::Value = serde_json::from_str(raw).unwrap();
+    let fields = payload.as_object_mut().unwrap();
+    fields.remove("updatedAt");
+    // Any edit spells out the collection an unfiled conversation is in.
+    fields
+        .entry("collectionId")
+        .or_insert_with(|| default_chat_collection_id().into());
+    payload
+}
+
+/// Merges `others` into `into`, pairing people as core suggests.
+async fn merge_chats(device: &Device, into: String, others: Vec<String>) {
+    device
+        .handle
+        .edit(move |cx| {
+            let kept = chats::thread(cx.model, &into).expect("kept");
+            let mut same = Vec::new();
+            for id in &others {
+                let other = chats::thread(cx.model, id).expect("other");
+                let people = &other.conversation.participants;
+                let matches =
+                    sealbook_core::chat_people_matches(&kept.conversation.participants, people);
+                for (person, found) in people.iter().zip(matches) {
+                    same.extend(found.map(|found| chats::SamePerson {
+                        thread: other.conversation.id.clone(),
+                        person: person.id.clone(),
+                        kept: found,
+                    }));
+                }
+            }
+            chats::merge(&cx.editor, cx.model, &into, &others, &same)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn merged_chats_read_as_one_and_unmerge_to_what_they_were() {
+    let server = Server::start().await;
+    let (_, state) = register(&server, "chatmerge").await;
+    let a = Device::adopt(state).await;
+    a.settled().await;
+
+    // One WhatsApp chat exported twice, before and after a rename, and the
+    // same two people on Instagram.
+    let source = tempfile::tempdir().unwrap();
+    let first = source.path().join("WhatsApp Chat - Anna.zip");
+    let early = "13/01/2024, 10:00 - Anna: see the lighthouse\n\
+                 13/01/2024, 10:01 - Me: yes\n";
+    whatsapp_zip(&first, early, &[]);
+    let renamed = source.path().join("WhatsApp Chat - Anna Smith.zip");
+    let fuller = format!("{early}13/01/2024, 10:03 - Anna: later\n");
+    whatsapp_zip(&renamed, &fuller.replace("Anna:", "Anna Smith:"), &[]);
+    let instagram = source.path().join("message_1.json");
+    std::fs::write(
+        &instagram,
+        r#"{"title":"Anna","participants":[{"name":"Anna"},{"name":"Me"}],"messages":[
+            {"sender_name":"Anna","timestamp_ms":1705140120000,"content":"over here too"}]}"#,
+    )
+    .unwrap();
+    for path in [&first, &renamed, &instagram] {
+        assert_eq!(
+            import(&a, import_request(path, None)).await,
+            TransferState::Done
+        );
+    }
+
+    let model = a.model().await;
+    let id_of = |title: &str, format: &str| {
+        model
+            .chat_conversations()
+            .find(|chat| chat.title == title && chat.source.format == format)
+            .unwrap_or_else(|| panic!("{title} from {format}"))
+            .id
+            .clone()
+    };
+    let kept = id_of("Anna", "whatsapp");
+    let twin = id_of("Anna Smith", "whatsapp");
+    let other = id_of("Anna", "instagram");
+    let before: Vec<_> = [&kept, &twin, &other]
+        .map(|id| without_stamp(&model, id))
+        .into();
+    drop(model);
+
+    merge_chats(&a, kept.clone(), vec![twin.clone(), other.clone()]).await;
+    let merged = chats::thread(&*a.model().await, &other).expect("a thread");
+    assert_eq!(merged.conversation.id, kept);
+    assert_eq!(merged.sources.len(), 3);
+    assert_eq!(merged.conversation.participants.len(), 2);
+    assert_eq!(chats::threads(&*a.model().await).len(), 1);
+    assert_eq!(
+        thread_texts(&a, &kept).await,
+        ["see the lighthouse", "yes", "over here too", "later"]
+    );
+
+    let found = a
+        .handle
+        .chat_search("lighthouse".into(), Some(twin.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.hits.len(), 1);
+    assert_eq!(found.hits[0].conversation_id, kept);
+
+    let out = tempfile::tempdir().unwrap();
+    let folder = a
+        .handle
+        .chat_export(kept.clone(), out.path().into(), ExportFormat::Text)
+        .await
+        .unwrap()
+        .unwrap();
+    let text = std::fs::read_to_string(folder.join("messages.txt")).unwrap();
+    assert_eq!(text.matches("see the lighthouse").count(), 1);
+    assert!(text.contains("2024-01-13T10:02:00Z"));
+
+    for id in [&twin, &other] {
+        let id = id.clone();
+        a.handle
+            .edit(move |cx| {
+                Ok(chats::unmerge(&cx.editor, cx.model, &id)?
+                    .into_iter()
+                    .collect())
+            })
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let model = a.model().await;
+    let after: Vec<_> = [&kept, &twin, &other]
+        .map(|id| without_stamp(&model, id))
+        .into();
+    assert_eq!(after, before);
+    drop(model);
+
+    merge_chats(&a, kept.clone(), vec![twin.clone(), other.clone()]).await;
+    let id = other.clone();
+    a.handle
+        .edit(move |cx| {
+            let thread = chats::thread(cx.model, &id).expect("a thread");
+            let anna = thread
+                .conversation
+                .participants
+                .iter()
+                .find(|person| person.name == "Anna")
+                .expect("Anna");
+            chats::rename_participant(&cx.editor, cx.model, &id, &anna.id, "Mum")
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let renamed = chats::thread(&*a.model().await, &kept).expect("a thread");
+    assert_eq!(renamed.conversation.title, "Mum");
+    assert!(renamed.sources.iter().all(|source| source
+        .participants
+        .iter()
+        .any(|person| person.alias.as_deref() == Some("Mum"))));
+
+    let id = kept.clone();
+    a.handle
+        .edit(move |cx| {
+            Ok(
+                sealbook_vault::trash::trash(&cx.editor, cx.model, &id, cx.now)?
+                    .into_iter()
+                    .collect(),
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let model = a.model().await;
+    assert!(chats::threads(&model).is_empty());
+    assert_eq!(sealbook_vault::trash::roots(&model, 0).len(), 1);
+}

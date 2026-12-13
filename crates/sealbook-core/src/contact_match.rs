@@ -47,7 +47,7 @@ fn email_key(text: &str) -> Option<String> {
         .map(|_| text.to_lowercase())
 }
 
-fn address_keys<'a>(addresses: impl Iterator<Item = &'a str>) -> Vec<String> {
+pub(crate) fn address_keys<'a>(addresses: impl Iterator<Item = &'a str>) -> Vec<String> {
     addresses
         .filter_map(|address| email_key(address).or_else(|| phone_key(address)))
         .collect()

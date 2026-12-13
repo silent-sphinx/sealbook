@@ -82,6 +82,7 @@ pub const CHAT_CONVERSATION_KEYS: &[&str] = &[
     "timeZone",
     "platform",
     "collectionId",
+    "mergedInto",
     "participants",
     "messageCount",
     "mediaCount",
@@ -117,7 +118,15 @@ pub const CHAT_PART_KEYS: &[&str] = &[
     "updatedAt",
 ];
 
-const PARTICIPANT_KEYS: &[&str] = &["id", "name", "alias", "addresses", "contactId", "isSelf"];
+const PARTICIPANT_KEYS: &[&str] = &[
+    "id",
+    "name",
+    "alias",
+    "addresses",
+    "contactId",
+    "isSelf",
+    "sameAs",
+];
 
 /// Where a conversation was imported from. `key` is the thread's identity in
 /// that app, which is how a later import of the same thread is recognised.
@@ -147,6 +156,11 @@ pub struct CoreChatParticipant {
     pub contact_id: Option<String>,
     #[serde(default)]
     pub is_self: bool,
+    /// Who this is in a conversation merged with this one, as
+    /// `conversation/participant`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub same_as: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra: Option<String>,
 }
@@ -224,6 +238,10 @@ pub struct CoreChatConversationDraft {
     /// The collection it is filed in.
     #[serde(default)]
     pub collection_id: String,
+    /// The conversation this one is shown as part of: see `crate::chat_thread`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub merged_into: Option<String>,
     #[serde(default)]
     pub participants: Vec<CoreChatParticipant>,
     #[serde(default)]
@@ -254,6 +272,9 @@ pub struct CoreChatConversation {
     pub platform: Option<String>,
     #[serde(default)]
     pub collection_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub merged_into: Option<String>,
     pub participants: Vec<CoreChatParticipant>,
     pub message_count: u32,
     pub media_count: u32,
@@ -298,6 +319,7 @@ impl CoreChatConversation {
             time_zone: self.time_zone.clone(),
             platform: self.platform.clone(),
             collection_id: self.collection_id.clone(),
+            merged_into: self.merged_into.clone(),
             participants: self.participants.clone(),
             message_count: self.message_count,
             media_count: self.media_count,
@@ -481,6 +503,7 @@ fn parse_participant(value: &Value) -> Option<CoreChatParticipant> {
         addresses: strings(object.get("addresses")),
         contact_id: trimmed(object, "contactId"),
         is_self: object.get("isSelf") == Some(&Value::Bool(true)),
+        same_as: trimmed(object, "sameAs"),
         extra: extra_of(object, PARTICIPANT_KEYS),
         id,
     })
@@ -501,6 +524,9 @@ fn participant_json(participant: &CoreChatParticipant) -> Value {
     }
     if participant.is_self {
         entry.insert("isSelf".into(), json!(true));
+    }
+    if let Some(same) = present(participant.same_as.as_deref()) {
+        entry.insert("sameAs".into(), json!(same));
     }
     Value::Object(entry)
 }
@@ -524,6 +550,7 @@ pub fn chat_conversation_parse(id: &str, raw: &str) -> CoreChatConversation {
         time_zone: trimmed(&object, "timeZone"),
         platform: trimmed(&object, "platform"),
         collection_id: trimmed(&object, "collectionId").unwrap_or_else(default_chat_collection_id),
+        merged_into: trimmed(&object, "mergedInto").filter(|into| into != id),
         participants: object
             .get("participants")
             .and_then(Value::as_array)
@@ -569,6 +596,7 @@ pub fn chat_conversation_write(
     for (key, value) in [
         ("platform", draft.platform.as_deref()),
         ("collectionId", Some(draft.collection_id.as_str())),
+        ("mergedInto", draft.merged_into.as_deref()),
     ] {
         if let Some(value) = present(value) {
             fields.insert(key.into(), json!(value));
@@ -798,25 +826,37 @@ pub fn chat_media_tree(
                 .push(part);
         }
     }
-    let mut folders: Vec<CoreChatMediaFolder> = conversations
+    let conversations: Vec<CoreChatConversation> = conversations
         .iter()
-        .filter_map(|row| {
-            let conversation = chat_conversation_parse(&row.id, &row.raw);
-            if conversation.trashed_at.is_some() {
+        .map(|row| chat_conversation_parse(&row.id, &row.raw))
+        .filter(|conversation| conversation.trashed_at.is_none())
+        .collect();
+    let shown: Vec<&CoreChatConversation> = conversations.iter().collect();
+    let mut folders: Vec<CoreChatMediaFolder> = crate::chat_threads(&shown)
+        .into_iter()
+        .filter_map(|thread| {
+            let mut seen = HashSet::new();
+            let mut files = Vec::new();
+            for source in &thread.sources {
+                let Some(mut parts) = by_conversation.remove(&source.id) else {
+                    continue;
+                };
+                parts.sort_by(|a, b| (a.index, &a.id).cmp(&(b.index, &b.id)));
+                files.extend(
+                    parts
+                        .into_iter()
+                        .flat_map(|part| part.media)
+                        .filter(|media| seen.insert(media.file.id.clone()))
+                        .map(|media| CoreChatMediaFile {
+                            id: virtual_id(&source.id, &media.file.id),
+                            media,
+                        }),
+                );
+            }
+            if files.is_empty() {
                 return None;
             }
-            let mut parts = by_conversation.remove(&conversation.id)?;
-            parts.sort_by(|a, b| (a.index, &a.id).cmp(&(b.index, &b.id)));
-            let mut seen = HashSet::new();
-            let files = parts
-                .into_iter()
-                .flat_map(|part| part.media)
-                .filter(|media| seen.insert(media.file.id.clone()))
-                .map(|media| CoreChatMediaFile {
-                    id: virtual_id(&conversation.id, &media.file.id),
-                    media,
-                })
-                .collect();
+            let conversation = thread.conversation;
             Some(CoreChatMediaFolder {
                 id: virtual_id(&conversation.id, "folder"),
                 conversation_id: conversation.id,
