@@ -6,6 +6,7 @@
 
 mod csv;
 mod instagram;
+mod instagram_html;
 mod loose;
 mod merge;
 mod sms_backup;

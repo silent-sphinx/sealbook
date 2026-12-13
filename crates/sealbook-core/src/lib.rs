@@ -38,6 +38,7 @@ mod devices;
 mod drive;
 mod error;
 mod flush;
+mod html;
 mod http;
 mod ics;
 mod manifest;

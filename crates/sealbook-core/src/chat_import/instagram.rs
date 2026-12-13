@@ -1,21 +1,23 @@
-//! Instagram's "Download your information" export, in JSON.
+//! Instagram's "Download your information" export, in JSON or in HTML. The
+//! HTML pages are read by [`instagram_html`](super::instagram_html).
 //!
 //! Each thread is a folder under `messages/<box>/` holding `message_1.json`,
 //! `message_2.json` and so on, newest messages first. Meta writes every UTF-8
-//! byte of the text as its own `\u00XX` escape, which [`unmangle`] undoes.
+//! byte of the JSON's text as its own `\u00XX` escape, which [`unmangle`] undoes.
 
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use super::instagram_html::{is_html, read_page};
 use super::loose::{some, Gather, List, Loose, Object};
 use super::{check_size, Builder, CoreChatImport, CoreImportedChat, FORMAT_INSTAGRAM};
 use crate::bookmark_file::rfc3339_from_epoch;
 use crate::{CoreChatMessage, CoreChatMessageKind, CoreError};
 
 /// Far more than the files Instagram lets one message carry.
-const MAX_URIS: usize = 1_000;
+pub(super) const MAX_URIS: usize = 1_000;
 /// The profile is a few kilobytes, and is read as a whole tree.
 const MAX_PROFILE_BYTES: usize = 1024 * 1024;
 
@@ -26,7 +28,7 @@ pub struct CoreInstagramThread {
     /// The thread's folder below `messages/`, such as `inbox/anna_123`. Media
     /// names come back relative to `messages/`.
     pub folder: String,
-    /// The text of each `message_N.json`, in any order.
+    /// The text of each `message_N.json` or `message_N.html`, in any order.
     pub files: Vec<String>,
 }
 
@@ -136,10 +138,10 @@ struct Entry {
 
 /// A message before its thread's folder is known: `media` holds the uris as
 /// the export wrote them.
-struct Read {
-    millis: i64,
-    sender: Option<String>,
-    message: CoreChatMessage,
+pub(super) struct Read {
+    pub millis: i64,
+    pub sender: Option<String>,
+    pub message: CoreChatMessage,
 }
 
 /// Newest first, as the file lists them.
@@ -198,11 +200,11 @@ fn media_name(uri: &str, folder: &str, original: Option<&str>) -> Option<String>
     (!rest.is_empty()).then(|| format!("{folder}/{rest}"))
 }
 
-fn is_link(uri: &str) -> bool {
+pub(super) fn is_link(uri: &str) -> bool {
     uri.starts_with("https://") || uri.starts_with("http://")
 }
 
-fn add_line(text: &mut String, line: &str) {
+pub(super) fn add_line(text: &mut String, line: &str) {
     // Anything longer is cut, so there is no more to add.
     if line.is_empty() || text.len() > super::CHAT_IMPORT_MAX_TEXT_BYTES || text.contains(line) {
         return;
@@ -275,6 +277,8 @@ struct Thread<'a> {
     members: Members,
     entries: Vec<Read>,
     skipped: u32,
+    /// Read from HTML, which names only the people who wrote something.
+    html: bool,
 }
 
 /// `room` is how many more messages the whole import may hold.
@@ -287,8 +291,23 @@ fn read_thread(thread: &CoreInstagramThread, room: usize) -> Result<Thread<'_>, 
         members: Members::default(),
         entries: Vec::new(),
         skipped: 0,
+        html: false,
     };
+    let mut pages: Vec<Vec<Read>> = Vec::new();
+    let mut held = 0;
     for text in &thread.files {
+        if is_html(text) {
+            let page = read_page(text)?;
+            whole.html = true;
+            whole.title = whole.title.or(page.title);
+            whole.skipped = whole.skipped.saturating_add(page.skipped);
+            held += page.read.len();
+            if held > room {
+                return Err(super::too_many());
+            }
+            pages.push(page.read);
+            continue;
+        }
         let Object(file) =
             serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| wrong())?;
         let file: File = file.ok_or_else(wrong)?;
@@ -307,9 +326,23 @@ fn read_thread(thread: &CoreInstagramThread, room: usize) -> Result<Thread<'_>, 
         whole.skipped = whole.skipped.saturating_add(messages.skipped);
         // Newest first in the file, so reversed before the stable sort keeps
         // messages sent in the same millisecond in their order.
-        whole.entries.extend(messages.read.into_iter().rev());
-        if whole.entries.len() > room {
+        let read: Vec<Read> = messages.read.into_iter().rev().collect();
+        held += read.len();
+        if held > room {
             return Err(super::too_many());
+        }
+        pages.push(read);
+    }
+    // Two pages can meet within one minute, the finest time HTML gives, so the
+    // older page goes first.
+    pages.sort_by_key(|page| {
+        let times = || page.iter().map(|read| read.millis);
+        (times().min(), times().max())
+    });
+    whole.entries = pages.into_iter().flatten().collect();
+    for name in whole.entries.iter().filter_map(|read| read.sender.as_ref()) {
+        if !whole.html || !whole.members.add(name.clone()) {
+            break;
         }
     }
     whole.entries.sort_by_key(|read| read.millis);
@@ -374,6 +407,23 @@ fn common_name(threads: &[Thread<'_>]) -> Option<String> {
     (counted >= 2 && common.len() == 1).then(|| common.into_iter().next())?
 }
 
+/// The one name in more HTML threads than any other. A thread the holder never
+/// answered does not name them, so [`common_name`] would find nobody.
+fn most_common_name(threads: &[Thread<'_>]) -> Option<String> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for name in threads
+        .iter()
+        .filter(|thread| thread.html)
+        .flat_map(|thread| &thread.members.seen)
+    {
+        *counts.entry(name).or_default() += 1;
+    }
+    let most = counts.values().copied().max().filter(|most| *most >= 2)?;
+    let mut named = counts.into_iter().filter(|(_, count)| *count == most);
+    let (name, _) = named.next()?;
+    named.next().is_none().then(|| name.to_string())
+}
+
 /// Reads the threads of an Instagram export. `profile` is the export's
 /// `personal_information.json`, which says whose account it is.
 pub fn instagram_parse(
@@ -400,7 +450,8 @@ pub fn instagram_parse(
     }
     let own = profile
         .and_then(profile_name)
-        .or_else(|| common_name(&read));
+        .or_else(|| common_name(&read))
+        .or_else(|| most_common_name(&read));
     let mut import = CoreChatImport::default();
     let mut keys: HashMap<String, usize> = HashMap::new();
     for thread in read {

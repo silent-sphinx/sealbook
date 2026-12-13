@@ -31,6 +31,13 @@ impl Written {
         !self.year_first() && self.order().is_none()
     }
 
+    /// Seconds since 1970 as if the time were UTC, for ordering times written in
+    /// one zone. Only for a date written year first.
+    pub(crate) fn order_key(&self) -> i64 {
+        days_from_civil(self.first.into(), self.second.into(), self.third.into()) * 86_400
+            + i64::from(self.hour * 3_600 + self.minute * 60 + self.second_of_minute)
+    }
+
     /// `None` for a date that does not exist.
     pub(crate) fn local(&self, day_first: bool) -> Option<String> {
         let (year, month, day) = if self.year_first() {
@@ -105,6 +112,43 @@ pub(crate) fn written(text: &str) -> Option<Written> {
         first,
         second,
         third,
+        hour,
+        minute,
+        second_of_minute,
+    })
+}
+
+const MONTHS: [&str; 12] = [
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+];
+
+/// Reads `Jan 5, 2021, 3:04 pm`, with the month in English, short or whole.
+pub(crate) fn written_with_month(text: &str) -> Option<Written> {
+    let text = text.trim().replace(['\u{a0}', '\u{202f}'], " ");
+    let (month, rest) = text.split_once(' ')?;
+    let (day, rest) = rest.split_once(',')?;
+    let (year, time) = rest.trim_start().split_once([',', ' '])?;
+    let month = month.trim_end_matches('.').to_lowercase();
+    let month = MONTHS
+        .iter()
+        .position(|name| month.len() >= 3 && name.starts_with(&month))?;
+    let year = number(year, 4).filter(|year| *year >= 1_000)?;
+    let (hour, minute, second_of_minute) = clock(time)?;
+    Some(Written {
+        first: year,
+        second: month as u32 + 1,
+        third: number(day.trim(), 2)?,
         hour,
         minute,
         second_of_minute,

@@ -56,8 +56,8 @@ pub struct ExportRead {
 }
 
 /// Reads `path`: a WhatsApp `.txt` or `.zip`, a Telegram `result.json`, folder
-/// or zip, an Instagram JSON export as a zip, a folder or one thread's
-/// `message_N.json`, an SMS Backup & Restore `.xml`, or a `.csv`. It can take a while and
+/// or zip, an Instagram export in JSON or HTML as a zip, a folder or one
+/// thread's `message_N.json` or `message_N.html`, an SMS Backup & Restore `.xml`, or a `.csv`. It can take a while and
 /// blocks, so call it away from the UI thread.
 pub fn read_export(path: &Path, options: &ReadOptions) -> Result<ExportRead, VaultError> {
     let export = open(path, options)?;
@@ -251,13 +251,17 @@ pub(super) fn open(path: &Path, options: &ReadOptions) -> Result<Export, VaultEr
         .unwrap_or_default();
     match extension.as_str() {
         "zip" => zipped(path, options),
-        "json" if is_instagram_part(&file_name(path)) => {
+        "json" | "html" if is_instagram_part(&file_name(path)) => {
             let parent = path
                 .parent()
                 .ok_or_else(|| refused("the file has no folder"))?;
             instagram_folder(parent)
         }
         "json" => telegram(path),
+        "html" => Err(refused(
+            "this HTML file is not one of an Instagram export's message files. For another app, \
+             export the chat again as JSON or text",
+        )),
         "txt" => Ok(Export {
             import: whatsapp_parse(&text_file(path)?, &file_name(path), options.day_first)?,
             media: folder_of(path, false)?,
@@ -427,14 +431,18 @@ fn zipped(path: &Path, options: &ReadOptions) -> Result<Export, VaultError> {
 /// A thread's `box/thread` folder and the names of its files.
 type ThreadFiles = (String, Vec<String>);
 
-/// `message_N.json`, the files Instagram splits a thread into.
+/// `message_N.json` or `message_N.html`, the files Instagram splits a thread
+/// into.
 fn is_instagram_part(name: &str) -> bool {
     name.strip_prefix("message_")
-        .and_then(|rest| rest.strip_suffix(".json"))
+        .and_then(|rest| {
+            rest.strip_suffix(".json")
+                .or_else(|| rest.strip_suffix(".html"))
+        })
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Reads one more JSON file of an export, held with the others it has read
+/// Reads one more file of an export, held with the others it has read
 /// to the size one export may be.
 fn read_budgeted(source: impl Read, used: &mut usize) -> Result<String, VaultError> {
     let left = CHAT_IMPORT_MAX_BYTES.saturating_sub(*used);
@@ -451,7 +459,8 @@ fn read_budgeted(source: impl Read, used: &mut usize) -> Result<String, VaultErr
 }
 
 /// The threads under one `messages` folder, keyed by `box/thread`, each with
-/// the `message_N.json` files that make it up. Takes the paths of every such
+/// the message files that make it up. A thread saved in both formats is read
+/// from its JSON, which says more. Takes the paths of every such
 /// file, as parts below the export's top, and keeps only those under the
 /// shallowest `messages` folder, so a file someone sent cannot pose as one.
 fn instagram_threads(parts: Vec<Vec<String>>) -> Option<(Vec<String>, Vec<ThreadFiles>)> {
@@ -469,6 +478,11 @@ fn instagram_threads(parts: Vec<Vec<String>>) -> Option<(Vec<String>, Vec<Thread
         let n = path.len();
         let folder = format!("{}/{}", path[n - 3], path[n - 2]);
         threads.entry(folder).or_default().push(path[n - 1].clone());
+    }
+    for files in threads.values_mut() {
+        if files.iter().any(|file| file.ends_with(".json")) {
+            files.retain(|file| file.ends_with(".json"));
+        }
     }
     let mut threads: Vec<ThreadFiles> = threads.into_iter().collect();
     threads.sort();
@@ -928,6 +942,57 @@ mod tests {
         let empty = root.path().join("empty");
         fs::create_dir(&empty).unwrap();
         assert!(read_export(&empty, &ReadOptions::default()).is_err());
+    }
+
+    fn instagram_page(sender: &str, content: &str) -> String {
+        format!(
+            r#"<html><body><div class="_3b0d">Anna</div><div role="main"><div class="pam"><div>{sender}</div><div><div>{content}</div></div><div>Jan 05, 2021, 3:04 pm</div></div></div></body></html>"#
+        )
+    }
+
+    #[test]
+    fn an_instagram_html_export_is_read_from_a_folder_or_zip() {
+        let root = tempfile::tempdir().unwrap();
+        let photo = instagram_page(
+            "Anna",
+            r#"<a href="messages/inbox/anna_1/photos/a.jpg"><img src="messages/inbox/anna_1/photos/a.jpg"></a><img src="messages/inbox/anna_1/../../../secret.txt">"#,
+        );
+        let export = root.path().join("instagram-sam");
+        let thread = export.join("messages/inbox/anna_1");
+        fs::create_dir_all(thread.join("photos")).unwrap();
+        fs::write(thread.join("message_1.html"), &photo).unwrap();
+        fs::write(thread.join("photos/a.jpg"), b"picture").unwrap();
+        fs::write(root.path().join("secret.txt"), b"secret").unwrap();
+        fs::write(export.join("secret.txt"), b"secret").unwrap();
+        let zip = root.path().join("instagram-sam.zip");
+        zip_of(
+            &zip,
+            &[
+                ("messages/inbox/anna_1/message_1.html", photo.as_bytes()),
+                ("messages/inbox/anna_1/photos/a.jpg", b"picture"),
+            ],
+        );
+        for chosen in [
+            export.clone(),
+            export.join("messages/inbox"),
+            thread.clone(),
+            thread.join("message_1.html"),
+            zip,
+        ] {
+            let read = read_export(&chosen, &ReadOptions::default()).unwrap();
+            assert_eq!(read.import.chats.len(), 1, "{chosen:?}");
+            assert_eq!(read.import.chats[0].key, "anna_1", "{chosen:?}");
+            assert_eq!((read.media_found, read.media_missing), (1, 1), "{chosen:?}");
+        }
+
+        fs::write(thread.join("message_1.json"), INSTAGRAM_OLDER).unwrap();
+        let read = read_export(&export, &ReadOptions::default()).unwrap();
+        assert!(read.import.chats[0].messages[0].at.ends_with('Z'));
+        assert_eq!(read.import.chats[0].messages.len(), 1);
+
+        let other = root.path().join("messages.html");
+        fs::write(&other, &photo).unwrap();
+        assert!(read_export(&other, &ReadOptions::default()).is_err());
     }
 
     #[test]
