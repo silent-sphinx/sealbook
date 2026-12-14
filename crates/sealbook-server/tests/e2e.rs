@@ -7917,11 +7917,18 @@ async fn attachment_quota_is_enforced_and_freed_on_delete() {
 
 /// Every attachment file in the blob store beside `dir`'s database, by name.
 fn blob_files(dir: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
-    fn walk(dir: &std::path::Path, into: &mut BTreeMap<String, Vec<u8>>) {
-        for entry in std::fs::read_dir(dir).unwrap() {
+    fn walk(dir: &std::path::Path, into: &mut BTreeMap<String, Vec<u8>>, missing_ok: bool) {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) if missing_ok && error.kind() == std::io::ErrorKind::NotFound => {
+                return;
+            }
+            Err(error) => panic!("reading {}: {error}", dir.display()),
+        };
+        for entry in entries {
             let entry = entry.unwrap();
             if entry.file_type().unwrap().is_dir() {
-                walk(&entry.path(), into);
+                walk(&entry.path(), into, false);
             } else if entry.file_name() != "store-id" {
                 into.insert(
                     entry.file_name().into_string().unwrap(),
@@ -7931,7 +7938,7 @@ fn blob_files(dir: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
         }
     }
     let mut files = BTreeMap::new();
-    walk(&dir.join("blobs"), &mut files);
+    walk(&dir.join("blobs"), &mut files, true);
     files
 }
 
