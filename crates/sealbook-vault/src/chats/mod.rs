@@ -10,6 +10,7 @@
 pub(crate) mod import;
 pub(crate) mod read;
 mod source;
+mod thread;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,6 +32,10 @@ use crate::{Reply, VaultError, VaultHandle};
 pub use import::{ChatChoice, ImportRequest};
 pub use read::{ChatHit, ChatSearch, ExportFormat};
 pub use source::{read_export, ExportRead, ReadOptions};
+pub use thread::{
+    grouped, link_participant, merge, rename_participant, set_self, thread, threads, unmerge,
+    ChatThread, SamePerson,
+};
 
 /// Makes a small picture of an image, given its declared type and bytes. The
 /// host supplies it, since only the host decodes images.
@@ -234,35 +239,6 @@ pub fn set_color(
     })
 }
 
-/// Links a participant to a contact, or unlinks them with `None`.
-pub fn link_participant(
-    editor: &Editor<'_>,
-    model: &VaultModel,
-    id: &str,
-    participant: &str,
-    contact: Option<&str>,
-) -> Result<Option<PendingWrite>, CoreError> {
-    change(editor, model, id, |draft| {
-        if let Some(person) = draft.participants.iter_mut().find(|p| p.id == participant) {
-            person.contact_id = contact.map(str::to_string);
-        }
-    })
-}
-
-/// Says which participant is the account's owner, or that none is.
-pub fn set_self(
-    editor: &Editor<'_>,
-    model: &VaultModel,
-    id: &str,
-    participant: Option<&str>,
-) -> Result<Option<PendingWrite>, CoreError> {
-    change(editor, model, id, |draft| {
-        for person in &mut draft.participants {
-            person.is_self = Some(person.id.as_str()) == participant;
-        }
-    })
-}
-
 /// Marks which app a thread is from, or with `None` goes back to what the
 /// import format implies.
 pub fn set_platform(
@@ -296,28 +272,5 @@ pub fn move_to_collection(
     }
     change(editor, model, id, |draft| {
         draft.collection_id = collection.to_string();
-    })
-}
-
-/// Calls a participant something else. The exported name stays underneath, so a
-/// later import still finds them; a blank name goes back to it. A thread titled
-/// after them is retitled with them.
-pub fn rename_participant(
-    editor: &Editor<'_>,
-    model: &VaultModel,
-    id: &str,
-    participant: &str,
-    name: &str,
-) -> Result<Option<PendingWrite>, CoreError> {
-    let name = name.trim();
-    change(editor, model, id, |draft| {
-        let Some(person) = draft.participants.iter_mut().find(|p| p.id == participant) else {
-            return;
-        };
-        let before = person.shown_name().to_string();
-        person.alias = (!name.is_empty() && name != person.name).then(|| name.to_string());
-        if draft.title == before {
-            draft.title = person.shown_name().to_string();
-        }
     })
 }

@@ -302,21 +302,28 @@ impl VaultModel {
         parts
     }
 
-    /// The conversations that link a participant to `contact_id`, newest first,
-    /// leaving out the ones in the trash.
+    /// The threads that link a participant to `contact_id`, newest first, each
+    /// as its kept conversation, leaving out the ones in the trash.
     pub fn chats_for_contact(&self, contact_id: &str) -> Vec<&CoreChatConversation> {
-        let hidden = crate::trash::hidden(self);
-        let mut chats: Vec<&CoreChatConversation> = self
-            .chat_conversations()
-            .filter(|chat| !hidden.contains(&chat.id))
-            .filter(|chat| {
-                chat.participants
-                    .iter()
-                    .any(|person| person.contact_id.as_deref() == Some(contact_id))
+        let mut threads = crate::chats::threads(self);
+        threads.retain(|thread| {
+            thread
+                .conversation
+                .participants
+                .iter()
+                .any(|person| person.contact_id.as_deref() == Some(contact_id))
+        });
+        threads.sort_by(|a, b| {
+            let (a, b) = (&a.conversation, &b.conversation);
+            b.last_at.cmp(&a.last_at).then_with(|| a.id.cmp(&b.id))
+        });
+        threads
+            .iter()
+            .filter_map(|thread| match &self.get(&thread.conversation.id)?.item {
+                Item::ChatConversation(chat) => Some(&**chat),
+                _ => None,
             })
-            .collect();
-        chats.sort_by(|a, b| b.last_at.cmp(&a.last_at).then_with(|| a.id.cmp(&b.id)));
-        chats
+            .collect()
     }
 
     /// The account settings, which are the defaults until one is written.

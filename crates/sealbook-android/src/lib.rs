@@ -898,6 +898,121 @@ pub fn server_safety_check(
     }
 }
 
+// ── Password check ──
+
+const PASSWORD_CHECK_VERSION: u8 = 1;
+const PASSWORD_CHECK_RECORD: &str = "password-check";
+const PASSWORD_CHECK_PLAINTEXT: &[u8] = b"sealbook";
+const PASSWORD_CHECK_SALT_LEN: usize = 16;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PasswordCheckRecord {
+    v: u8,
+    suite: String,
+    salt: String,
+    sealed: String,
+}
+
+/// A record that tells whether a typed password is the one this device last
+/// signed in with, so the vault copy can be opened before the server answers.
+///
+/// Stretched with the same Argon2id suite desktop seals its records under.
+/// `context` binds the record to one account and device: pass the same text to
+/// [`password_check_matches`]. Slow on purpose, so call it off the main thread.
+#[uniffi::export]
+pub fn password_check_seal(password: String, context: String) -> Result<String, CryptoError> {
+    use rand::RngCore;
+    let mut salt = [0u8; PASSWORD_CHECK_SALT_LEN];
+    rand::thread_rng().fill_bytes(&mut salt);
+    let key = zeroize::Zeroizing::new(sealbook_crypto::local_storage_key(
+        password.as_bytes(),
+        &salt,
+        sealbook_crypto::LOCAL_STORAGE_KDF,
+    )?);
+    let sealed = sealbook_crypto::local_seal(
+        &key,
+        PASSWORD_CHECK_RECORD,
+        context.as_bytes(),
+        PASSWORD_CHECK_PLAINTEXT,
+    )?;
+    let record = PasswordCheckRecord {
+        v: PASSWORD_CHECK_VERSION,
+        suite: sealbook_crypto::LOCAL_STORAGE_KDF.to_string(),
+        salt: b64(&salt),
+        sealed: b64(&sealed),
+    };
+    serde_json::to_string(&record).map_err(|e| CryptoError::General { msg: e.to_string() })
+}
+
+/// Whether `password` is the one `record` was sealed under for `context`. An
+/// unreadable record or an unknown suite is no match, never an error, so the
+/// caller falls back to asking the server.
+#[uniffi::export]
+pub fn password_check_matches(record: String, password: String, context: String) -> bool {
+    let Ok(parsed) = serde_json::from_str::<PasswordCheckRecord>(&record) else {
+        return false;
+    };
+    if parsed.v != PASSWORD_CHECK_VERSION {
+        return false;
+    }
+    let (Ok(salt), Ok(sealed)) = (unb64(&parsed.salt), unb64(&parsed.sealed)) else {
+        return false;
+    };
+    let Ok(key) = sealbook_crypto::local_storage_key(password.as_bytes(), &salt, &parsed.suite)
+        .map(zeroize::Zeroizing::new)
+    else {
+        return false;
+    };
+    sealbook_crypto::local_open(&key, PASSWORD_CHECK_RECORD, context.as_bytes(), &sealed)
+        .is_ok_and(|opened| opened == PASSWORD_CHECK_PLAINTEXT)
+}
+
+#[cfg(test)]
+mod password_check_tests {
+    use super::*;
+
+    const CONTEXT: &str = "account\ndevice";
+
+    #[test]
+    fn the_password_it_was_sealed_under_matches() {
+        let record = password_check_seal("correct horse".into(), CONTEXT.into()).unwrap();
+        assert!(password_check_matches(
+            record,
+            "correct horse".into(),
+            CONTEXT.into()
+        ));
+    }
+
+    #[test]
+    fn another_password_or_account_does_not_match() {
+        let record = password_check_seal("correct horse".into(), CONTEXT.into()).unwrap();
+        assert!(!password_check_matches(
+            record.clone(),
+            "correct horsf".into(),
+            CONTEXT.into()
+        ));
+        assert!(!password_check_matches(
+            record,
+            "correct horse".into(),
+            "account\nother".into()
+        ));
+    }
+
+    #[test]
+    fn an_unreadable_record_does_not_match() {
+        assert!(!password_check_matches(
+            "".into(),
+            "pw".into(),
+            CONTEXT.into()
+        ));
+        assert!(!password_check_matches(
+            r#"{"v":1,"suite":"argon2id-m8-t1-p1","salt":"AAAA","sealed":"AAAA"}"#.into(),
+            "pw".into(),
+            CONTEXT.into(),
+        ));
+    }
+}
+
 #[cfg(test)]
 mod safety_tests {
     use super::*;

@@ -27,11 +27,11 @@ pub struct CoreChatMerge {
     pub already: u32,
 }
 
-fn minute(at: &str) -> &str {
+pub(crate) fn minute(at: &str) -> &str {
     at.get(..MINUTE).unwrap_or(at)
 }
 
-fn same_person(a: &CoreChatParticipant, b: &CoreChatParticipant) -> bool {
+pub(crate) fn same_person(a: &CoreChatParticipant, b: &CoreChatParticipant) -> bool {
     a.is_self && b.is_self
         || a.addresses.iter().any(|x| b.addresses.contains(x))
         || name_key(&a.name) == name_key(&b.name)
@@ -39,7 +39,7 @@ fn same_person(a: &CoreChatParticipant, b: &CoreChatParticipant) -> bool {
 
 /// The text to compare. An export without media puts a placeholder where one
 /// with media names the file, so neither counts.
-fn body(message: &CoreChatMessage) -> &str {
+pub(crate) fn body(message: &CoreChatMessage) -> &str {
     if message.kind != CoreChatMessageKind::Media {
         return &message.text;
     }

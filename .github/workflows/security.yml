@@ -2,11 +2,16 @@ name: Security checks
 
 on:
   push:
+    branches:
+      - main
+      - v2
+      - release-*
   pull_request:
 
 jobs:
   rust-security:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       # keyring's Secret Service backend in sealbook-cli links libdbus on Linux.
@@ -20,6 +25,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Run tests
         run: cargo test --workspace --all-targets
+        env:
+          RUST_TEST_THREADS: 2
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Install cargo-audit

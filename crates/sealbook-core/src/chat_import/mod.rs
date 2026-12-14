@@ -6,8 +6,9 @@
 
 mod csv;
 mod instagram;
+mod instagram_html;
 mod loose;
-mod merge;
+pub(crate) mod merge;
 mod sms_backup;
 mod stamp;
 mod telegram;
@@ -105,6 +106,7 @@ impl Builder {
             addresses: addresses.iter().map(|a| a.to_string()).collect(),
             contact_id: None,
             is_self,
+            same_as: None,
             extra: None,
         });
         self.ids.insert(identity.to_string(), id.clone());

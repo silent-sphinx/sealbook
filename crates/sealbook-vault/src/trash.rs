@@ -22,6 +22,10 @@ pub fn nodes(model: &VaultModel) -> Vec<TrashNode> {
 
 /// The node for an entry, read off the record the model already parsed.
 fn entry_node(entry: &Entry) -> Option<TrashNode> {
+    let merged_into = match &entry.item {
+        Item::ChatConversation(chat) => chat.merged_into.clone(),
+        _ => None,
+    };
     let (parent_id, container_id, trashed_at) = match &entry.item {
         Item::Contact(contact) => (
             None,
@@ -81,6 +85,7 @@ fn entry_node(entry: &Entry) -> Option<TrashNode> {
         kind: entry.kind,
         parent_id,
         container_id,
+        merged_into,
         trashed_at,
     })
 }
