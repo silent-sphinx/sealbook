@@ -32,6 +32,7 @@ mod client_ip;
 mod db;
 mod decoy;
 mod devices;
+mod download;
 mod http;
 mod landing;
 mod large_body;
@@ -319,6 +320,7 @@ struct AppState {
     limiter: RateLimiter,
     trusted_proxies: TrustedProxies,
     registration: Registration,
+    downloads: download::Downloads,
 }
 
 type Shared = Arc<AppState>;
@@ -425,6 +427,7 @@ pub async fn app_with_storage(
         limiter: RateLimiter::new(),
         trusted_proxies: TrustedProxies::from_env(),
         registration,
+        downloads: download::Downloads::new(),
     });
     spawn_session_sweeper(state.clone());
     Ok(router(state.clone()).with_state(state))
@@ -904,12 +907,26 @@ pub async fn serve(db_path: &str, bind: &str) -> anyhow::Result<()> {
             },
         );
     }
-    axum_server::bind_rustls(addr, tls_config)
-        .handle(handle)
+    let mut server = axum_server::bind_rustls(addr, tls_config).handle(handle);
+    limit_buffering(server.http_builder());
+    server
         .serve(app.into_make_service_with_connect_info::<SocketAddr>())
         .await?;
     info!("shutdown complete");
     Ok(())
+}
+
+/// Most of a reply held for a connection, or a stream of one, that is slow to
+/// take it. The defaults are about 400 KiB, for each of 200 streams over HTTP/2.
+const MAX_SEND_BUFFER: usize = 64 * 1024;
+const MAX_STREAMS: u32 = 32;
+
+fn limit_buffering<E>(builder: &mut hyper_util::server::conn::auto::Builder<E>) {
+    builder.http1().max_buf_size(MAX_SEND_BUFFER);
+    builder
+        .http2()
+        .max_send_buf_size(MAX_SEND_BUFFER)
+        .max_concurrent_streams(MAX_STREAMS);
 }
 
 /// How long in-flight requests get to finish once a shutdown signal arrives.

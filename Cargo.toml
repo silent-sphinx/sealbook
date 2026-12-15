@@ -65,4 +65,5 @@ time = { version = "0.3", default-features = false, features = ["std", "formatti
 webpki-roots = "1"
 tower = { version = "0.5", features = ["util"] }
 http-body = "1"
+hyper-util = { version = "0.1", features = ["http1", "http2", "server-auto"] }
 tower-http = { version = "0.6", features = ["timeout"] }

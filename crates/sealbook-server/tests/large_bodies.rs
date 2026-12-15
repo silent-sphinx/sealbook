@@ -3,20 +3,30 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use axum::body::Body;
+use axum::http::Request;
+use axum::response::Response;
 use sealbook_client::SealbookClient;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tower::ServiceExt;
 use uuid::Uuid;
 
 const PROMPT: Duration = Duration::from_secs(15);
 
 async fn serve() -> SocketAddr {
+    serve_with_router().await.0
+}
+
+/// The router comes too, for requests whose answers are never read.
+async fn serve_with_router() -> (SocketAddr, axum::Router) {
     let dir = std::env::temp_dir().join(format!("sealbook-large-bodies-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let db = dir.join("sealbook.db");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let app = sealbook_server::app(db.to_str().unwrap()).await.unwrap();
+    let router = app.clone();
     tokio::spawn(async move {
         axum::serve(
             listener,
@@ -25,7 +35,7 @@ async fn serve() -> SocketAddr {
         .await
         .unwrap();
     });
-    addr
+    (addr, router)
 }
 
 async fn registered(addr: SocketAddr, username: &str) -> SealbookClient {
@@ -134,4 +144,58 @@ async fn one_account_cannot_take_every_slot() {
     })
     .await
     .expect("another account is not held up");
+}
+
+async fn download(router: &axum::Router, path: &str, token: &str) -> Response {
+    let request = Request::get(path)
+        .header("Authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    router.clone().oneshot(request).await.unwrap()
+}
+
+#[tokio::test]
+async fn unread_downloads_are_limited_per_account() {
+    let (addr, router) = serve_with_router().await;
+    let mut greedy = registered(addr, "greedyreader").await;
+    let mut other = registered(addr, "otherreader").await;
+    let mut paths = Vec::new();
+    for client in [&mut greedy, &mut other] {
+        let reference = client
+            .upload_attachment(&[9u8; 1000])
+            .await
+            .expect("upload");
+        let (collection, token) = account(client);
+        let attachment = reference.attachment_id;
+        let path = format!("/v2/collections/{collection}/attachments/{attachment}/chunks/0");
+        paths.push((path, token));
+    }
+    let (path, token) = &paths[0];
+
+    let mut unread = Vec::new();
+    for _ in 0..4 {
+        let response = download(&router, path, token).await;
+        assert_eq!(response.status(), 200);
+        unread.push(response);
+    }
+    let fifth = download(&router, path, token);
+    tokio::pin!(fifth);
+    tokio::time::timeout(Duration::from_millis(500), &mut fifth)
+        .await
+        .expect_err("a fifth download waits for one of the four");
+
+    let (other_path, other_token) = &paths[1];
+    let response = tokio::time::timeout(PROMPT, download(&router, other_path, other_token))
+        .await
+        .expect("another account is not held up");
+    assert_eq!(response.status(), 200);
+
+    let read = axum::body::to_bytes(unread.pop().unwrap().into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert!(!read.is_empty());
+    let response = tokio::time::timeout(PROMPT, fifth)
+        .await
+        .expect("reading one lets the fifth in");
+    assert_eq!(response.status(), 200);
 }

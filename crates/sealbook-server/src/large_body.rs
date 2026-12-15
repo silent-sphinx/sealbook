@@ -26,12 +26,17 @@ use crate::{err, Shared};
 
 /// A body may take this long, plus the time it needs at `MIN_BYTES_PER_SEC`, so
 /// that one which stops arriving gives its slot back.
-const BODY_GRACE: Duration = Duration::from_secs(30);
+pub(crate) const BODY_GRACE: Duration = Duration::from_secs(30);
 const MIN_BYTES_PER_SEC: u64 = 32 * 1024;
 
 /// How long a refused body is read and thrown away. Closing the connection on a
 /// client that is still sending can lose the answer that says why.
 const REFUSED_BODY_TIME: Duration = Duration::from_secs(5);
+
+/// How long `bytes` take at the slowest accepted speed.
+pub(crate) fn transfer_time(bytes: usize) -> Duration {
+    Duration::from_secs(bytes as u64 / MIN_BYTES_PER_SEC)
+}
 
 /// What one group of routes lets in.
 pub(crate) struct Policy {
@@ -50,7 +55,33 @@ pub(crate) struct Gate {
     state: Shared,
     policy: Policy,
     slots: Semaphore,
+    accounts: AccountSlots,
+}
+
+/// Slots handed out per account. Entries nobody holds are forgotten.
+pub(crate) struct AccountSlots {
+    each: usize,
     accounts: Mutex<HashMap<String, Weak<Semaphore>>>,
+}
+
+impl AccountSlots {
+    pub(crate) fn new(each: usize) -> Self {
+        Self {
+            each,
+            accounts: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn get(&self, account_id: &str) -> Arc<Semaphore> {
+        let mut accounts = self.accounts.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(slots) = accounts.get(account_id).and_then(Weak::upgrade) {
+            return slots;
+        }
+        accounts.retain(|_, slots| slots.strong_count() > 0);
+        let slots = Arc::new(Semaphore::new(self.each));
+        accounts.insert(account_id.to_string(), Arc::downgrade(&slots));
+        slots
+    }
 }
 
 impl Gate {
@@ -58,20 +89,9 @@ impl Gate {
         Arc::new(Self {
             state,
             slots: Semaphore::new(policy.slots),
-            accounts: Mutex::default(),
+            accounts: AccountSlots::new(policy.slots_per_account),
             policy,
         })
-    }
-
-    fn account_slots(&self, account_id: &str) -> Arc<Semaphore> {
-        let mut accounts = self.accounts.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(slots) = accounts.get(account_id).and_then(Weak::upgrade) {
-            return slots;
-        }
-        accounts.retain(|_, slots| slots.strong_count() > 0);
-        let slots = Arc::new(Semaphore::new(self.policy.slots_per_account));
-        accounts.insert(account_id.to_string(), Arc::downgrade(&slots));
-        slots
     }
 }
 
@@ -97,7 +117,7 @@ pub(crate) async fn admit(
 
     // The account's own slot first, so that it waits behind itself and holds no
     // more than its share of the places everyone queues for.
-    let account_slots = gate.account_slots(&session.account_id);
+    let account_slots = gate.accounts.get(&session.account_id);
     let closed = |_| err(StatusCode::INTERNAL_SERVER_ERROR, "slots");
     let _account_slot = account_slots.acquire().await.map_err(closed)?;
     let _slot = gate.slots.acquire().await.map_err(closed)?;
@@ -146,7 +166,7 @@ async fn read(
     let started = Instant::now();
     let mut received = Vec::with_capacity(declared as usize);
     loop {
-        let allowed = grace + Duration::from_secs(received.len() as u64 / MIN_BYTES_PER_SEC);
+        let allowed = grace + transfer_time(received.len());
         let left = allowed.saturating_sub(started.elapsed());
         let piece = timeout(left, next_piece(&mut body))
             .await
