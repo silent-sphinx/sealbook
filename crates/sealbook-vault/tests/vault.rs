@@ -668,7 +668,7 @@ fn gate(
     let (verdict, receiver) = tokio::sync::oneshot::channel();
     let gate = sealbook_vault::PhraseGate {
         show: Box::new(move |phrase| {
-            let _ = shown.send(phrase);
+            let _ = shown.send(phrase.to_string());
         }),
         verdict: receiver,
     };
@@ -698,7 +698,7 @@ async fn a_new_phrase_is_shown_and_waits_for_the_verdict_before_anything_is_post
     assert!(phrase.split_whitespace().count() >= 12);
     verdict.send(true).unwrap();
     let done = change.await.unwrap().expect("rotation after the verdict");
-    assert_eq!(done.recovery_phrase.as_deref(), Some(phrase.as_str()));
+    assert_eq!(done.recovery_phrase.unwrap().as_str(), phrase);
 }
 
 #[tokio::test(flavor = "multi_thread")]

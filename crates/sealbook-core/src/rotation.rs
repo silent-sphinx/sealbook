@@ -18,6 +18,7 @@ use sealbook_protocol::envelope::{open_envelope, seal_envelope, Unsealed};
 use sealbook_protocol::{KeyWrapBody, PhraseRecoveryBody};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::manifest::{manifest_entry_for, CoreManifestEntry, ManifestPlan};
 use crate::roster::CoreDevice;
@@ -358,6 +359,7 @@ pub fn rotation_wraps_typed(
     username: &str,
 ) -> Result<RotationWraps, CoreError> {
     let (phrase, entropy) = generate_phrase()?;
+    let entropy = Zeroizing::new(entropy);
     let phrase_wrap = wrap_for_phrase(&entropy, new_key, binding)?;
     let public = phrase_recovery_public(&entropy)?;
 

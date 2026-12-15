@@ -8,6 +8,7 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use sealbook_crypto::CollectionKey;
+use zeroize::Zeroizing;
 
 use crate::{ClientError, LocalState, SealbookClient};
 
@@ -19,15 +20,17 @@ impl SealbookClient {
         server: &str,
         username: &str,
         password: &str,
-    ) -> Result<String, ClientError> {
+    ) -> Result<Zeroizing<String>, ClientError> {
         self.check_protocol(server).await?;
-        let identity = sealbook_core::new_registration()?;
         let opaque = sealbook_core::opaque_register_start(password)?;
         let start = sealbook_core::register_start_request(username, &opaque.request)?;
         let response =
             sealbook_core::register_start_accept(&self.post(server, &start, None).await?)?;
         let upload = sealbook_core::opaque_register_upload(&opaque.state, password, &response)?;
+        let mut identity = sealbook_core::new_registration()?;
         let registering = sealbook_core::register_finish_request(username, &upload, &identity)?;
+        // Taken out here so that it is wiped however the rest goes.
+        let phrase = Zeroizing::new(std::mem::take(&mut identity.phrase));
         let served = self.post(server, &registering.request, None).await?;
         let state =
             sealbook_core::register_accept(server, username, &identity, &registering.pin, &served)?;
@@ -35,7 +38,7 @@ impl SealbookClient {
         self.collection_key = Some(key_from(&identity.collection_key)?);
         self.state = Some(LocalState::from_core(state));
         self.login(password).await?;
-        Ok(identity.phrase)
+        Ok(phrase)
     }
 
     /// Ends this device's current session at the server, so that its token stops
@@ -84,7 +87,7 @@ impl SealbookClient {
         password: &str,
         revoke: &[uuid::Uuid],
         confirm: &mut dyn FnMut(&str) -> Result<(), ClientError>,
-    ) -> Result<String, ClientError> {
+    ) -> Result<Zeroizing<String>, ClientError> {
         self.login_inner(password, true).await?;
         self.rotate_confirmed(revoke, confirm).await
     }
@@ -169,7 +172,7 @@ impl SealbookClient {
         username: &str,
         phrase: &str,
         new_password: &str,
-    ) -> Result<String, ClientError> {
+    ) -> Result<Zeroizing<String>, ClientError> {
         self.check_protocol(server).await?;
         let password = new_password;
         // Begin registering the replacement password, so the server can answer

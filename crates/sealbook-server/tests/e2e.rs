@@ -463,7 +463,7 @@ async fn recover_with_phrase_on_new_device() {
     let hay = String::from_utf8_lossy(&raw);
     assert!(!hay.contains(marker), "phrase leaked contact plaintext");
     assert!(
-        !hay.contains(&phrase),
+        !hay.contains(phrase.as_str()),
         "full recovery phrase stored in sqlite"
     );
 }

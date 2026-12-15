@@ -199,7 +199,7 @@ pub type EditFn = Box<dyn FnOnce(&EditContext<'_>) -> Result<Vec<PendingWrite>, 
 pub struct PhraseGate {
     /// Called once, on the vault's thread, with the phrase that would replace
     /// the old one. It must not wait.
-    pub show: Box<dyn FnOnce(String) + Send>,
+    pub show: Box<dyn FnOnce(Zeroizing<String>) + Send>,
     /// `true` once the person has shown they wrote the phrase down. `false`, or
     /// the sender dropping (a lock does that), abandons the rotation.
     pub verdict: oneshot::Receiver<bool>,
@@ -340,7 +340,7 @@ pub struct ImportOutcome {
 /// What a key change gives back: the new recovery phrase, when it issued one.
 #[derive(Debug, Default)]
 pub struct KeyChanged {
-    pub recovery_phrase: Option<String>,
+    pub recovery_phrase: Option<Zeroizing<String>>,
 }
 
 pub(crate) enum Command {
