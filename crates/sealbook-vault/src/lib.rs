@@ -68,23 +68,53 @@ impl Default for Timing {
 /// The server certificate to trust instead of the web roots, for a pinned or
 /// self-hosted server. Shared, so the host can change it after the vault is
 /// running, for example once a person has chosen to trust a server.
+///
+/// The host sets what to sign in with before an unlock or an adoption. A pin
+/// saved with the account takes its place at unlock, unless the host's came
+/// from [`ServerTrust::accept`].
 #[derive(Clone, Default)]
-pub struct ServerTrust(
-    std::sync::Arc<std::sync::RwLock<Option<rustls_pki_types::CertificateDer<'static>>>>,
-);
+pub struct ServerTrust(std::sync::Arc<std::sync::RwLock<Trusted>>);
+
+#[derive(Default)]
+struct Trusted {
+    pinned: Option<rustls_pki_types::CertificateDer<'static>>,
+    /// A person chose it, and it is not saved with the account yet.
+    accepted: bool,
+}
 
 impl ServerTrust {
     pub fn new(pinned: Option<rustls_pki_types::CertificateDer<'static>>) -> Self {
-        Self(std::sync::Arc::new(std::sync::RwLock::new(pinned)))
+        let trust = Self::default();
+        trust.set(pinned);
+        trust
     }
 
     pub fn get(&self) -> Option<rustls_pki_types::CertificateDer<'static>> {
-        self.0.read().ok().and_then(|pinned| pinned.clone())
+        self.0
+            .read()
+            .ok()
+            .and_then(|trusted| trusted.pinned.clone())
     }
 
+    /// Trusts `pinned` without saving it with any account.
     pub fn set(&self, pinned: Option<rustls_pki_types::CertificateDer<'static>>) {
-        if let Ok(mut slot) = self.0.write() {
-            *slot = pinned;
+        self.replace(pinned, false);
+    }
+
+    /// As [`ServerTrust::set`] for a person's answer, which the next unlock or
+    /// adoption saves with the account. `None` drops the account's pin.
+    pub fn accept(&self, pinned: Option<rustls_pki_types::CertificateDer<'static>>) {
+        self.replace(pinned, true);
+    }
+
+    fn accepted(&self) -> Option<Option<rustls_pki_types::CertificateDer<'static>>> {
+        let trusted = self.0.read().ok()?;
+        trusted.accepted.then(|| trusted.pinned.clone())
+    }
+
+    fn replace(&self, pinned: Option<rustls_pki_types::CertificateDer<'static>>, accepted: bool) {
+        if let Ok(mut trusted) = self.0.write() {
+            *trusted = Trusted { pinned, accepted };
         }
     }
 }
@@ -369,6 +399,12 @@ pub(crate) enum Command {
         pinned: Option<rustls_pki_types::CertificateDer<'static>>,
         reply: oneshot::Sender<Result<(), VaultError>>,
     },
+    CertificatePinned {
+        reply: oneshot::Sender<bool>,
+    },
+    ForgetCertificate {
+        reply: oneshot::Sender<Result<(), VaultError>>,
+    },
     KeyChange {
         change: KeyChange,
         reply: oneshot::Sender<Result<KeyChanged, VaultError>>,
@@ -495,7 +531,7 @@ impl VaultHandle {
     }
 
     /// Trusts `pinned` for the server from now on, or the public authorities
-    /// alone for `None`, and carries on syncing if an untrusted certificate
+    /// alone for `None`, saves that with the account, and carries on syncing if an untrusted certificate
     /// stopped it. The session is kept, so no password is needed unless it has
     /// expired, which [`VaultEvent::SignInNeeded`] then says.
     pub fn trust_certificate(
@@ -503,6 +539,17 @@ impl VaultHandle {
         pinned: Option<rustls_pki_types::CertificateDer<'static>>,
     ) -> Reply<Result<(), VaultError>> {
         self.ask(|reply| Command::TrustCertificate { pinned, reply })
+    }
+
+    /// Whether a certificate is pinned for the account. False while locked.
+    pub fn certificate_pinned(&self) -> Reply<bool> {
+        self.ask(|reply| Command::CertificatePinned { reply })
+    }
+
+    /// Drops the saved pin. The running session keeps the certificate it
+    /// connected with, and the next unlock uses the public authorities.
+    pub fn forget_certificate(&self) -> Reply<Result<(), VaultError>> {
+        self.ask(|reply| Command::ForgetCertificate { reply })
     }
 
     /// Whether `password` is this account's, checked on this device. For

@@ -6,6 +6,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use rustls_pki_types::CertificateDer;
 use sealbook_client::LocalState;
 use sealbook_client::{CatchUp, FlushSent};
 use sealbook_core::{
@@ -30,7 +31,7 @@ use crate::model::{ChangeSet, VaultModel};
 use crate::net::{NetCommand, NetWorker};
 use crate::store::{
     self, AccountEntry, Identity, Store, StoreError, DEVICE_RECORD, DRAFTS_RECORD, OUTBOX_RECORD,
-    VAULT_RECORD,
+    PIN_RECORD, VAULT_RECORD,
 };
 use crate::transfers::TransferCommand;
 use crate::trash;
@@ -240,16 +241,33 @@ impl Actor {
                 }
             }
             Command::TrustCertificate { pinned, reply } => {
-                self.config.pinned_certificate.set(pinned.clone());
-                if self.session.is_some() {
-                    let _ = self.attachments.send(AttachmentCommand::Trust {
-                        pinned: pinned.clone(),
-                    });
-                    let _ = self.transfers.send(TransferCommand::Trust { pinned });
-                    let _ = self.net.send(NetCommand::Trust { reply });
-                } else {
-                    let _ = reply.send(Ok(()));
+                let Some(session) = &self.session else {
+                    let _ = reply.send(Err(VaultError::NotUnlocked));
+                    return;
+                };
+                if let Err(error) = save_pin(&session.store, pinned.as_ref()) {
+                    let _ = reply.send(Err(error.into()));
+                    return;
                 }
+                self.config.pinned_certificate.set(pinned.clone());
+                let _ = self.attachments.send(AttachmentCommand::Trust {
+                    pinned: pinned.clone(),
+                });
+                let _ = self.transfers.send(TransferCommand::Trust { pinned });
+                let _ = self.net.send(NetCommand::Trust { reply });
+            }
+            Command::CertificatePinned { reply } => {
+                let pinned = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| matches!(session.store.read(PIN_RECORD), Ok(Some(_))));
+                let _ = reply.send(pinned);
+            }
+            Command::ForgetCertificate { reply } => {
+                let _ = reply.send(match &self.session {
+                    Some(session) => save_pin(&session.store, None).map_err(VaultError::from),
+                    None => Err(VaultError::NotUnlocked),
+                });
             }
             Command::KeyChange { change, reply } => self.key_change(change, reply),
             Command::Account(request) => match &self.session {
@@ -343,6 +361,10 @@ impl Actor {
                 return;
             }
         };
+        if let Err(error) = self.apply_pin(&store) {
+            let _ = reply.send(Err(error.into()));
+            return;
+        }
         let mut account = account;
         if account.username != store.identity().username {
             account.username = store.identity().username.clone();
@@ -389,8 +411,11 @@ impl Actor {
         };
         let device_bytes = Zeroizing::new(serde_json::to_vec(&state).expect("state serialises"));
         let pass = password.clone();
+        let accepted = self.config.pinned_certificate.accepted().flatten();
         let created = tokio::task::spawn_blocking(move || {
             let store = Store::create(&root, identity, &pass, &device_bytes)?;
+            // Also clears a pin left by an earlier sign-in to this account.
+            save_pin(&store, accepted.as_ref())?;
             store::remember_account(
                 &root,
                 AccountEntry {
@@ -413,6 +438,9 @@ impl Actor {
                 return;
             }
         };
+        // Saved, so no longer an answer waiting for an account.
+        let trust = &self.config.pinned_certificate;
+        trust.set(trust.get());
         // A new account has nothing to show, but the person just signed in, so
         // the session is already live and there is nothing to wait for.
         let vault = LocalVault {
@@ -429,6 +457,30 @@ impl Actor {
             Some(reply),
             false,
         );
+    }
+
+    /// Saves a certificate the person just accepted, or else takes up the one
+    /// saved with the account.
+    fn apply_pin(&self, store: &Store) -> Result<(), StoreError> {
+        let trust = &self.config.pinned_certificate;
+        if let Some(accepted) = trust.accepted() {
+            save_pin(store, accepted.as_ref())?;
+            trust.set(accepted);
+            return Ok(());
+        }
+        match store.read(PIN_RECORD) {
+            Ok(Some(der)) => trust.set(Some(CertificateDer::from(der))),
+            Ok(None) => {}
+            // Dropped, so that it cannot fail a password change later. The
+            // server then has to be trusted again.
+            Err(error) => {
+                store.remove(PIN_RECORD)?;
+                self.emit(VaultEvent::Notice(format!(
+                    "The saved server certificate could not be read: {error}"
+                )));
+            }
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -701,7 +753,7 @@ impl Actor {
         let Some(session) = self.session.as_mut() else {
             return Err(StoreError::Corrupt("no open account".into()));
         };
-        let names = [VAULT_RECORD, OUTBOX_RECORD, DRAFTS_RECORD];
+        let names = [VAULT_RECORD, OUTBOX_RECORD, DRAFTS_RECORD, PIN_RECORD];
         match username {
             Some(username) => {
                 session.store.rename(password, &username, &names)?;
@@ -936,6 +988,13 @@ fn read_outbox(store: &Store) -> Result<Outbox, StoreError> {
         Some(bytes) => outbox_read(&String::from_utf8_lossy(&bytes))
             .map_err(|_| StoreError::Corrupt(OUTBOX_RECORD.to_string())),
         None => Ok(Outbox::default()),
+    }
+}
+
+fn save_pin(store: &Store, pin: Option<&CertificateDer<'_>>) -> Result<(), StoreError> {
+    match pin {
+        Some(cert) => store.write(PIN_RECORD, cert.as_ref()),
+        None => store.remove(PIN_RECORD),
     }
 }
 

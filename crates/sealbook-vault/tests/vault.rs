@@ -776,6 +776,15 @@ async fn a_change_of_password_reseals_the_saved_data() {
         .unwrap()
         .unwrap();
     device.settled().await;
+    let cert = sealbook_server::tls::generate_self_signed()
+        .unwrap()
+        .cert_der;
+    device
+        .handle
+        .trust_certificate(Some(cert))
+        .await
+        .unwrap()
+        .unwrap();
     device
         .handle
         .key_change(sealbook_vault::KeyChange::ChangePassword {
@@ -804,6 +813,7 @@ async fn a_change_of_password_reseals_the_saved_data() {
         names(&reopened.model().await.unwrap().unwrap()),
         vec!["Before"]
     );
+    assert!(reopened.certificate_pinned().await.unwrap());
     reopened.shutdown();
 }
 
@@ -1634,10 +1644,11 @@ async fn a_changed_certificate_stops_sync_until_it_is_trusted_then_the_session_c
     owner.register(&base, "pinned", PASSWORD).await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let events = Events::default();
+    let trust = sealbook_vault::ServerTrust::new(Some(first.cert_der.clone()));
     let handle = VaultHandle::spawn(
         VaultConfig {
             data_root: root.path().to_path_buf(),
-            pinned_certificate: sealbook_vault::ServerTrust::new(Some(first.cert_der.clone())),
+            pinned_certificate: trust.clone(),
             device_kind: CoreDeviceKind::Unknown,
             device_platform: "test".into(),
             timing: quick(),
@@ -1653,13 +1664,15 @@ async fn a_changed_certificate_stops_sync_until_it_is_trusted_then_the_session_c
         events.any(|e| matches!(e, VaultEvent::Sync(SyncStatus::Synced)))
     })
     .await;
+    // Given to the vault, not accepted by a person, so not saved.
+    assert!(!handle.certificate_pinned().await.unwrap());
     handle.lock().await.unwrap();
 
     let second = sealbook_server::tls::generate_self_signed().unwrap();
     tls.reload_from_config(second.server_config.clone());
     events.0.lock().unwrap().clear();
     handle
-        .unlock(account, PASSWORD.into())
+        .unlock(account.clone(), PASSWORD.into())
         .await
         .unwrap()
         .expect("saved data opens without the server");
@@ -1694,6 +1707,65 @@ async fn a_changed_certificate_stops_sync_until_it_is_trusted_then_the_session_c
     reader.login(PASSWORD).await.unwrap();
     let contacts = reader.list_contacts().await.unwrap();
     assert!(contacts.iter().any(|(_, card)| card.contains("Waiting")));
+
+    // The saved pin is enough for the next unlock.
+    assert!(handle.certificate_pinned().await.unwrap());
+    handle.lock().await.unwrap();
+    trust.set(None);
+    events.0.lock().unwrap().clear();
+    handle
+        .unlock(account.clone(), PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("unlock");
+    eventually("a sync with the saved pin", || {
+        events.any(|e| matches!(e, VaultEvent::Sync(SyncStatus::Synced)))
+    })
+    .await;
+
+    handle.forget_certificate().await.unwrap().unwrap();
+    assert!(!handle.certificate_pinned().await.unwrap());
+    handle.lock().await.unwrap();
+    trust.set(None);
+    events.0.lock().unwrap().clear();
+    handle
+        .unlock(account.clone(), PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("unlock");
+    eventually("sync to stop without a pin", || {
+        events.any(|e| matches!(e, VaultEvent::Sync(SyncStatus::Untrusted)))
+    })
+    .await;
+
+    // An answer given while locked is saved by the unlock.
+    handle.lock().await.unwrap();
+    trust.accept(Some(second.cert_der.clone()));
+    handle
+        .unlock(account.clone(), PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("unlock");
+    assert!(handle.certificate_pinned().await.unwrap());
+    handle.lock().await.unwrap();
+
+    // A pin file that was not sealed by this account is dropped, not trusted.
+    let record = root
+        .path()
+        .join(account.account_id.to_string())
+        .join("g0")
+        .join("pin.sbx");
+    std::fs::write(&record, second.cert_der.as_ref()).unwrap();
+    trust.set(None);
+    events.0.lock().unwrap().clear();
+    handle
+        .unlock(account, PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("unlock");
+    assert!(!handle.certificate_pinned().await.unwrap());
+    assert!(events.any(|e| matches!(e, VaultEvent::Notice(_))));
+    assert!(!record.exists());
     server.abort();
 }
 
