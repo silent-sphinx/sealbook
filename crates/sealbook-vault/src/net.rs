@@ -815,7 +815,7 @@ impl NetWorker {
                 let PhraseGate { show, verdict } = gate;
                 let rotated = client
                     .rotate_gated(&revoke, async |phrase: &str| {
-                        show(phrase.to_string());
+                        show(Zeroizing::new(phrase.to_string()));
                         match verdict.await {
                             Ok(true) => Ok(()),
                             _ => Err(ClientError::Declined),

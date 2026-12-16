@@ -944,19 +944,25 @@ pub(crate) async fn download_chunk(
 
     // A missing or altered file is a server fault, not a 404: it must not look
     // like an attachment that was never there.
+    let slot = state
+        .downloads
+        .slot(&session.account_id)
+        .await
+        .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "slots"))?;
     let blobs = state.blobs.clone();
     let account_id = session.account_id;
-    let mut payload = tokio::task::spawn_blocking(move || {
+    // The slot goes into the task, which carries on if the request is dropped.
+    let (payload, slot) = tokio::task::spawn_blocking(move || {
         let owner = BlobOwner {
             account_id: &account_id,
             collection_id: &collection_id.to_string(),
             attachment_id: &attachment_id.to_string(),
         };
-        blobs.read(&wrap, &owner, index, &name)
+        (blobs.read(&wrap, &owner, index, &name), slot)
     })
     .await
-    .map_err(storage_error)?
-    .map_err(|error| storage_error(format!("{error:#}")))?;
+    .map_err(storage_error)?;
+    let mut payload = payload.map_err(|error| storage_error(format!("{error:#}")))?;
     if payload.len() < NONCE_LEN {
         return Err(storage_error("an attachment file is too short"));
     }
@@ -966,7 +972,7 @@ pub(crate) async fn download_chunk(
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .header(NONCE_HEADER, URL_SAFE_NO_PAD.encode(&payload))
-        .body(axum::body::Body::from(ciphertext))
+        .body(crate::download::body(ciphertext, slot))
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "response"))
 }
 

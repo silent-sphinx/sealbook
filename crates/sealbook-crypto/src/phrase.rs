@@ -5,7 +5,7 @@ use chacha20poly1305::{
 use hkdf::Hkdf;
 use rand::RngCore;
 use sha2::{Digest, Sha256};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::aead::{CollectionKey, COLLECTION_KEY_LEN, NONCE_LEN};
 use crate::error::CryptoError;
@@ -234,31 +234,32 @@ fn phrase_kek(entropy: &[u8; PHRASE_ENTROPY_LEN]) -> Result<[u8; COLLECTION_KEY_
 }
 
 fn mnemonic_from_entropy(entropy: &[u8; 32]) -> Result<String, CryptoError> {
-    let checksum = Sha256::digest(entropy)[0];
-    let mut bits = Vec::with_capacity(33);
-    bits.extend_from_slice(entropy);
-    bits.push(checksum);
-    let mut words = Vec::with_capacity(24);
+    let mut bits = Zeroizing::new([0u8; 33]);
+    bits[..32].copy_from_slice(entropy);
+    bits[32] = Sha256::digest(entropy)[0];
+    // Room for 24 of the longest words, so growing leaves no partial copy behind.
+    let mut phrase = String::with_capacity(24 * 9);
     for i in 0..24 {
-        let bit = i * 11;
-        let idx = take_11(&bits, bit)?;
-        words.push(BIP39_ENGLISH[idx]);
+        let idx = take_11(&*bits, i * 11)?;
+        if i > 0 {
+            phrase.push(' ');
+        }
+        phrase.push_str(BIP39_ENGLISH[idx]);
     }
-    Ok(words.join(" "))
+    Ok(phrase)
 }
 
 fn parse_mnemonic(phrase: &str) -> Result<[u8; 32], CryptoError> {
-    let words: Vec<&str> = phrase.split_whitespace().collect();
-    if words.len() != 24 {
+    if phrase.split_whitespace().count() != 24 {
         return Err(CryptoError::Encoding);
     }
-    let mut bits = [0u8; 33];
-    for (i, word) in words.iter().enumerate() {
+    let mut bits = Zeroizing::new([0u8; 33]);
+    for (i, word) in phrase.split_whitespace().enumerate() {
         let idx = BIP39_ENGLISH
             .iter()
-            .position(|w| *w == *word)
+            .position(|w| *w == word)
             .ok_or(CryptoError::Encoding)?;
-        put_11(&mut bits, i * 11, idx as u16)?;
+        put_11(&mut *bits, i * 11, idx as u16)?;
     }
     let mut entropy = [0u8; 32];
     entropy.copy_from_slice(&bits[..32]);

@@ -43,6 +43,7 @@ use sealbook_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::manifest::{manifest_sign, ManifestContext, ManifestPlan};
 use crate::roster::{roster_accept_sealed, CoreDevice, CoreRoster, CoreRosterPin, RosterContext};
@@ -261,10 +262,15 @@ pub fn normalize_username(raw: &str) -> String {
 /// is one the word list cannot match. Two clients lowercased it and the third
 /// told the user their own correct phrase was wrong.
 pub fn normalize_phrase(raw: &str) -> String {
-    raw.split_whitespace()
-        .map(str::to_lowercase)
-        .collect::<Vec<_>>()
-        .join(" ")
+    // One buffer: copies of single words would be freed without being wiped.
+    let mut phrase = String::with_capacity(raw.len());
+    for word in raw.split_whitespace() {
+        if !phrase.is_empty() {
+            phrase.push(' ');
+        }
+        phrase.extend(word.chars().flat_map(char::to_lowercase));
+    }
+    phrase
 }
 
 // ── OPAQUE rounds ──
@@ -332,7 +338,8 @@ pub fn new_device() -> Result<CoreDeviceSecrets, CoreError> {
 /// Everything a registration mints: a device, a collection, a collection key and
 /// a recovery phrase.
 pub fn new_registration() -> Result<RegisterIdentity, CoreError> {
-    let (phrase, _entropy) = generate_phrase()?;
+    let (phrase, mut entropy) = generate_phrase()?;
+    entropy.zeroize();
     Ok(RegisterIdentity {
         device: new_device()?,
         collection_id: Uuid::new_v4(),
@@ -1130,8 +1137,11 @@ fn signing(state: &CoreDeviceState) -> Result<DeviceSigningSecrets, CoreError> {
     })
 }
 
-fn phrase_entropy(phrase: &str) -> Result<[u8; 32], CoreError> {
-    entropy_from_phrase(&normalize_phrase(phrase)).map_err(|_| refuse(AuthRefusal::Phrase))
+fn phrase_entropy(phrase: &str) -> Result<Zeroizing<[u8; 32]>, CoreError> {
+    let normalized = Zeroizing::new(normalize_phrase(phrase));
+    entropy_from_phrase(&normalized)
+        .map(Zeroizing::new)
+        .map_err(|_| refuse(AuthRefusal::Phrase))
 }
 
 fn challenge_bytes(bytes: &[u8]) -> Result<[u8; 32], CoreError> {

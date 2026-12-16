@@ -837,7 +837,10 @@ async fn main() -> Result<()> {
                 .context("register")?;
             println!("registered {username}");
             label_this_device(&mut client).await;
-            println!("Write these recovery words down. They are shown once:\n{phrase}");
+            println!(
+                "Write these recovery words down. They are shown once:\n{}",
+                *phrase
+            );
             save_state(&cli.state, client.state.as_ref().unwrap())?;
         }
         Command::Login {} => {
@@ -936,7 +939,7 @@ async fn main() -> Result<()> {
                 "\nRecovery rotated the vault key, so the phrase you just used no longer \
                  works.\nWrite these words down. They are shown once:"
             );
-            println!("{new_phrase}");
+            println!("{}", *new_phrase);
         }
         Command::Phrase {} => {
             let state = load_state(&cli.state)?;
@@ -955,7 +958,7 @@ async fn main() -> Result<()> {
                 "The vault key was rotated and your previous recovery phrase no longer \
                  works.\nWrite these words down. They are shown once:"
             );
-            println!("{new_phrase}");
+            println!("{}", *new_phrase);
             report_upgraded(&client);
         }
         Command::Export { out } => {

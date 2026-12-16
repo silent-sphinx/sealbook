@@ -4,6 +4,7 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use sealbook_crypto::{
     key_rotation_transcript, key_wraps_digest, rotated_objects_digest, rotation_phrase_payload,
@@ -81,7 +82,10 @@ impl SealbookClient {
     ///
     /// Returns the replacement recovery phrase, which the user must write down: a
     /// rotation cannot re-wrap for the old phrase, because no client holds it.
-    pub async fn revoke_device(&mut self, device_id: Uuid) -> Result<String, ClientError> {
+    pub async fn revoke_device(
+        &mut self,
+        device_id: Uuid,
+    ) -> Result<Zeroizing<String>, ClientError> {
         self.revoke_devices(&[device_id], &mut |_| Ok(())).await
     }
 
@@ -90,7 +94,7 @@ impl SealbookClient {
         &mut self,
         device_ids: &[Uuid],
         confirm: &mut dyn FnMut(&str) -> Result<(), ClientError>,
-    ) -> Result<String, ClientError> {
+    ) -> Result<Zeroizing<String>, ClientError> {
         let mut sorted = device_ids.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
@@ -105,7 +109,7 @@ impl SealbookClient {
     /// Replacing the phrase without rotating would leave anyone who has ever seen
     /// the old phrase able to decrypt: the wrap they captured still opens the same
     /// key. This is also why a completed recovery rotates.
-    pub async fn change_phrase(&mut self) -> Result<String, ClientError> {
+    pub async fn change_phrase(&mut self) -> Result<Zeroizing<String>, ClientError> {
         self.rotate(&[]).await
     }
 
@@ -118,7 +122,10 @@ impl SealbookClient {
     ///
     /// `revoke_device_ids` must be strictly ascending: the signed transcript
     /// hashes the list as sent and the server refuses any other order.
-    pub async fn rotate(&mut self, revoke_device_ids: &[Uuid]) -> Result<String, ClientError> {
+    pub async fn rotate(
+        &mut self,
+        revoke_device_ids: &[Uuid],
+    ) -> Result<Zeroizing<String>, ClientError> {
         self.rotate_confirmed(revoke_device_ids, &mut |_| Ok(()))
             .await
     }
@@ -131,7 +138,7 @@ impl SealbookClient {
         &mut self,
         revoke_device_ids: &[Uuid],
         confirm: &mut dyn FnMut(&str) -> Result<(), ClientError>,
-    ) -> Result<String, ClientError> {
+    ) -> Result<Zeroizing<String>, ClientError> {
         self.rotate_gated(revoke_device_ids, async |phrase: &str| confirm(phrase))
             .await
     }
@@ -143,7 +150,7 @@ impl SealbookClient {
         &mut self,
         revoke_device_ids: &[Uuid],
         confirm: impl AsyncFnOnce(&str) -> Result<(), ClientError>,
-    ) -> Result<String, ClientError> {
+    ) -> Result<Zeroizing<String>, ClientError> {
         let (server, username, collection_id, self_device_id, token, secrets) = {
             let state = self.state.as_ref().ok_or(ClientError::NoState)?;
             (
@@ -205,6 +212,7 @@ impl SealbookClient {
             &recipients,
             &username,
         )?;
+        let phrase = Zeroizing::new(phrase);
 
         let new_ck_b64 = URL_SAFE_NO_PAD.encode(new_ck.as_bytes());
         let mut objects = Vec::with_capacity(plan.reseal.len());

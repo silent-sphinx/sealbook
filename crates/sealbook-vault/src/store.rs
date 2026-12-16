@@ -41,6 +41,9 @@ pub const OUTBOX_RECORD: &str = "outbox.sbx";
 pub const DRAFTS_RECORD: &str = "drafts.sbx";
 /// Edits made while a rotation, revoke or phrase change holds the outbox back.
 pub const OUTBOX_LOCKED_RECORD: &str = "outbox-locked.sbx";
+/// The server certificate a person chose to trust, as DER. Sealed so that
+/// nothing without the password can swap it for another.
+pub const PIN_RECORD: &str = "pin.sbx";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {

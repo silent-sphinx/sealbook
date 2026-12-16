@@ -11,6 +11,8 @@ axum.workspace = true
 axum-server.workspace = true
 base64.workspace = true
 hex.workspace = true
+http-body.workspace = true
+hyper-util.workspace = true
 rand.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
@@ -34,7 +36,6 @@ rustix.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
-http-body.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 sealbook-client = { path = "../sealbook-client" }
