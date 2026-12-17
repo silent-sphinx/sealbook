@@ -22,7 +22,7 @@ rust-version = "1.88"
 
 [workspace.dependencies]
 anyhow = "1"
-argon2 = "0.5"
+argon2 = "0.6"
 axum = "0.8"
 base64 = "0.22"
 chacha20poly1305 = "0.10"
