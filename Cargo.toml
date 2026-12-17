@@ -60,7 +60,7 @@ rustls-pki-types = "1"
 # statvfs, O_NOFOLLOW and the effective uid for the attachment blob store.
 rustix = { version = "1", features = ["fs", "process"] }
 axum-server = { version = "0.9", features = ["tls-rustls-no-provider"] }
-rcgen = "0.13"
+rcgen = "0.14"
 time = { version = "0.3", default-features = false, features = ["std", "formatting", "parsing"] }
 webpki-roots = "1"
 tower = { version = "0.5", features = ["util"] }
