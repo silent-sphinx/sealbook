@@ -444,16 +444,19 @@ mod tests {
     /// A CA and a leaf it issued for `sealbook.test`, standing in for a public
     /// authority, a device store entry, or a certificate a person chose.
     fn issued_leaf() -> (CertificateDer<'static>, CertificateDer<'static>) {
-        use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair, PKCS_ECDSA_P256_SHA256};
+        use rcgen::{
+            BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, PKCS_ECDSA_P256_SHA256,
+        };
 
         let ca_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("ca key");
         let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("ca params");
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         let ca = ca_params.self_signed(&ca_key).expect("ca");
+        let issuer = Issuer::new(ca_params, ca_key);
         let leaf_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("leaf key");
         let leaf = CertificateParams::new(vec!["sealbook.test".to_string()])
             .expect("leaf params")
-            .signed_by(&leaf_key, &ca, &ca_key)
+            .signed_by(&leaf_key, &issuer)
             .expect("leaf");
         (ca.der().clone(), leaf.der().clone())
     }
