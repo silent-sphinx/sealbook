@@ -7916,29 +7916,41 @@ async fn attachment_quota_is_enforced_and_freed_on_delete() {
 }
 
 /// Every attachment file in the blob store beside `dir`'s database, by name.
+///
+/// A file or directory that disappears between being listed and being read is
+/// left out: a test may walk the store while the server is still removing a
+/// chunk whose sender hung up.
 fn blob_files(dir: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
-    fn walk(dir: &std::path::Path, into: &mut BTreeMap<String, Vec<u8>>, missing_ok: bool) {
+    fn gone(error: &std::io::Error) -> bool {
+        error.kind() == std::io::ErrorKind::NotFound
+    }
+    fn walk(dir: &std::path::Path, into: &mut BTreeMap<String, Vec<u8>>) {
         let entries = match std::fs::read_dir(dir) {
             Ok(entries) => entries,
-            Err(error) if missing_ok && error.kind() == std::io::ErrorKind::NotFound => {
-                return;
-            }
+            Err(error) if gone(&error) => return,
             Err(error) => panic!("reading {}: {error}", dir.display()),
         };
         for entry in entries {
             let entry = entry.unwrap();
-            if entry.file_type().unwrap().is_dir() {
-                walk(&entry.path(), into, false);
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(error) if gone(&error) => continue,
+                Err(error) => panic!("reading {}: {error}", entry.path().display()),
+            };
+            if file_type.is_dir() {
+                walk(&entry.path(), into);
             } else if entry.file_name() != "store-id" {
-                into.insert(
-                    entry.file_name().into_string().unwrap(),
-                    std::fs::read(entry.path()).unwrap(),
-                );
+                let bytes = match std::fs::read(entry.path()) {
+                    Ok(bytes) => bytes,
+                    Err(error) if gone(&error) => continue,
+                    Err(error) => panic!("reading {}: {error}", entry.path().display()),
+                };
+                into.insert(entry.file_name().into_string().unwrap(), bytes);
             }
         }
     }
     let mut files = BTreeMap::new();
-    walk(&dir.join("blobs"), &mut files, true);
+    walk(&dir.join("blobs"), &mut files);
     files
 }
 
