@@ -4,14 +4,27 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: dco-${{ github.ref }}
+  cancel-in-progress: true
+
 # Every commit in a pull request carries a `Signed-off-by` line, which is how a
 # contributor certifies the Developer Certificate of Origin. See CONTRIBUTING.md.
 jobs:
   sign-off:
+    # Dependabot cannot sign off. The PR author is checked rather than the actor,
+    # so the exemption survives a maintainer pushing a rebase onto its branch.
+    # A skipped job still satisfies a required check.
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           # The merge commit GitHub synthesises carries no sign-off of its own,
           # so the branch's own commits are what gets read. The whole history is
           # needed to walk from the base to the head.
