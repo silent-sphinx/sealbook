@@ -25,7 +25,7 @@ anyhow = "1"
 argon2 = "0.5"
 axum = "0.8"
 base64 = "0.22"
-chacha20poly1305 = "0.10"
+chacha20poly1305 = "0.11"
 clap = { version = "4", features = ["derive"] }
 curve25519-dalek = "4.1"
 ed25519-dalek = { version = "2", features = ["rand_core", "zeroize"] }
