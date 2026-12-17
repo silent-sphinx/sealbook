@@ -19,7 +19,7 @@ concurrency:
 # Actions are pinned to a commit, as in release.yml.
 
 env:
-  RUSTUP_TOOLCHAIN: "1.100.0"
+  RUSTUP_TOOLCHAIN: "1.100.1"
   CARGO_TERM_COLOR: always
 
 jobs:
