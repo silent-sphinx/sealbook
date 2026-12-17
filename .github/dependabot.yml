@@ -14,6 +14,27 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 10
+    # One PR a week for the routine bumps, so each does not run CI on its own.
+    # Major versions still arrive one PR each, since they may need code changes.
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+    ignore:
+      # Pinned exactly in Cargo.toml: stored keys depend on their encodings, so
+      # they move only deliberately, with the known-answer tests re-run.
+      # cargo audit still reports any advisory against them.
+      - dependency-name: hpke
+      - dependency-name: ml-dsa
+      - dependency-name: ml-kem
+      - dependency-name: x-wing
+      # These move together with opaque-ke 5 and curve25519-dalek 5, which needs
+      # a migration for every client and the server.
+      - dependency-name: argon2
+        versions: [">=0.6"]
+      - dependency-name: ed25519-dalek
+        versions: [">=3"]
+      - dependency-name: rand
+        versions: [">=0.9"]
 
   - package-ecosystem: docker
     directory: /
