@@ -15,10 +15,9 @@ members = [
 edition = "2021"
 license = "Apache-2.0"
 version = "3.0.0"
-# `as_chunks` in sealbook-crypto, and the highest `rust-version` in the server's
-# and CLI's dependency graphs, are both 1.88. Crates that need more
-# (sealbook-vault, sealbook-android) declare their own.
-rust-version = "1.88"
+# The highest `rust-version` in the server's and CLI's dependency graphs (uuid).
+# Crates that need more (sealbook-android) declare their own.
+rust-version = "1.89"
 
 [workspace.dependencies]
 anyhow = "1"
