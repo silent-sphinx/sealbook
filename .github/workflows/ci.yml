@@ -17,7 +17,7 @@ concurrency:
 
 env:
   # Also the Dockerfile's builder image. Move both together.
-  RUSTUP_TOOLCHAIN: "1.100.0"
+  RUSTUP_TOOLCHAIN: "1.100.1"
   CARGO_TERM_COLOR: always
 
 jobs:
