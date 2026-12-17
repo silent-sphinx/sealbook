@@ -22,19 +22,38 @@ updates:
     ignore:
       # Pinned exactly in Cargo.toml: stored keys depend on their encodings, so
       # they move only deliberately, with the known-answer tests re-run.
-      # cargo audit still reports any advisory against them.
       - dependency-name: hpke
       - dependency-name: ml-dsa
       - dependency-name: ml-kem
       - dependency-name: x-wing
-      # These move together with opaque-ke 5 and curve25519-dalek 5, which needs
-      # a migration for every client and the server.
+      # The rest of the crypto stack moves to a new major version only as one
+      # planned migration (opaque-ke 5, curve25519-dalek 5 and the RustCrypto
+      # release that goes with them), never as separate routine bumps. Their
+      # minor and patch releases still arrive in the group above. For 0.x crates
+      # Dependabot counts a minor bump, such as 0.12 to 0.13, as major.
+      # cargo audit still reports any advisory against all of these.
       - dependency-name: argon2
-        versions: [">=0.6"]
+        update-types: ["version-update:semver-major"]
+      - dependency-name: chacha20poly1305
+        update-types: ["version-update:semver-major"]
+      - dependency-name: curve25519-dalek
+        update-types: ["version-update:semver-major"]
       - dependency-name: ed25519-dalek
-        versions: [">=3"]
+        update-types: ["version-update:semver-major"]
+      - dependency-name: hkdf
+        update-types: ["version-update:semver-major"]
+      - dependency-name: hmac
+        update-types: ["version-update:semver-major"]
+      - dependency-name: opaque-ke
+        update-types: ["version-update:semver-major"]
       - dependency-name: rand
-        versions: [">=0.9"]
+        update-types: ["version-update:semver-major"]
+      - dependency-name: sha2
+        update-types: ["version-update:semver-major"]
+      - dependency-name: subtle
+        update-types: ["version-update:semver-major"]
+      - dependency-name: zeroize
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: docker
     directory: /
