@@ -33,7 +33,7 @@ hex = "0.4"
 keyring = "3"
 hkdf = "0.12"
 jiff = "0.2"
-hmac = "0.12"
+hmac = "0.13"
 # Pinned exactly: stored device secrets and phrase-derived keys depend on these crates' encodings.
 # Bump deliberately and re-run the known answers in crates/sealbook-protocol/fixtures/crypto/.
 hpke = { version = "=0.14.1", default-features = false, features = ["x25519", "mlkem", "hkdfsha2", "getrandom", "chacha", "alloc"] }
