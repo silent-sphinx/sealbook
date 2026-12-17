@@ -1,4 +1,5 @@
-FROM rust:1-bookworm AS builder
+# The toolchain CI uses (RUSTUP_TOOLCHAIN in .github/workflows). Move both together.
+FROM rust:1.100.0-bookworm AS builder
 
 WORKDIR /src
 COPY . .
