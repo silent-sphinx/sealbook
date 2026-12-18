@@ -364,3 +364,87 @@ fn rules_that_cannot_be_kept_are_counted() {
     assert_eq!(ics_parse(&event("FREQ=HOURLY")).dropped_rules, 1);
     assert_eq!(ics_parse(&event("FREQ=DAILY")).dropped_rules, 0);
 }
+
+fn only_card(lines: &str) -> CoreContactDraft {
+    let mut cards = vcard_parse(&format!("BEGIN:VCARD\n{lines}\nEND:VCARD"), "book");
+    assert_eq!(cards.len(), 1);
+    cards.remove(0)
+}
+
+#[test]
+fn grouped_vcard_lines_are_kept_with_their_labels() {
+    let card = only_card(
+        "FN:Jane Doe\n\
+         item1.TEL:+441632960000\n\
+         item1.X-ABLabel:Cottage\n\
+         item2.X-ABLabel:_$!<Work>!$_\n\
+         item2.EMAIL;type=INTERNET:jane@example.com\n\
+         item3.ADR;type=HOME:;;1 High St;Leeds;;LS1;UK\n\
+         item3.X-ABADR:gb\n\
+         ITEM4.TEL;type=CELL:+447700900123\n\
+         item5.ADR;type=HOME:;;2 Low Rd;York;;YO1;UK\n\
+         item5.X-ABLabel:Parents",
+    );
+    let phones: Vec<_> = card
+        .phones
+        .iter()
+        .map(|p| (p.kind, p.label.as_deref(), p.value.as_str()))
+        .collect();
+    assert_eq!(
+        phones,
+        [
+            (CoreChannelKind::Custom, Some("Cottage"), "+441632960000"),
+            (CoreChannelKind::Mobile, None, "+447700900123"),
+        ]
+    );
+    assert_eq!(card.emails[0].kind, CoreChannelKind::Work);
+    assert_eq!(card.emails[0].value, "jane@example.com");
+    assert_eq!(card.addresses[0].kind, CoreChannelKind::Home);
+    assert_eq!(card.addresses[0].street1.as_deref(), Some("1 High St"));
+    assert_eq!(card.addresses[1].kind, CoreChannelKind::Custom);
+    assert_eq!(card.addresses[1].label.as_deref(), Some("Parents"));
+}
+
+#[test]
+fn a_preferred_channel_keeps_its_kind() {
+    let card = only_card(
+        "FN:Jane\n\
+         EMAIL;type=INTERNET;type=HOME;type=pref:jane@example.com\n\
+         TEL;type=WORK;type=VOICE;type=pref:+441632960000\n\
+         TEL;type=HOME;type=FAX:+441632960001",
+    );
+    assert_eq!(card.emails[0].kind, CoreChannelKind::Home);
+    assert_eq!(card.phones[0].kind, CoreChannelKind::Work);
+    assert_eq!(card.phones[1].label.as_deref(), Some("fax"));
+}
+
+#[test]
+fn vcard_dates_without_a_year_share_one_spelling() {
+    for line in [
+        "BDAY:--1125",
+        "BDAY:--11-25",
+        "BDAY;X-APPLE-OMIT-YEAR=1604:1604-11-25",
+        "BDAY;VALUE=date;X-APPLE-OMIT-YEAR=1604:16041125",
+    ] {
+        let card = only_card(&format!("FN:Bo\n{line}"));
+        assert_eq!(card.dates[0].date, "--11-25", "{line}");
+    }
+    let card = only_card("FN:Bo\nBDAY;X-APPLE-OMIT-YEAR=1604:1990-11-25");
+    assert_eq!(card.dates[0].date, "1990-11-25");
+}
+
+#[test]
+fn apple_dates_are_read_by_their_label() {
+    let card = only_card(
+        "FN:Bo\n\
+         item1.X-ABDATE;type=pref:2016-06-04\n\
+         item1.X-ABLabel:_$!<Anniversary>!$_\n\
+         item2.X-ABDATE;X-APPLE-OMIT-YEAR=1604:1604-03-09\n\
+         item2.X-ABLabel:Name day",
+    );
+    assert_eq!(card.dates[0].kind, CoreContactDateKind::Anniversary);
+    assert_eq!(card.dates[0].date, "2016-06-04");
+    assert_eq!(card.dates[1].kind, CoreContactDateKind::Custom);
+    assert_eq!(card.dates[1].label.as_deref(), Some("Name day"));
+    assert_eq!(card.dates[1].date, "--03-09");
+}
