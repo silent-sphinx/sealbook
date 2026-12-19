@@ -24,7 +24,7 @@ pub struct CoreContactMatch {
     pub exact: bool,
 }
 
-fn phone_key(text: &str) -> Option<String> {
+pub(crate) fn phone_key(text: &str) -> Option<String> {
     let phone_like = text
         .chars()
         .all(|c| c.is_ascii_digit() || " +-().\u{a0}\u{202f}".contains(c));
@@ -40,7 +40,7 @@ fn phone_key(text: &str) -> Option<String> {
     Some(trimmed[start..].to_string())
 }
 
-fn email_key(text: &str) -> Option<String> {
+pub(crate) fn email_key(text: &str) -> Option<String> {
     let text = text.trim();
     text.split_once('@')
         .filter(|(local, domain)| !local.is_empty() && domain.contains('.'))

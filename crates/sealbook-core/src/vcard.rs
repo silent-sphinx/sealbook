@@ -5,6 +5,8 @@
 //! lenient: a line it does not know is skipped, a card with no usable name is
 //! dropped, and a damaged profile line loses the profile and not the card.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::contact_profile::{profile_parse, profile_write};
@@ -14,6 +16,8 @@ use crate::contacts::{
 };
 
 struct Prop {
+    /// The `item1` of `item1.TEL`, which ties a line to its `X-ABLabel`.
+    group: Option<String>,
     name: String,
     /// In the order first seen; a repeated key keeps its place and takes the later value.
     params: Vec<(String, String)>,
@@ -80,13 +84,59 @@ fn normalize_date(raw: &str) -> String {
     if clean.len() == 8 && clean.bytes().all(|b| b.is_ascii_digit()) {
         return format!("{}-{}-{}", &clean[..4], &clean[4..6], &clean[6..]);
     }
+    if let Some(rest) = clean.strip_prefix("--") {
+        if rest.len() == 4 && rest.bytes().all(|b| b.is_ascii_digit()) {
+            return format!("--{}-{}", &rest[..2], &rest[2..]);
+        }
+    }
     clean.to_string()
+}
+
+/// A date line's value. Apple writes a date with no year under a stand-in year,
+/// which the parameter names.
+fn date_of(prop: &Prop) -> String {
+    let date = normalize_date(&unescape(&prop.value));
+    prop.param("X-APPLE-OMIT-YEAR")
+        .and_then(|year| date.strip_prefix(year))
+        .filter(|rest| rest.starts_with('-'))
+        .map(|rest| format!("-{rest}"))
+        .unwrap_or(date)
+}
+
+/// The labels of a card's grouped lines, by group. Apple wraps its stock ones,
+/// as in `_$!<Work>!$_`.
+fn group_labels(props: &[Prop]) -> HashMap<&str, String> {
+    props
+        .iter()
+        .filter(|prop| prop.name == "X-ABLABEL")
+        .filter_map(|prop| {
+            let text = unescape(&prop.value);
+            let label = text
+                .strip_prefix("_$!<")
+                .and_then(|rest| rest.strip_suffix(">!$_"))
+                .unwrap_or(&text);
+            Some((prop.group.as_deref()?, some(trim(label))?))
+        })
+        .collect()
+}
+
+fn labelled_kind(label: &str) -> (CoreChannelKind, Option<String>) {
+    match label.to_lowercase().as_str() {
+        "work" => (CoreChannelKind::Work, None),
+        "home" => (CoreChannelKind::Home, None),
+        "mobile" => (CoreChannelKind::Mobile, None),
+        _ => (CoreChannelKind::Custom, Some(label.to_string())),
+    }
 }
 
 fn parse_line(raw: &str) -> Option<Prop> {
     let (left, value) = raw.split_once(':')?;
     let mut parts = left.split(';');
     let name = trim(parts.next().unwrap_or("")).to_uppercase();
+    let (group, name) = match name.split_once('.') {
+        Some((group, name)) => (Some(group.to_string()), name.to_string()),
+        None => (None, name),
+    };
     let mut params: Vec<(String, String)> = Vec::new();
     for part in parts {
         let part = trim(part);
@@ -97,12 +147,22 @@ fn parse_line(raw: &str) -> Option<Prop> {
             Some((key, value)) => (trim(key).to_uppercase(), trim(value).to_string()),
             None => (part.to_uppercase(), "true".to_string()),
         };
+        // These say nothing about whose channel it is, and would replace a
+        // `TYPE=HOME` before them.
+        if key == "TYPE"
+            && ["pref", "voice", "internet"]
+                .iter()
+                .any(|word| value.eq_ignore_ascii_case(word))
+        {
+            continue;
+        }
         match params.iter_mut().find(|(name, _)| *name == key) {
             Some(slot) => slot.1 = value,
             None => params.push((key, value)),
         }
     }
     Some(Prop {
+        group,
         name,
         params,
         value: value.to_string(),
@@ -242,7 +302,10 @@ fn build(props: &[Prop], book: &str) -> Option<CoreContactDraft> {
     let mut organization = String::new();
     let mut title = String::new();
 
+    let labels = group_labels(props);
+
     for prop in props {
+        let group_label = prop.group.as_deref().and_then(|group| labels.get(group));
         match prop.name.as_str() {
             "FN" => full = unescape(&prop.value),
             "N" => {
@@ -262,7 +325,9 @@ fn build(props: &[Prop], book: &str) -> Option<CoreContactDraft> {
                     .or_else(|| prop.params.first().map(|(key, _)| key.as_str()))
                     .unwrap_or("")
                     .to_lowercase();
-                let (kind, label) = if kind.contains("work") {
+                let (kind, label) = if let Some(label) = group_label {
+                    labelled_kind(label)
+                } else if kind.contains("work") {
                     (CoreChannelKind::Work, None)
                 } else if kind.contains("home") || kind.is_empty() {
                     (CoreChannelKind::Home, None)
@@ -286,7 +351,9 @@ fn build(props: &[Prop], book: &str) -> Option<CoreContactDraft> {
                         .join(","),
                 }
                 .to_lowercase();
-                let (kind, label) = if kind.contains("cell") || kind.contains("mobile") {
+                let (kind, label) = if let Some(label) = group_label {
+                    labelled_kind(label)
+                } else if kind.contains("cell") || kind.contains("mobile") {
                     (CoreChannelKind::Mobile, None)
                 } else if kind.contains("work") {
                     (CoreChannelKind::Work, None)
@@ -300,7 +367,7 @@ fn build(props: &[Prop], book: &str) -> Option<CoreContactDraft> {
                 phones.push(channel(kind, label, value));
             }
             "BDAY" | "ANNIVERSARY" | "X-ANNIVERSARY" => {
-                let date = normalize_date(&unescape(&prop.value));
+                let date = date_of(prop);
                 if !date.is_empty() {
                     let kind = if prop.name == "BDAY" {
                         CoreContactDateKind::Birthday
@@ -316,7 +383,7 @@ fn build(props: &[Prop], book: &str) -> Option<CoreContactDraft> {
                 }
             }
             "X-DATE" => {
-                let date = normalize_date(&unescape(&prop.value));
+                let date = date_of(prop);
                 if !date.is_empty() {
                     let label = prop
                         .param("LABEL")
@@ -325,6 +392,23 @@ fn build(props: &[Prop], book: &str) -> Option<CoreContactDraft> {
                     dates.push(CoreContactDate {
                         kind: CoreContactDateKind::Custom,
                         label: some(&unescape(label)),
+                        date,
+                        extra: None,
+                    });
+                }
+            }
+            "X-ABDATE" => {
+                let date = date_of(prop);
+                if !date.is_empty() {
+                    let label = group_label.map_or("Event", String::as_str);
+                    let (kind, label) = if label.eq_ignore_ascii_case("anniversary") {
+                        (CoreContactDateKind::Anniversary, None)
+                    } else {
+                        (CoreContactDateKind::Custom, Some(label.to_string()))
+                    };
+                    dates.push(CoreContactDate {
+                        kind,
+                        label,
                         date,
                         extra: None,
                     });
@@ -370,7 +454,9 @@ fn build(props: &[Prop], book: &str) -> Option<CoreContactDraft> {
                     .or_else(|| prop.params.first().map(|(key, _)| key.as_str()))
                     .unwrap_or("")
                     .to_lowercase();
-                let (kind, label) = if kind.contains("work") {
+                let (kind, label) = if let Some(label) = group_label {
+                    labelled_kind(label)
+                } else if kind.contains("work") {
                     (CoreChannelKind::Work, None)
                 } else if kind.contains("home") || kind.is_empty() || kind == "postal" {
                     (CoreChannelKind::Home, None)
