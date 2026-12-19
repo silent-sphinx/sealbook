@@ -63,7 +63,7 @@ struct Common {
     name: bool,
 }
 
-fn considered(contact: &CoreContact) -> bool {
+pub(crate) fn considered(contact: &CoreContact) -> bool {
     contact.readable && !contact.archived && contact.trashed_at.is_none()
 }
 

@@ -29,6 +29,7 @@ mod calendars;
 mod chat_archive;
 mod chat_import;
 mod chat_thread;
+mod contact_dates;
 mod contact_json;
 mod contact_match;
 mod contact_merge;
@@ -172,6 +173,7 @@ pub use chat_thread::{
     chat_hide_repeats, chat_people_matches, chat_seq_source, chat_thread_messages, chat_threads,
     CoreChatThread,
 };
+pub use contact_dates::{contact_dates_between, CoreContactDateOccurrence};
 pub use contact_match::{chat_contact_matches, CoreContactMatch};
 pub use contact_merge::{
     chat_repoint, contact_duplicates, contact_import_matches, contact_merge, contact_repoint,
