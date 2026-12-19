@@ -1477,6 +1477,64 @@
           }
         ]
       }
+    },
+    {
+      "case": "a create deleted in flight is queued as a delete of what the server now holds",
+      "current": {
+        "version": 1,
+        "writes": [],
+        "failed": []
+      },
+      "planned": {
+        "version": 1,
+        "writes": [
+          {
+            "id": "0a6f4c1e-1b2c-4d3e-8f40-000000000003",
+            "content_type": "application/sealbook.note+json",
+            "tombstone": false,
+            "payload": "{\"@type\":\"Note\",\"body\":\"\",\"createdAt\":\"2026-11-01T08:00:00.000Z\",\"notebookId\":\"0a6f4c1e-1b2c-4d3e-8f40-000000000010\",\"title\":\"New\",\"updatedAt\":\"2026-11-01T08:00:00.000Z\",\"version\":\"1.0\"}",
+            "queued_at": "2026-11-03T09:00:00.000Z"
+          }
+        ],
+        "failed": []
+      },
+      "vault": {
+        "version": 1,
+        "latest_revision": 9,
+        "key_epoch": 1,
+        "objects": [
+          {
+            "id": "0a6f4c1e-1b2c-4d3e-8f40-000000000003",
+            "content_type": "application/sealbook.note+json",
+            "revision": 9,
+            "tombstone": false,
+            "payload": "{\"@type\":\"Note\",\"body\":\"\",\"createdAt\":\"2026-11-01T08:00:00.000Z\",\"notebookId\":\"0a6f4c1e-1b2c-4d3e-8f40-000000000010\",\"title\":\"New\",\"updatedAt\":\"2026-11-01T08:00:00.000Z\",\"version\":\"1.0\"}"
+          }
+        ]
+      },
+      "ids": [
+        "0a6f4c1e-1b2c-4d3e-8f40-000000000003"
+      ],
+      "outbox": {
+        "version": 1,
+        "writes": [
+          {
+            "id": "0a6f4c1e-1b2c-4d3e-8f40-000000000003",
+            "content_type": "application/sealbook.note+json",
+            "tombstone": true,
+            "payload": "",
+            "base": {
+              "id": "0a6f4c1e-1b2c-4d3e-8f40-000000000003",
+              "content_type": "application/sealbook.note+json",
+              "revision": 9,
+              "tombstone": false,
+              "payload": "{\"@type\":\"Note\",\"body\":\"\",\"createdAt\":\"2026-11-01T08:00:00.000Z\",\"notebookId\":\"0a6f4c1e-1b2c-4d3e-8f40-000000000010\",\"title\":\"New\",\"updatedAt\":\"2026-11-01T08:00:00.000Z\",\"version\":\"1.0\"}"
+            },
+            "queued_at": "2026-11-03T09:00:00.000Z"
+          }
+        ],
+        "failed": []
+      }
     }
   ],
   "batch": [

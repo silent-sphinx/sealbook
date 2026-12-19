@@ -485,9 +485,19 @@ fn settle_inputs() -> Vec<(String, Outbox, Outbox, LocalVault, Vec<String>)> {
                 });
                 other
             },
-            planned,
+            planned.clone(),
             after_send,
             ids(&[NOTE_A, NOTE_C]),
+        ),
+        (
+            "a create deleted in flight is queued as a delete of what the server now holds".into(),
+            outbox_of(Vec::new()),
+            outbox_of(vec![planned.writes[1].clone()]),
+            vault(
+                9,
+                vec![object(NOTE_C, NOTE_CONTENT_TYPE, 9, &note("New", ""))],
+            ),
+            ids(&[NOTE_C]),
         ),
     ]
 }
@@ -702,6 +712,11 @@ fn the_settle_rules_hold_independent_of_the_fixture() {
     assert!(last.writes.is_empty());
     assert_eq!(last.failed.len(), 1);
     assert_eq!(last.failed[0].write.id, NOTE_B);
+
+    let deleted = result(7);
+    assert_eq!(deleted.writes.len(), 1);
+    assert!(deleted.writes[0].tombstone);
+    assert_eq!(deleted.writes[0].base.as_ref().unwrap().revision, 9);
 }
 
 #[test]

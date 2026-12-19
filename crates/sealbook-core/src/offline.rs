@@ -187,7 +187,8 @@ pub fn outbox_settle(outbox: &Outbox, ids: &[String]) -> Outbox {
 /// what was sent has been applied. An entry whose payload or delete flag still
 /// matches what was planned is done. One that differs is a newer edit: it stays
 /// queued, with a base that makes the next flush neither overwrite the server nor
-/// lose the edit.
+/// lose the edit. A create that is gone from `current` was deleted while in
+/// flight, and is queued as a delete.
 pub fn outbox_settle_sent(
     current: &Outbox,
     planned: &Outbox,
@@ -214,7 +215,27 @@ pub fn outbox_settle_sent(
             write.base = rebased(was, vault);
         }
     }
-    outbox_settle(&next, &done)
+    let mut next = outbox_settle(&next, &done);
+    // `outbox_push` takes a create and its delete out together, but a create
+    // already in flight reached the server, so the delete has to follow it.
+    for was in &planned.writes {
+        let cancelled = was.base.is_none()
+            && !was.tombstone
+            && ids.contains(&was.id)
+            && !current.writes.iter().any(|write| write.id == was.id);
+        if !cancelled {
+            continue;
+        }
+        if let Some(base) = rebased(was, vault) {
+            next.writes.push(PendingWrite {
+                tombstone: true,
+                payload: String::new(),
+                base: Some(base),
+                ..was.clone()
+            });
+        }
+    }
+    next
 }
 
 /// The base for an edit made on top of `was` while `was` was in flight.
@@ -510,5 +531,20 @@ mod tests {
         let plan = flush_plan(&outbox, &vault, "2026-11-27", &key);
         assert!(plan.writes.is_empty());
         assert_eq!(plan.dropped.len(), 1);
+    }
+
+    #[test]
+    fn a_create_deleted_while_it_is_sent_is_deleted_from_the_server_next() {
+        let outbox = outbox_push(&Outbox::default(), write("a", &note("New", ""), None));
+        let mut delete = write("a", "", None);
+        delete.tombstone = true;
+        let (outbox, vault) = flush_while_editing(&outbox, &LocalVault::default(), delete);
+
+        assert!(local_view(&vault, &outbox).is_empty());
+        let key = CollectionKey::from_bytes([7; 32]);
+        let plan = flush_plan(&outbox, &vault, "2026-11-27", &key);
+        assert_eq!(plan.writes.len(), 1);
+        assert!(plan.writes[0].tombstone);
+        assert_eq!(plan.writes[0].expect_revision, Some(1));
     }
 }
