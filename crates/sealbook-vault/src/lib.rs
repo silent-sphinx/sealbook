@@ -19,6 +19,7 @@ pub mod attachment_sweep;
 pub mod attachments;
 pub mod calendar;
 pub mod chats;
+pub mod contact_merge;
 pub mod edits;
 pub mod model;
 pub mod store;

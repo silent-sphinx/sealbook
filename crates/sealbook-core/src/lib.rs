@@ -31,6 +31,7 @@ mod chat_import;
 mod chat_thread;
 mod contact_json;
 mod contact_match;
+mod contact_merge;
 mod contact_profile;
 mod contact_search;
 mod contacts;
@@ -172,6 +173,10 @@ pub use chat_thread::{
     CoreChatThread,
 };
 pub use contact_match::{chat_contact_matches, CoreContactMatch};
+pub use contact_merge::{
+    chat_repoint, contact_duplicates, contact_import_matches, contact_merge, contact_repoint,
+    relink_payload, CoreDuplicatePair, CoreDuplicateStrength,
+};
 pub use contact_profile::{
     profile_parse, profile_write, CoreContactProfile, CoreFoodPolarity, CoreProfileCareer,
     CoreProfileCustom, CoreProfileFood, CoreProfileLifeEvent, CoreProfilePerson, CoreProfilePet,
