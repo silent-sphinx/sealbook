@@ -1,71 +1,21 @@
-//! Keeping two files, or two folders, in one drive folder from sharing a name.
-//!
-//! Nothing is ever replaced: whatever arrives second gets a number, as a
-//! download does on disk. Files and folders are told apart, so a file can share
-//! a name with a folder.
+//! Keeping two files, or two folders, in one drive folder from sharing a name,
+//! for writes about to be made. The rules are `sealbook-core`'s.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use sealbook_core::{drive_file_parse, drive_folder_parse, CoreError, PendingWrite};
+use sealbook_core::{
+    drive_file_parse, drive_folder_parse, drive_give_back, drive_keep_apart, CoreDriveName,
+    CoreError, PendingWrite,
+};
 use sealbook_protocol::{DRIVE_FILE_CONTENT_TYPE, DRIVE_FOLDER_CONTENT_TYPE};
 
 use crate::{trash, EditContext};
 
-/// An item that was given another name because its own was taken.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Renamed {
-    pub id: String,
-    pub from: String,
-    pub to: String,
-}
+pub use sealbook_core::CoreDriveRename as Renamed;
 
-/// `name` in two, at the dot that starts its extension. The second half is
-/// empty when there is none.
-fn split_extension(name: &str) -> (&str, &str) {
-    match name.rfind('.').filter(|dot| *dot > 0) {
-        Some(dot) => name.split_at(dot),
-        None => (name, ""),
-    }
-}
-
-/// A file's `name`, or `name (2)`, `name (3)` and so on when that is taken.
-pub(crate) fn free_file_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
-    let (stem, extension) = split_extension(name);
-    free(name, stem, extension, taken)
-}
-
-fn free(name: &str, stem: &str, extension: &str, taken: impl Fn(&str) -> bool) -> String {
-    if !taken(name) {
-        return name.to_string();
-    }
-    (2..)
-        .map(|n| format!("{stem} ({n}){extension}"))
-        .find(|candidate| !taken(candidate))
-        .expect("an unused name")
-}
-
-/// Whether `candidate` is what `name` becomes when it is taken.
-pub(crate) fn is_numbered(candidate: &str, name: &str) -> bool {
-    let (stem, extension) = split_extension(name);
-    candidate
-        .strip_prefix(stem)
-        .and_then(|rest| rest.strip_suffix(extension))
-        .and_then(|rest| rest.strip_prefix(" (")?.strip_suffix(')'))
-        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-}
-
-struct Placed {
-    name: String,
-    folder: Option<String>,
-    is_folder: bool,
-}
-
-/// What a write puts in the drive, or `None` when it is not a live drive item.
-fn placed(write: &PendingWrite) -> Option<Placed> {
-    if write.tombstone {
-        return None;
-    }
-    let (name, folder, is_folder, trashed) = match write.content_type.as_str() {
+/// What a write puts in the drive, or `None` when it is not of a drive item.
+fn placed(write: &PendingWrite) -> Option<CoreDriveName> {
+    let (name, folder_id, is_folder, trashed) = match write.content_type.as_str() {
         DRIVE_FILE_CONTENT_TYPE => {
             let file = drive_file_parse(&write.id, &write.payload);
             (file.name, Some(file.folder_id), false, file.trashed_at)
@@ -76,10 +26,12 @@ fn placed(write: &PendingWrite) -> Option<Placed> {
         }
         _ => return None,
     };
-    trashed.is_none().then_some(Placed {
+    Some(CoreDriveName {
+        id: write.id.clone(),
         name,
-        folder,
+        folder_id,
         is_folder,
+        hidden: write.tombstone || trashed.is_some(),
     })
 }
 
@@ -100,91 +52,64 @@ fn named(
     }
 }
 
-/// `writes` with the names [`keep_apart`] took away given back, leaving alone
-/// any item renamed since. The old names can be taken by now, so the result
-/// needs keeping apart too.
-pub fn give_back(
+/// `writes` under the names `renames` gives them.
+fn renamed(
     ctx: &EditContext<'_>,
     mut writes: Vec<PendingWrite>,
-    renamed: &[Renamed],
+    renames: &[Renamed],
 ) -> Result<Vec<PendingWrite>, CoreError> {
+    let names: HashMap<&str, &str> = renames
+        .iter()
+        .map(|each| (each.id.as_str(), each.to.as_str()))
+        .collect();
     for write in &mut writes {
-        let Some(each) = renamed.iter().find(|each| each.id == write.id) else {
-            continue;
-        };
-        if placed(write).is_some_and(|item| item.name == each.to) {
-            *write = named(ctx, write, &each.from)?;
+        if let Some(name) = names.get(write.id.as_str()) {
+            *write = named(ctx, write, name)?;
         }
     }
     Ok(writes)
 }
 
+/// `writes` with the names [`keep_apart`] took away given back: see
+/// [`drive_give_back`].
+pub fn give_back(
+    ctx: &EditContext<'_>,
+    writes: Vec<PendingWrite>,
+    taken_away: &[Renamed],
+) -> Result<Vec<PendingWrite>, CoreError> {
+    let items: Vec<CoreDriveName> = writes.iter().filter_map(placed).collect();
+    let renames = drive_give_back(&items, taken_away);
+    renamed(ctx, writes, &renames)
+}
+
 /// `writes` with a new name for each drive item whose own is taken where it is
-/// going, by something there already or by an earlier one of `writes`.
+/// going: see [`drive_keep_apart`].
 pub fn keep_apart(
     ctx: &EditContext<'_>,
-    mut writes: Vec<PendingWrite>,
+    writes: Vec<PendingWrite>,
 ) -> Result<(Vec<PendingWrite>, Vec<Renamed>), CoreError> {
-    let arriving: Vec<Option<Placed>> = writes.iter().map(placed).collect();
-    let written: HashSet<String> = writes.iter().map(|write| write.id.clone()).collect();
-    // A folder made by these same writes is not in the model yet.
-    let shown_in = |folder: Option<&str>| match folder {
-        Some(id) if written.contains(id) => id.to_string(),
-        id => ctx.model.drive_container(id.unwrap_or_default()),
-    };
-    let mut taken: HashMap<(bool, String), HashSet<String>> = arriving
-        .iter()
-        .flatten()
-        .map(|item| {
-            let place = (item.is_folder, shown_in(item.folder.as_deref()));
-            (place, HashSet::new())
-        })
-        .collect();
-    if taken.is_empty() {
+    let arriving: Vec<CoreDriveName> = writes.iter().filter_map(placed).collect();
+    if arriving.iter().all(|item| item.hidden) {
         return Ok((writes, Vec::new()));
     }
-
     let hidden = trash::hidden(ctx.model);
-    let files = ctx
-        .model
-        .drive_files()
-        .map(|file| (&file.id, &file.name, Some(file.folder_id.as_str()), false));
-    let folders = ctx
-        .model
-        .drive_folders()
-        .map(|folder| (&folder.id, &folder.name, folder.parent_id.as_deref(), true));
-    for (id, name, folder, is_folder) in files.chain(folders) {
-        if written.contains(id) || hidden.contains(id) {
-            continue;
-        }
-        if let Some(names) = taken.get_mut(&(is_folder, shown_in(folder))) {
-            names.insert(name.clone());
-        }
-    }
-
-    let mut renamed = Vec::new();
-    for (write, item) in writes.iter_mut().zip(arriving) {
-        let Some(item) = item else { continue };
-        let names = taken
-            .entry((item.is_folder, shown_in(item.folder.as_deref())))
-            .or_default();
-        let name = if item.is_folder {
-            free(&item.name, &item.name, "", |name| names.contains(name))
-        } else {
-            free_file_name(&item.name, |name| names.contains(name))
-        };
-        names.insert(name.clone());
-        if name == item.name {
-            continue;
-        }
-        *write = named(ctx, write, &name)?;
-        renamed.push(Renamed {
-            id: write.id.clone(),
-            from: item.name,
-            to: name,
-        });
-    }
-    Ok((writes, renamed))
+    let files = ctx.model.drive_files().map(|file| CoreDriveName {
+        id: file.id.clone(),
+        name: file.name.clone(),
+        folder_id: Some(file.folder_id.clone()),
+        is_folder: false,
+        hidden: hidden.contains(&file.id),
+    });
+    let folders = ctx.model.drive_folders().map(|folder| CoreDriveName {
+        id: folder.id.clone(),
+        name: folder.name.clone(),
+        folder_id: folder.parent_id.clone(),
+        is_folder: true,
+        hidden: hidden.contains(&folder.id),
+    });
+    let drive: Vec<CoreDriveName> = files.chain(folders).collect();
+    let renames = drive_keep_apart(&drive, &arriving);
+    Ok((renamed(ctx, writes, &renames)?, renames))
 }
 
 #[cfg(test)]
@@ -340,20 +265,5 @@ mod tests {
         };
         let there = |ctx: &EditContext<'_>| vec![file(ctx, ("top", "a", &root))];
         assert_eq!(names(there, arriving), ["New", "a", "a (2)"]);
-    }
-
-    #[test]
-    fn a_numbered_name_is_known_from_one_that_only_looks_alike() {
-        for (candidate, name, expected) in [
-            ("a (2).txt", "a.txt", true),
-            ("a (12)", "a", true),
-            ("a.txt", "a.txt", false),
-            ("a ().txt", "a.txt", false),
-            ("a (b).txt", "a.txt", false),
-            ("a (2).pdf", "a.txt", false),
-            ("ab (2).txt", "a.txt", false),
-        ] {
-            assert_eq!(is_numbered(candidate, name), expected, "{candidate}");
-        }
     }
 }

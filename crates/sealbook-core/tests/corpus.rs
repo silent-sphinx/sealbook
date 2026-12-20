@@ -175,6 +175,32 @@ fn call(op: &str, args: &[Value]) -> Value {
             &arg::<String>(args, 0),
             &arg::<String>(args, 1),
         ))),
+        "drive.keep_apart" => out::<_, String>(Ok(drive_keep_apart(
+            &arg::<Vec<CoreDriveName>>(args, 0),
+            &arg::<Vec<CoreDriveName>>(args, 1),
+        ))),
+        "drive.give_back" => out::<_, String>(Ok(drive_give_back(
+            &arg::<Vec<CoreDriveName>>(args, 0),
+            &arg::<Vec<CoreDriveRename>>(args, 1),
+        ))),
+        "file_name.free" => {
+            let taken = arg::<Vec<String>>(args, 1);
+            out::<_, String>(Ok(free_file_name(&arg::<String>(args, 0), |name| {
+                taken.iter().any(|each| each == name)
+            })))
+        }
+        "file_name.is_numbered" => out::<_, String>(Ok(is_numbered_file_name(
+            &arg::<String>(args, 0),
+            &arg::<String>(args, 1),
+        ))),
+        "file_name.safe" => out::<_, String>(Ok(safe_file_name(&arg::<String>(args, 0)))),
+        "file_name.kind" => out::<_, String>(Ok(file_kind_label(&arg::<String>(args, 0)))),
+        "file_name.runs_programs" => {
+            out::<_, String>(Ok(file_runs_programs(&arg::<String>(args, 0))))
+        }
+        "file_name.opens_as_program" => {
+            out::<_, String>(Ok(file_opens_as_program(&arg::<String>(args, 0))))
+        }
         "chat_conversation.write" => out(chat_conversation_write(
             &arg(args, 0),
             &arg::<String>(args, 1),

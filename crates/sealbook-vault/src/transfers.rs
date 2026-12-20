@@ -35,7 +35,10 @@ use sealbook_client::{
     file_part, verify_download, ChunkSource, LocalState, SealbookClient, SealedChunk,
     UploadedAttachment,
 };
-use sealbook_core::{AttachmentPlan, CoreDriveFileDraft, CoreNoteAttachment};
+use sealbook_core::{
+    free_file_name, is_numbered_file_name, safe_file_name, AttachmentPlan, CoreDriveFileDraft,
+    CoreNoteAttachment,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
@@ -44,7 +47,7 @@ use uuid::Uuid;
 use crate::chats::import::{self, ImportRecord, StoredMedia};
 use crate::chats::read::{self, Reader, Transcripts};
 use crate::chats::{ChatCommand, Thumbnailer};
-use crate::drive_names::{free_file_name, is_numbered, keep_apart};
+use crate::drive_names::keep_apart;
 use crate::model::VaultModel;
 use crate::store::{create_private_dir, write_private, BlobSealer};
 use crate::{Command, EventSink, VaultError, VaultEvent};
@@ -1369,7 +1372,7 @@ async fn already_stored(
         .drive_files()
         .filter(|file| {
             file.trashed_at.is_none()
-                && (file.name == name || is_numbered(&file.name, name))
+                && (file.name == name || is_numbered_file_name(&file.name, name))
                 && model.drive_container(&file.folder_id) == folder
         })
         .collect();
@@ -1670,91 +1673,9 @@ pub fn free_name(dir: &Path, name: &str) -> PathBuf {
     dir.join(free_file_name(name, |name| dir.join(name).exists()))
 }
 
-const MAX_NAME_BYTES: usize = 120;
-
-const RESERVED: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-];
-
-/// A name that is safe to create as a file on any desktop, whatever the drive
-/// says it is: a single path component, with no separators, `..`, control
-/// characters, trailing dots or spaces, or Windows device names, and a bounded
-/// length that keeps the extension.
-///
-/// The right-to-left override characters are removed too, since a file shown as
-/// `photo<RLO>gpj.exe` reads as a JPEG.
-pub fn safe_file_name(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| {
-            if c.is_control()
-                || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-                || is_bidi_control(c)
-            {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let cleaned = cleaned.trim_matches(|c: char| c == '.' || c.is_whitespace());
-    let mut name = if cleaned.is_empty() {
-        "file".to_string()
-    } else {
-        cleaned.to_string()
-    };
-    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
-    if RESERVED.contains(&stem.as_str()) {
-        name.insert(0, '_');
-    }
-    shorten(&name, MAX_NAME_BYTES)
-}
-
-fn is_bidi_control(c: char) -> bool {
-    matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-}
-
-/// `name` cut to `max` bytes on a character boundary, keeping a short extension.
-fn shorten(name: &str, max: usize) -> String {
-    if name.len() <= max {
-        return name.to_string();
-    }
-    let extension = name
-        .rfind('.')
-        .map(|dot| &name[dot..])
-        .filter(|extension| extension.len() <= 16)
-        .unwrap_or("");
-    let mut end = max - extension.len();
-    while !name.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}{extension}", &name[..end])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_name_cannot_leave_its_folder_or_hide_its_type() {
-        for (given, expected) in [
-            ("../../etc/passwd", "_.._etc_passwd"),
-            ("/abs/path.txt", "_abs_path.txt"),
-            ("..", "file"),
-            ("", "file"),
-            ("a\0b\nc.txt", "a_b_c.txt"),
-            ("con", "_con"),
-            ("NUL.txt", "_NUL.txt"),
-            ("report. ", "report"),
-            ("photo\u{202E}gpj.exe", "photo_gpj.exe"),
-        ] {
-            assert_eq!(safe_file_name(given), expected, "{given:?}");
-        }
-        let long = format!("{}.pdf", "x".repeat(400));
-        let shortened = safe_file_name(&long);
-        assert!(shortened.len() <= MAX_NAME_BYTES && shortened.ends_with(".pdf"));
-    }
 
     #[test]
     fn a_taken_name_gets_a_number_and_keeps_its_extension() {

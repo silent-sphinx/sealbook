@@ -417,6 +417,74 @@
             "raw"
           ],
           "expect": "folder"
+        },
+        {
+          "table": "keep_apart",
+          "op": "drive.keep_apart",
+          "args": [
+            "drive",
+            "arriving"
+          ],
+          "expect": "renames"
+        },
+        {
+          "table": "give_back",
+          "op": "drive.give_back",
+          "args": [
+            "items",
+            "renamed"
+          ],
+          "expect": "renames"
+        },
+        {
+          "table": "free_names",
+          "op": "file_name.free",
+          "args": [
+            "name",
+            "taken"
+          ],
+          "expect": "free"
+        },
+        {
+          "table": "numbered_names",
+          "op": "file_name.is_numbered",
+          "args": [
+            "candidate",
+            "name"
+          ],
+          "expect": "numbered"
+        },
+        {
+          "table": "safe_names",
+          "op": "file_name.safe",
+          "args": [
+            "name"
+          ],
+          "expect": "safe"
+        },
+        {
+          "table": "kinds",
+          "op": "file_name.kind",
+          "args": [
+            "name"
+          ],
+          "expect": "kind"
+        },
+        {
+          "table": "kinds",
+          "op": "file_name.runs_programs",
+          "args": [
+            "name"
+          ],
+          "expect": "runs"
+        },
+        {
+          "table": "kinds",
+          "op": "file_name.opens_as_program",
+          "args": [
+            "name"
+          ],
+          "expect": "opens_as_program"
         }
       ]
     },
