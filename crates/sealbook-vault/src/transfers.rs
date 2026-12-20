@@ -52,6 +52,11 @@ use crate::{Command, EventSink, VaultError, VaultEvent};
 /// The default budget for downloaded chunks kept on this device.
 pub const CACHE_BUDGET: u64 = 1024 * 1024 * 1024;
 
+/// How many uploads run together. A small file is mostly waiting for answers, so
+/// others fit beside it. One of several chunks fills the connection by itself, so
+/// only one of those runs at a time.
+const UPLOADS_AT_ONCE: usize = 3;
+
 const QUEUE_RECORD: &str = "transfers.sbx";
 const IMPORT_RECORD: &str = "chat-imports.sbx";
 const OPEN_DIR: &str = "open";
@@ -705,19 +710,48 @@ impl Worker {
         })
     }
 
-    /// Starts the next waiting upload and the next waiting download, one of each
-    /// at a time.
-    fn start_next(&mut self) {
-        if !self.running(Direction::Upload) {
-            let next = self.uploads.iter().find(|record| {
-                self.jobs.iter().any(|job| {
+    /// The first waiting upload that can run beside those running now.
+    fn next_upload(&self) -> Option<&UploadRecord> {
+        let running: Vec<&UploadRecord> = self
+            .jobs
+            .iter()
+            .filter(|job| job.abort.as_ref().is_some_and(|abort| !abort.is_finished()))
+            .filter_map(|job| self.uploads.iter().find(|record| record.id == job.info.id))
+            .collect();
+        if running.len() >= UPLOADS_AT_ONCE {
+            return None;
+        }
+        let large = |record: &UploadRecord| record.plan.chunk_count > 1;
+        self.uploads.iter().find(|record| {
+            let held_up = running.iter().any(|other| {
+                // Two copies of a file sent together would both be stored, as
+                // neither would find the other in the drive.
+                let alike =
+                    other.folder_id == record.folder_id && other.name.trim() == record.name.trim();
+                alike || (large(other) && large(record))
+            });
+            !held_up
+                && self.jobs.iter().any(|job| {
                     job.info.id == record.id
                         && job.abort.is_none()
                         && job.info.state == TransferState::Queued
                 })
-            });
-            if let Some(record) = next.cloned() {
-                self.start_upload(record);
+        })
+    }
+
+    /// Starts as many waiting uploads as can run together, and the next waiting
+    /// import and download, one of each at a time.
+    fn start_next(&mut self) {
+        while let Some(record) = self.next_upload().cloned() {
+            let id = record.id;
+            self.start_upload(record);
+            // Without a session nothing starts, and it would be found again.
+            if !self
+                .jobs
+                .iter()
+                .any(|job| job.info.id == id && job.abort.is_some())
+            {
+                break;
             }
         }
         if !self.running(Direction::Import) {

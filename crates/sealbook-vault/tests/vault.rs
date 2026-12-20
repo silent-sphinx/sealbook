@@ -2299,6 +2299,51 @@ async fn a_missing_file_and_a_folder_are_refused_up_front() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn small_files_upload_side_by_side_and_large_ones_in_turn() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "sidebyside").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    let source = tempfile::tempdir().unwrap();
+    let root = sealbook_core::default_drive_folder_id();
+    let mut large = Vec::new();
+    for at in 0..8 {
+        let path = source.path().join(format!("{at}.bin"));
+        let size = if at < 2 { 9 * 1024 * 1024 } else { 20_000 };
+        std::fs::write(&path, drive_file_bytes(size)).unwrap();
+        let id = device
+            .handle
+            .drive_upload(upload_request(&path, &root))
+            .await
+            .unwrap()
+            .unwrap();
+        if at < 2 {
+            large.push(id);
+        }
+    }
+    wait_for_drive_files(&device, 8).await;
+
+    let mut running = std::collections::HashSet::new();
+    let mut most = 0;
+    for event in device.events.0.lock().unwrap().iter() {
+        let VaultEvent::Transfer(info) = event else {
+            continue;
+        };
+        if info.state == TransferState::Running {
+            running.insert(info.id);
+        } else {
+            running.remove(&info.id);
+        }
+        most = most.max(running.len());
+        assert!(
+            !large.iter().all(|id| running.contains(id)),
+            "two large files ran at once"
+        );
+    }
+    assert_eq!(most, 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn cancelling_every_upload_empties_the_queue_and_leaves_nothing_behind() {
     let server = Server::start().await;
     let (owner, state) = register(&server, "cancelall").await;
