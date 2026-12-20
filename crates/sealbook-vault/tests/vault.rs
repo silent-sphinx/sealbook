@@ -1898,6 +1898,58 @@ async fn an_uploaded_file_syncs_to_another_device_and_exports_whole() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_failed_download_can_be_tried_again_under_its_id() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "downloadretry").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    let source = tempfile::tempdir().unwrap();
+    let path = source.path().join("a.bin");
+    std::fs::write(&path, b"contents").unwrap();
+    device
+        .handle
+        .drive_upload(upload_request(
+            &path,
+            &sealbook_core::default_drive_folder_id(),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    let file = wait_for_drive_files(&device, 1).await.remove(0);
+
+    let out = tempfile::tempdir().unwrap();
+    let dir = out.path().join("saved");
+    std::fs::write(&dir, b"in the way").unwrap();
+    let id = Uuid::new_v4();
+    let save = || {
+        device.handle.drive_download_as(
+            id,
+            "a.bin".into(),
+            drive_reference(&file),
+            sealbook_vault::transfers::DownloadTarget::Export { dir: dir.clone() },
+        )
+    };
+    let ended = |wanted: fn(&TransferState) -> bool| {
+        device.events.any(|event| {
+            matches!(event, VaultEvent::Transfer(info) if info.id == id && wanted(&info.state))
+        })
+    };
+    assert!(save().await.unwrap().is_err());
+    eventually("the failure to be reported", || {
+        ended(|state| matches!(state, TransferState::Failed(_)))
+    })
+    .await;
+
+    std::fs::remove_file(&dir).unwrap();
+    let saved = save().await.unwrap().expect("the second try");
+    assert_eq!(std::fs::read(saved).unwrap(), b"contents");
+    eventually("the end to be reported", || {
+        ended(|state| *state == TransferState::Done)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_tampered_cached_chunk_is_refused_and_fetched_again() {
     let server = Server::start().await;
     let (_owner, state) = register(&server, "cachetamper").await;

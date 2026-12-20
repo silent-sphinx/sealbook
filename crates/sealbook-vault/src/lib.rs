@@ -758,7 +758,21 @@ impl VaultHandle {
         reference: sealbook_client::UploadedAttachment,
         target: transfers::DownloadTarget,
     ) -> Reply<Result<PathBuf, VaultError>> {
+        self.drive_download_as(Uuid::new_v4(), name, reference, target)
+    }
+
+    /// [`Self::drive_download`] with the transfer's id chosen by the host, which
+    /// can then tell its events apart. One that failed is forgotten here, so it
+    /// is tried again by asking once more under the same id.
+    pub fn drive_download_as(
+        &self,
+        id: Uuid,
+        name: String,
+        reference: sealbook_client::UploadedAttachment,
+        target: transfers::DownloadTarget,
+    ) -> Reply<Result<PathBuf, VaultError>> {
         self.transfer(|reply| transfers::TransferCommand::Download {
+            id,
             name,
             reference: Box::new(reference),
             target,

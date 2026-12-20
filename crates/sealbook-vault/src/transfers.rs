@@ -148,6 +148,7 @@ pub(crate) enum TransferCommand {
     },
     CancelUploads,
     Download {
+        id: Uuid,
         name: String,
         reference: Box<UploadedAttachment>,
         target: DownloadTarget,
@@ -371,6 +372,7 @@ impl Worker {
             TransferCommand::Cancel { id } => self.cancel(id),
             TransferCommand::CancelUploads => self.cancel_uploads(),
             TransferCommand::Download {
+                id,
                 name,
                 reference,
                 target,
@@ -380,7 +382,6 @@ impl Worker {
                     let _ = reply.send(Err(VaultError::NotUnlocked));
                     return;
                 }
-                let id = Uuid::new_v4();
                 let info = TransferInfo {
                     id,
                     direction: Direction::Download,
