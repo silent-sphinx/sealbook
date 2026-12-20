@@ -229,6 +229,7 @@ mod tests {
                 ..Default::default()
             }),
             preview: None,
+            modified_at: None,
             raw: None,
         };
         ctx.editor.drive_file(id, &draft).unwrap()

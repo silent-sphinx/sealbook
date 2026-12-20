@@ -1847,6 +1847,9 @@ async fn an_uploaded_file_syncs_to_another_device_and_exports_whole() {
     let path = source.path().join("report.bin");
     let data = drive_file_bytes(9 * 1024 * 1024 + 17);
     std::fs::write(&path, &data).unwrap();
+    let dated = std::time::UNIX_EPOCH + Duration::from_secs(1_562_232_600);
+    let source_file = std::fs::File::options().write(true).open(&path).unwrap();
+    source_file.set_modified(dated).unwrap();
 
     let root = sealbook_core::default_drive_folder_id();
     a.handle
@@ -1861,6 +1864,7 @@ async fn an_uploaded_file_syncs_to_another_device_and_exports_whole() {
 
     let seen = wait_for_drive_files(&b, 1).await;
     assert_eq!(seen[0].id, files[0].id);
+    assert_eq!(seen[0].modified_at.as_deref(), Some("2019-07-04T09:30:00Z"));
     let out = tempfile::tempdir().unwrap();
     let saved = b
         .handle
@@ -1869,12 +1873,15 @@ async fn an_uploaded_file_syncs_to_another_device_and_exports_whole() {
             drive_reference(&seen[0]),
             sealbook_vault::transfers::DownloadTarget::Export {
                 dir: out.path().to_path_buf(),
+                modified_at: seen[0].modified_at.clone(),
             },
         )
         .await
         .unwrap()
         .expect("export");
     assert_eq!(std::fs::read(&saved).unwrap(), data);
+    let saved_at = std::fs::metadata(&saved).unwrap().modified().unwrap();
+    assert_eq!(saved_at, dated);
     let leftovers: Vec<_> = std::fs::read_dir(out.path())
         .unwrap()
         .flatten()
@@ -1890,6 +1897,7 @@ async fn an_uploaded_file_syncs_to_another_device_and_exports_whole() {
             drive_reference(&seen[0]),
             sealbook_vault::transfers::DownloadTarget::Export {
                 dir: out.path().to_path_buf(),
+                modified_at: None,
             },
         )
         .await
@@ -1931,7 +1939,10 @@ async fn a_failed_download_can_be_tried_again_under_its_id() {
             id,
             "a.bin".into(),
             drive_reference(&file),
-            sealbook_vault::transfers::DownloadTarget::Export { dir: dir.clone() },
+            sealbook_vault::transfers::DownloadTarget::Export {
+                dir: dir.clone(),
+                modified_at: None,
+            },
         )
     };
     let ended = |wanted: fn(&TransferState) -> bool| {
@@ -1981,6 +1992,7 @@ async fn a_tampered_cached_chunk_is_refused_and_fetched_again() {
             drive_reference(&file),
             sealbook_vault::transfers::DownloadTarget::Export {
                 dir: out.path().to_path_buf(),
+                modified_at: None,
             },
         )
     };
@@ -2205,6 +2217,7 @@ async fn a_lock_takes_back_a_part_written_download() {
         drive_reference(&file),
         sealbook_vault::transfers::DownloadTarget::Export {
             dir: out.path().to_path_buf(),
+            modified_at: None,
         },
     );
     eventually("the download to be under way", || written() > 0).await;
@@ -2263,6 +2276,7 @@ async fn an_upload_cut_short_by_a_lock_finishes_after_the_next_unlock() {
             reference,
             sealbook_vault::transfers::DownloadTarget::Export {
                 dir: out.path().to_path_buf(),
+                modified_at: None,
             },
         )
         .await

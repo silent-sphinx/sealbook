@@ -124,7 +124,11 @@ pub struct DrivePreview {
 #[derive(Clone, Debug)]
 pub enum DownloadTarget {
     /// A file the person asked to keep, in a folder they chose.
-    Export { dir: PathBuf },
+    Export {
+        dir: PathBuf,
+        /// When its content last changed, as stored, which the copy is dated with.
+        modified_at: Option<String>,
+    },
     /// A copy to open in another program: in a private folder that is wiped on
     /// lock, quit and start-up, whether or not the account is unlocked again.
     Open,
@@ -1137,6 +1141,13 @@ pub(crate) fn modified_of(meta: &fs::Metadata) -> (u64, u32) {
         .map_or((0, 0), |since| (since.as_secs(), since.subsec_nanos()))
 }
 
+/// The date of the record's file as payloads hold one. A disk that keeps no
+/// dates gives the epoch, which is not one.
+fn modified_stamp(record: &UploadRecord) -> Option<String> {
+    let seconds = i64::try_from(record.modified.0).ok().filter(|at| *at > 0)?;
+    Some(jiff::Timestamp::from_second(seconds).ok()?.to_string())
+}
+
 pub(crate) async fn build_client(
     state: LocalState,
     pinned: Option<rustls_pki_types::CertificateDer<'static>>,
@@ -1312,6 +1323,7 @@ async fn upload(
             None,
         )),
         preview,
+        modified_at: modified_stamp(&record),
         raw: None,
     };
     let file_id = record.file_id.clone();
@@ -1604,9 +1616,9 @@ pub(crate) async fn download(
     target: DownloadTarget,
     internal: &mpsc::UnboundedSender<Internal>,
 ) -> Result<PathBuf, VaultError> {
-    let (dir, private) = match &target {
-        DownloadTarget::Export { dir } => (dir.clone(), false),
-        DownloadTarget::Open => (open_dir.join(Uuid::new_v4().to_string()), true),
+    let (dir, modified_at, private) = match target {
+        DownloadTarget::Export { dir, modified_at } => (dir, modified_at, false),
+        DownloadTarget::Open => (open_dir.join(Uuid::new_v4().to_string()), None, true),
     };
     let io = |error: io::Error| VaultError::File(error.to_string());
     if private {
@@ -1640,6 +1652,10 @@ pub(crate) async fn download(
             });
         }
         verify_download(reference, &digests, decrypted)?;
+        if let Some(at) = modified_at.and_then(|stamp| stamp.parse::<jiff::Timestamp>().ok()) {
+            // Not every disk takes every date, and the file is whole without it.
+            let _ = file.set_modified(at.into());
+        }
         file.sync_all().map_err(io)?;
     }
     let destination = free_name(&dir, &safe_file_name(name));

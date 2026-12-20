@@ -395,6 +395,7 @@ async fn write_export(
                 &media.file.filename,
                 DownloadTarget::Export {
                     dir: folder.join("media"),
+                    modified_at: None,
                 },
                 &quiet,
             )
