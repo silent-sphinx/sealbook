@@ -499,5 +499,595 @@
       },
       "payload": "{\"@type\":\"DriveFile\",\"createdAt\":\"2026-12-01T00:00:00Z\",\"file\":{\"adk\":\"a2V5\",\"byteSize\":2048,\"chunkCount\":1,\"chunkSize\":4194304,\"contentHash\":\"aGFzaA\",\"filename\":\"beach.jpg\",\"height\":600,\"id\":\"3b1f5c0a-0000-4000-8000-000000000002\",\"mimeType\":\"image/jpeg\",\"width\":800},\"folderId\":\"3b1f5c0a-0000-4000-8000-000000000010\",\"name\":\"Beach.jpg\",\"updatedAt\":\"2026-12-05T12:00:00Z\",\"version\":\"1.1\"}"
     }
+  ],
+  "keep_apart": [
+    {
+      "case": "whatever arrives second is numbered, and a folder's dot starts no extension",
+      "drive": [
+        {
+          "id": "f",
+          "name": "v1.2",
+          "is_folder": true
+        },
+        {
+          "id": "a",
+          "name": "a.txt",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false
+        },
+        {
+          "id": "a2",
+          "name": "a (2).txt",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false
+        },
+        {
+          "id": "other",
+          "name": "b.txt",
+          "folder_id": "f",
+          "is_folder": false
+        }
+      ],
+      "arriving": [
+        {
+          "id": "1",
+          "name": "a.txt",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false
+        },
+        {
+          "id": "2",
+          "name": "a.txt",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false
+        },
+        {
+          "id": "3",
+          "name": "b.txt",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false
+        },
+        {
+          "id": "4",
+          "name": "v1.2",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false
+        },
+        {
+          "id": "5",
+          "name": "v1.2",
+          "is_folder": true,
+          "folder_id": "00000000-0000-0000-0000-000000000007"
+        }
+      ],
+      "renames": [
+        {
+          "id": "1",
+          "from": "a.txt",
+          "to": "a (3).txt"
+        },
+        {
+          "id": "2",
+          "from": "a.txt",
+          "to": "a (4).txt"
+        },
+        {
+          "id": "5",
+          "from": "v1.2",
+          "to": "v1.2 (2)"
+        }
+      ]
+    },
+    {
+      "case": "an item whose folder is gone is at the top",
+      "drive": [
+        {
+          "id": "a",
+          "name": "a.txt",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false
+        },
+        {
+          "id": "lost",
+          "name": "b.txt",
+          "folder_id": "gone",
+          "is_folder": false
+        }
+      ],
+      "arriving": [
+        {
+          "id": "1",
+          "name": "a.txt",
+          "folder_id": "missing",
+          "is_folder": false
+        },
+        {
+          "id": "2",
+          "name": "b.txt",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false
+        }
+      ],
+      "renames": [
+        {
+          "id": "1",
+          "from": "a.txt",
+          "to": "a (2).txt"
+        },
+        {
+          "id": "2",
+          "from": "b.txt",
+          "to": "b (2).txt"
+        }
+      ]
+    },
+    {
+      "case": "an item does not clash with itself or with the trash",
+      "drive": [
+        {
+          "id": "a",
+          "name": "a.txt",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false
+        },
+        {
+          "id": "binned",
+          "name": "b.txt",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false,
+          "hidden": true
+        }
+      ],
+      "arriving": [
+        {
+          "id": "a",
+          "name": "a.txt",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false
+        },
+        {
+          "id": "b",
+          "name": "b.txt",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false
+        }
+      ],
+      "renames": []
+    },
+    {
+      "case": "an item on its way out takes no name",
+      "drive": [
+        {
+          "id": "a",
+          "name": "a.txt",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false
+        }
+      ],
+      "arriving": [
+        {
+          "id": "a",
+          "name": "a.txt",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false,
+          "hidden": true
+        },
+        {
+          "id": "b",
+          "name": "a.txt",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false
+        }
+      ],
+      "renames": []
+    },
+    {
+      "case": "a trashed folder is still a folder",
+      "drive": [
+        {
+          "id": "bin",
+          "name": "Old",
+          "is_folder": true,
+          "hidden": true
+        },
+        {
+          "id": "a",
+          "name": "a.txt",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false
+        }
+      ],
+      "arriving": [
+        {
+          "id": "1",
+          "name": "a.txt",
+          "folder_id": "bin",
+          "is_folder": false
+        }
+      ],
+      "renames": []
+    },
+    {
+      "case": "items put in a folder that arrives with them",
+      "drive": [
+        {
+          "id": "top",
+          "name": "a",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false
+        }
+      ],
+      "arriving": [
+        {
+          "id": "new",
+          "name": "New",
+          "is_folder": true
+        },
+        {
+          "id": "1",
+          "name": "a",
+          "folder_id": "new",
+          "is_folder": false
+        },
+        {
+          "id": "2",
+          "name": "a",
+          "folder_id": "new",
+          "is_folder": false
+        }
+      ],
+      "renames": [
+        {
+          "id": "2",
+          "from": "a",
+          "to": "a (2)"
+        }
+      ]
+    },
+    {
+      "case": "names that differ in case are not the same",
+      "drive": [
+        {
+          "id": "a",
+          "name": "A.txt",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false
+        }
+      ],
+      "arriving": [
+        {
+          "id": "1",
+          "name": "a.txt",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false
+        }
+      ],
+      "renames": []
+    }
+  ],
+  "give_back": [
+    {
+      "case": "a name is given back unless the item was renamed since or is hidden",
+      "items": [
+        {
+          "id": "1",
+          "name": "a (2).txt",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false
+        },
+        {
+          "id": "2",
+          "name": "mine.txt",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false
+        },
+        {
+          "id": "3",
+          "name": "c (2).txt",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false,
+          "hidden": true
+        },
+        {
+          "id": "4",
+          "name": "d.txt",
+          "folder_id": "00000000-0000-0000-0000-000000000007",
+          "is_folder": false
+        }
+      ],
+      "renamed": [
+        {
+          "id": "1",
+          "from": "a.txt",
+          "to": "a (2).txt"
+        },
+        {
+          "id": "2",
+          "from": "b.txt",
+          "to": "b (2).txt"
+        },
+        {
+          "id": "3",
+          "from": "c.txt",
+          "to": "c (2).txt"
+        }
+      ],
+      "renames": [
+        {
+          "id": "1",
+          "from": "a (2).txt",
+          "to": "a.txt"
+        }
+      ]
+    }
+  ],
+  "free_names": [
+    {
+      "name": "b.txt",
+      "taken": [
+        "a.txt"
+      ],
+      "free": "b.txt"
+    },
+    {
+      "name": "a.txt",
+      "taken": [
+        "a.txt"
+      ],
+      "free": "a (2).txt"
+    },
+    {
+      "name": "a.txt",
+      "taken": [
+        "a.txt",
+        "a (2).txt"
+      ],
+      "free": "a (3).txt"
+    },
+    {
+      "name": ".env",
+      "taken": [
+        ".env"
+      ],
+      "free": ".env (2)"
+    },
+    {
+      "name": "a.tar.gz",
+      "taken": [
+        "a.tar.gz"
+      ],
+      "free": "a.tar (2).gz"
+    }
+  ],
+  "numbered_names": [
+    {
+      "candidate": "a (2).txt",
+      "name": "a.txt",
+      "numbered": true
+    },
+    {
+      "candidate": "a (12)",
+      "name": "a",
+      "numbered": true
+    },
+    {
+      "candidate": "a.txt",
+      "name": "a.txt",
+      "numbered": false
+    },
+    {
+      "candidate": "a ().txt",
+      "name": "a.txt",
+      "numbered": false
+    },
+    {
+      "candidate": "a (b).txt",
+      "name": "a.txt",
+      "numbered": false
+    },
+    {
+      "candidate": "a (2).pdf",
+      "name": "a.txt",
+      "numbered": false
+    },
+    {
+      "candidate": "ab (2).txt",
+      "name": "a.txt",
+      "numbered": false
+    }
+  ],
+  "safe_names": [
+    {
+      "name": "../../etc/passwd",
+      "safe": "_.._etc_passwd"
+    },
+    {
+      "name": "/abs/path.txt",
+      "safe": "_abs_path.txt"
+    },
+    {
+      "name": "..",
+      "safe": "file"
+    },
+    {
+      "name": "",
+      "safe": "file"
+    },
+    {
+      "name": "a\u0000b\nc.txt",
+      "safe": "a_b_c.txt"
+    },
+    {
+      "name": "con",
+      "safe": "_con"
+    },
+    {
+      "name": "NUL.txt",
+      "safe": "_NUL.txt"
+    },
+    {
+      "name": "report. ",
+      "safe": "report"
+    },
+    {
+      "name": ".env",
+      "safe": "env"
+    },
+    {
+      "name": "photo\u202egpj.exe",
+      "safe": "photo_gpj.exe"
+    },
+    {
+      "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.pdf",
+      "safe": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.pdf"
+    },
+    {
+      "name": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
+      "safe": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"
+    },
+    {
+      "name": "a\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
+      "safe": "a\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"
+    }
+  ],
+  "kinds": [
+    {
+      "name": "Holiday.JPG",
+      "kind": "Image",
+      "runs": false,
+      "opens_as_program": false
+    },
+    {
+      "name": "camera.NEF",
+      "kind": "Image",
+      "runs": false,
+      "opens_as_program": false
+    },
+    {
+      "name": "a.pdf",
+      "kind": "PDF",
+      "runs": false,
+      "opens_as_program": false
+    },
+    {
+      "name": "a.mov",
+      "kind": "Video",
+      "runs": false,
+      "opens_as_program": false
+    },
+    {
+      "name": "a.opus",
+      "kind": "Audio",
+      "runs": false,
+      "opens_as_program": false
+    },
+    {
+      "name": "a.zip",
+      "kind": "Archive",
+      "runs": false,
+      "opens_as_program": false
+    },
+    {
+      "name": "a.docx",
+      "kind": "Document",
+      "runs": false,
+      "opens_as_program": false
+    },
+    {
+      "name": "a.csv",
+      "kind": "Spreadsheet",
+      "runs": false,
+      "opens_as_program": false
+    },
+    {
+      "name": "a.key",
+      "kind": "Presentation",
+      "runs": false,
+      "opens_as_program": false
+    },
+    {
+      "name": "a.md",
+      "kind": "Text",
+      "runs": false,
+      "opens_as_program": false
+    },
+    {
+      "name": "noextension",
+      "kind": "File",
+      "runs": false,
+      "opens_as_program": false
+    },
+    {
+      "name": "photo.png.",
+      "kind": "File",
+      "runs": false,
+      "opens_as_program": false
+    },
+    {
+      "name": "setup.EXE",
+      "kind": "File",
+      "runs": true,
+      "opens_as_program": true
+    },
+    {
+      "name": "run.sh",
+      "kind": "File",
+      "runs": true,
+      "opens_as_program": true
+    },
+    {
+      "name": "setup.JS",
+      "kind": "File",
+      "runs": true,
+      "opens_as_program": true
+    },
+    {
+      "name": "x.tool",
+      "kind": "File",
+      "runs": true,
+      "opens_as_program": true
+    },
+    {
+      "name": "evil.apk",
+      "kind": "File",
+      "runs": true,
+      "opens_as_program": true
+    },
+    {
+      "name": "disk.dmg",
+      "kind": "Archive",
+      "runs": true,
+      "opens_as_program": true
+    },
+    {
+      "name": "photo.png.command",
+      "kind": "File",
+      "runs": true,
+      "opens_as_program": true
+    },
+    {
+      "name": "evil.apk ",
+      "kind": "File",
+      "runs": false,
+      "opens_as_program": true
+    },
+    {
+      "name": "run.command.",
+      "kind": "File",
+      "runs": false,
+      "opens_as_program": true
+    },
+    {
+      "name": "run.command  ",
+      "kind": "File",
+      "runs": false,
+      "opens_as_program": true
+    },
+    {
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.command.xxxxxxxxxxxxxxxxxxxx",
+      "kind": "File",
+      "runs": false,
+      "opens_as_program": true
+    }
   ]
 }

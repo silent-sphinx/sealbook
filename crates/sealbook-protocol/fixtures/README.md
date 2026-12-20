@@ -57,8 +57,10 @@ requires for the JNI library.
 - `payloads/chats.json` - chat conversation and chat part writes and parses,
   for the imported message archive. Every case is in `corpus.json`.
 
-- `payloads/drive.json` - drive folder and drive file writes and parses.
-  Hand-written drafts with core's output; every case is in `corpus.json`.
+- `payloads/drive.json` - drive folder and drive file writes and parses, and the
+  rules for names: numbering a clash, a name safe to save under, and what a file
+  is by its name. Hand-written drafts with core's output; every case is in
+  `corpus.json`.
 
 - `payloads/trash.json` - the trash rules in core's `trash` module: stamping
   and restoring a payload, and which items a trashed one hides, lists,

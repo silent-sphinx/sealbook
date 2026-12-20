@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use sealbook_client::{file_part, verify_download, LocalState, UploadedAttachment};
 use sealbook_core::{
-    chat_transcript_parse, CoreChatConversation, CoreChatMessage, CoreChatMessageKind,
-    CoreNoteAttachment, CHAT_PART_MAX_TRANSCRIPT_BYTES,
+    chat_transcript_parse, safe_file_name, CoreChatConversation, CoreChatMessage,
+    CoreChatMessageKind, CoreNoteAttachment, CHAT_PART_MAX_TRANSCRIPT_BYTES,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -25,8 +25,7 @@ use uuid::Uuid;
 use super::{reference_of, thread, threads, ChatThread};
 use crate::model::VaultModel;
 use crate::transfers::{
-    chunk, download, free_name, reading_client, safe_file_name, ChunkCache, DownloadTarget,
-    Internal, Unfinished,
+    chunk, download, free_name, reading_client, ChunkCache, DownloadTarget, Internal, Unfinished,
 };
 use crate::VaultError;
 

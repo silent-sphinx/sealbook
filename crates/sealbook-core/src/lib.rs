@@ -39,7 +39,9 @@ mod contacts;
 mod csv;
 mod devices;
 mod drive;
+mod drive_names;
 mod error;
+mod file_kinds;
 mod flush;
 mod html;
 mod http;
@@ -210,7 +212,12 @@ pub use drive::{
     DRIVE_FILE_KEYS, DRIVE_FOLDER_CONTENT_TYPE, DRIVE_FOLDER_KEYS, UNREADABLE_FILE_NAME,
     UNTITLED_FILE_NAME, UNTITLED_FOLDER_NAME,
 };
+pub use drive_names::{
+    drive_give_back, drive_keep_apart, free_file_name, is_numbered_file_name, safe_file_name,
+    CoreDriveName, CoreDriveRename,
+};
 pub use error::CoreError;
+pub use file_kinds::{file_kind_label, file_opens_as_program, file_runs_programs};
 pub use flush::{
     flush_batch_len, flush_failure, flush_plan, write_guard, FlushDrop, FlushFailure, FlushGuard,
     FlushPlan, FlushWrite,
