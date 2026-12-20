@@ -575,7 +575,12 @@ async fn a_tampered_row_halts_sync_with_a_manifest_error() {
     let server = Server::start().await;
     let (mut owner, _state) = register(&server, "iris").await;
     let joiner = pair(&server, &mut owner, "iris").await;
-    let device = Device::adopt(joiner.state.clone().unwrap()).await;
+    // No idle polling, or the device can read the row before it is tampered with.
+    let timing = Timing {
+        idle_poll: Duration::from_secs(3600),
+        ..quick()
+    };
+    let device = Device::adopt_timed(joiner.state.clone().unwrap(), timing).await;
     device.settled().await;
 
     let edited = Uuid::new_v4();
