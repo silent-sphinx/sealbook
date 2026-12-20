@@ -10,7 +10,8 @@
 //! server already holds. Nothing here writes the plan unsealed.
 //!
 //! **An identical file is not stored twice.** An upload whose folder already has
-//! a file of the same name and content finishes as skipped.
+//! a file of the same name and content finishes as skipped. One of the same name
+//! and other content is numbered: see [`crate::drive_names`].
 //!
 //! **Message imports are queued here too**, one at a time, and resume the same
 //! way: see [`crate::chats`].
@@ -20,7 +21,7 @@
 //! read, so a tampered or stale cache file fails to open and is fetched again.
 //! The cache is only ever a copy.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::future::Future;
 use std::io::{self, Write};
@@ -43,6 +44,7 @@ use uuid::Uuid;
 use crate::chats::import::{self, ImportRecord, StoredMedia};
 use crate::chats::read::{self, Reader, Transcripts};
 use crate::chats::{ChatCommand, Thumbnailer};
+use crate::drive_names::{free_file_name, is_numbered, keep_apart};
 use crate::model::VaultModel;
 use crate::store::{create_private_dir, write_private, BlobSealer};
 use crate::{Command, EventSink, VaultError, VaultEvent};
@@ -156,6 +158,9 @@ pub(crate) enum TransferCommand {
         max: usize,
         reply: oneshot::Sender<Result<Vec<u8>, VaultError>>,
     },
+    Held {
+        reply: oneshot::Sender<Result<HeldFiles, VaultError>>,
+    },
     Usage {
         reply: oneshot::Sender<Result<sealbook_protocol::AttachmentUsageResponse, VaultError>>,
     },
@@ -173,6 +178,7 @@ impl TransferCommand {
             Self::Upload { reply, .. } => drop(reply.send(Err(error))),
             Self::Download { reply, .. } => drop(reply.send(Err(error))),
             Self::Preview { reply, .. } => drop(reply.send(Err(error))),
+            Self::Held { reply } => drop(reply.send(Err(error))),
             Self::Usage { reply } => drop(reply.send(Err(error))),
             Self::Chat(command) => command.fail(error),
             _ => {}
@@ -414,6 +420,19 @@ impl Worker {
                 let cache = chunk_cache(live);
                 self.spawn(async move {
                     let result = preview(state, pinned, cache, &reference, max).await;
+                    let _ = reply.send(result);
+                });
+            }
+            TransferCommand::Held { reply } => {
+                let Some(live) = &self.live else {
+                    let _ = reply.send(Err(VaultError::NotUnlocked));
+                    return;
+                };
+                let cache = chunk_cache(live);
+                self.spawn(async move {
+                    let result = tokio::task::spawn_blocking(move || cache.held())
+                        .await
+                        .map_err(|_| VaultError::Gone);
                     let _ = reply.send(result);
                 });
             }
@@ -1092,6 +1111,15 @@ pub(crate) async fn build_client(
     Ok(client)
 }
 
+/// A client that only reads files. Each is opened with a key of its own, so
+/// nothing is asked of the server until a chunk is not in the cache.
+pub(crate) fn reading_client(
+    state: LocalState,
+    pinned: Option<rustls_pki_types::CertificateDer<'static>>,
+) -> Result<SealbookClient, VaultError> {
+    Ok(SealbookClient::with_state_and_tls(state, pinned)?)
+}
+
 /// A file read a range at a time, off the vault's thread.
 pub(crate) struct FileSource {
     file: Arc<fs::File>,
@@ -1256,7 +1284,9 @@ async fn upload(
     vault
         .send(Command::Edit {
             build: Box::new(move |context| {
-                Ok(vec![context.editor.drive_file(&file_id, &draft)?])
+                let write = context.editor.drive_file(&file_id, &draft)?;
+                // Named here, as two uploads of one name can end side by side.
+                Ok(keep_apart(context, vec![write])?.0)
             }),
             reply,
         })
@@ -1277,7 +1307,8 @@ pub(crate) async fn current_model(
     model.ok_or(VaultError::NotUnlocked)
 }
 
-/// Whether the destination folder already has this file, by name and content.
+/// Whether the destination folder already has this file, by name and content. Its
+/// copy has a number if the name was taken when it was stored.
 /// The file is only read when a stored one has the same name and size.
 async fn already_stored(
     vault: &mpsc::WeakUnboundedSender<Command>,
@@ -1287,13 +1318,19 @@ async fn already_stored(
     let folder = model.drive_container(&record.folder_id);
     // Stored names are trimmed when written.
     let name = record.name.trim();
-    let hashes: HashSet<&str> = model
+    let alike: Vec<_> = model
         .drive_files()
         .filter(|file| {
             file.trashed_at.is_none()
-                && file.name == name
+                && (file.name == name || is_numbered(&file.name, name))
                 && model.drive_container(&file.folder_id) == folder
         })
+        .collect();
+    if !alike.iter().any(|file| file.name == name) {
+        return Ok(false);
+    }
+    let hashes: HashSet<&str> = alike
+        .iter()
         .filter_map(|file| file.file.as_ref())
         .filter(|entry| {
             entry.byte_size == record.size && entry.chunk_size == record.plan.chunk_size
@@ -1325,6 +1362,28 @@ async fn content_hash(record: &UploadRecord) -> Result<String, VaultError> {
         digests.push(sealbook_core::attachment_chunk_digest(&chunk));
     }
     Ok(sealbook_core::attachment_content_hash(&digests)?)
+}
+
+/// How many chunks of each downloaded file this device holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeldFiles(HashMap<Uuid, u32>);
+
+impl HeldFiles {
+    /// Whether all `chunk_count` chunks of the file are here, so opening it
+    /// needs no server.
+    pub fn whole(&self, id: Uuid, chunk_count: u32) -> bool {
+        self.0.get(&id).is_some_and(|chunks| *chunks >= chunk_count)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl FromIterator<(Uuid, u32)> for HeldFiles {
+    fn from_iter<T: IntoIterator<Item = (Uuid, u32)>>(chunks: T) -> Self {
+        Self(chunks.into_iter().collect())
+    }
 }
 
 /// Chunks kept as the server sent them: the nonce, a newline, then the
@@ -1378,6 +1437,29 @@ impl ChunkCache {
 
     fn remove(&self, id: Uuid, index: u32) {
         let _ = fs::remove_file(self.path(id, index));
+    }
+
+    fn held(&self) -> HeldFiles {
+        let Ok(attachments) = fs::read_dir(&self.dir) else {
+            return HeldFiles::default();
+        };
+        attachments
+            .flatten()
+            .filter_map(|attachment| {
+                let id = attachment.file_name().to_str()?.parse().ok()?;
+                // A chunk still being written has a name that is not a number.
+                let chunks = fs::read_dir(attachment.path())
+                    .ok()?
+                    .flatten()
+                    .filter(|chunk| {
+                        let name = chunk.file_name();
+                        name.to_str()
+                            .is_some_and(|name| name.parse::<u32>().is_ok())
+                    })
+                    .count();
+                (chunks > 0).then_some((id, chunks as u32))
+            })
+            .collect()
     }
 
     /// Drops the least recently used chunks until the cache fits its budget.
@@ -1438,7 +1520,7 @@ async fn preview(
     reference: &UploadedAttachment,
     max: usize,
 ) -> Result<Vec<u8>, VaultError> {
-    let client = build_client(state, pinned).await?;
+    let client = reading_client(state, pinned)?;
     let mut bytes = Vec::new();
     for index in 0..reference.chunk_count {
         if bytes.len() >= max {
@@ -1498,7 +1580,7 @@ pub(crate) async fn download(
     } else {
         fs::create_dir_all(&dir).map_err(io)?;
     }
-    let client = build_client(state, pinned).await?;
+    let client = reading_client(state, pinned)?;
     let partial = dir.join(format!(".{}.part", Uuid::new_v4()));
     let unfinished = Unfinished::new(&partial);
     {
@@ -1534,18 +1616,7 @@ pub(crate) async fn download(
 /// `name` in `dir`, or `name (2)`, `name (3)` and so on when taken, so a
 /// download never replaces a file the person already has.
 pub fn free_name(dir: &Path, name: &str) -> PathBuf {
-    let first = dir.join(name);
-    if !first.exists() {
-        return first;
-    }
-    let (stem, extension) = match name.rfind('.').filter(|dot| *dot > 0) {
-        Some(dot) => (&name[..dot], &name[dot..]),
-        None => (name, ""),
-    };
-    (2..)
-        .map(|n| dir.join(format!("{stem} ({n}){extension}")))
-        .find(|candidate| !candidate.exists())
-        .expect("an unused name")
+    dir.join(free_file_name(name, |name| dir.join(name).exists()))
 }
 
 const MAX_NAME_BYTES: usize = 120;

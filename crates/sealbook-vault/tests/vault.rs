@@ -1955,6 +1955,75 @@ async fn a_tampered_cached_chunk_is_refused_and_fetched_again() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_downloaded_file_opens_while_the_server_is_out_of_reach() {
+    let mut server = Server::start().await;
+    let (_owner, state) = register(&server, "offlineopen").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    let source = tempfile::tempdir().unwrap();
+    // Two chunks, so a file of which only the start was read is not whole.
+    let data = drive_file_bytes(5 * 1024 * 1024);
+    for (at, name) in ["kept.bin", "started.bin", "away.bin"].iter().enumerate() {
+        let path = source.path().join(name);
+        std::fs::write(&path, &data).unwrap();
+        device
+            .handle
+            .drive_upload(upload_request(
+                &path,
+                &sealbook_core::default_drive_folder_id(),
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        wait_for_drive_files(&device, at + 1).await;
+    }
+    let files = wait_for_drive_files(&device, 3).await;
+    let reference =
+        |name: &str| drive_reference(files.iter().find(|file| file.name == name).expect("listed"));
+    let open = |name: &str| {
+        device.handle.drive_download(
+            name.into(),
+            reference(name),
+            sealbook_vault::transfers::DownloadTarget::Open,
+        )
+    };
+    assert!(device
+        .handle
+        .drive_held()
+        .await
+        .unwrap()
+        .unwrap()
+        .is_empty());
+    open("kept.bin").await.unwrap().expect("open online");
+    device
+        .handle
+        .drive_preview(reference("started.bin"), 10)
+        .await
+        .unwrap()
+        .expect("preview online");
+
+    server.stop();
+    let held = device.handle.drive_held().await.unwrap().unwrap();
+    let whole = |name: &str| {
+        let reference = reference(name);
+        held.whole(reference.attachment_id, reference.chunk_count)
+    };
+    assert!(whole("kept.bin"));
+    assert!(!whole("started.bin"));
+    assert!(!whole("away.bin"));
+
+    let opened = open("kept.bin").await.unwrap().expect("open offline");
+    assert_eq!(std::fs::read(opened).unwrap(), data);
+    let start = device
+        .handle
+        .drive_preview(reference("kept.bin"), 100)
+        .await
+        .unwrap()
+        .expect("preview offline");
+    assert_eq!(start, data[..100]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_opened_copy_is_private_and_gone_after_a_lock() {
     let server = Server::start().await;
     let (_owner, state) = register(&server, "opencopy").await;
@@ -2283,7 +2352,18 @@ async fn an_identical_file_in_the_same_folder_is_not_stored_twice() {
     *data.last_mut().unwrap() ^= 0xff;
     std::fs::write(&path, &data).unwrap();
     assert_eq!(upload_and_wait(&device, &path).await, TransferState::Done);
-    assert_eq!(wait_for_drive_files(&device, 2).await.len(), 2);
+    let mut names: Vec<String> = wait_for_drive_files(&device, 2)
+        .await
+        .into_iter()
+        .map(|file| file.name)
+        .collect();
+    names.sort();
+    assert_eq!(names, ["big (2).bin", "big.bin"]);
+    assert_eq!(
+        upload_and_wait(&device, &path).await,
+        TransferState::Skipped,
+        "its copy is there under a numbered name"
+    );
 
     let renamed = source.path().join("copy.bin");
     std::fs::write(&renamed, &data).unwrap();

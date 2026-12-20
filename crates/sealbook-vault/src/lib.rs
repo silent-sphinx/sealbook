@@ -20,6 +20,7 @@ pub mod attachments;
 pub mod calendar;
 pub mod chats;
 pub mod contact_merge;
+pub mod drive_names;
 pub mod edits;
 pub mod model;
 pub mod store;
@@ -777,6 +778,12 @@ impl VaultHandle {
             max,
             reply,
         })
+    }
+
+    /// What this device holds of the files it has downloaded, which is what can
+    /// be opened without the server.
+    pub fn drive_held(&self) -> Reply<Result<transfers::HeldFiles, VaultError>> {
+        self.transfer(|reply| transfers::TransferCommand::Held { reply })
     }
 
     /// What the account stores and may store.

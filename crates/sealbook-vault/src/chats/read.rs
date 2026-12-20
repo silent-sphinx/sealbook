@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use sealbook_client::{file_part, verify_download, LocalState, SealbookClient, UploadedAttachment};
+use sealbook_client::{file_part, verify_download, LocalState, UploadedAttachment};
 use sealbook_core::{
     chat_transcript_parse, CoreChatConversation, CoreChatMessage, CoreChatMessageKind,
     CoreNoteAttachment, CHAT_PART_MAX_TRANSCRIPT_BYTES,
@@ -25,7 +25,8 @@ use uuid::Uuid;
 use super::{reference_of, thread, threads, ChatThread};
 use crate::model::VaultModel;
 use crate::transfers::{
-    chunk, download, free_name, safe_file_name, ChunkCache, DownloadTarget, Internal, Unfinished,
+    chunk, download, free_name, reading_client, safe_file_name, ChunkCache, DownloadTarget,
+    Internal, Unfinished,
 };
 use crate::VaultError;
 
@@ -49,13 +50,6 @@ fn unreadable() -> VaultError {
 }
 
 impl Reader {
-    fn client(&self) -> Result<SealbookClient, VaultError> {
-        Ok(SealbookClient::with_state_and_tls(
-            self.state.clone(),
-            self.pinned.clone(),
-        )?)
-    }
-
     pub async fn transcript(
         &self,
         entry: &CoreNoteAttachment,
@@ -80,7 +74,7 @@ impl Reader {
         if reference.byte_size > 4 * u64::from(CHAT_PART_MAX_TRANSCRIPT_BYTES) {
             return Err(unreadable());
         }
-        let client = self.client()?;
+        let client = reading_client(self.state.clone(), self.pinned.clone())?;
         let mut bytes = Vec::new();
         let mut digests = Vec::new();
         let mut decrypted = 0;
