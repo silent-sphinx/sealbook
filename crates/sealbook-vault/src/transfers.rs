@@ -10,7 +10,8 @@
 //! server already holds. Nothing here writes the plan unsealed.
 //!
 //! **An identical file is not stored twice.** An upload whose folder already has
-//! a file of the same name and content finishes as skipped.
+//! a file of the same name and content finishes as skipped. One of the same name
+//! and other content is numbered: see [`crate::drive_names`].
 //!
 //! **Message imports are queued here too**, one at a time, and resume the same
 //! way: see [`crate::chats`].
@@ -20,7 +21,7 @@
 //! read, so a tampered or stale cache file fails to open and is fetched again.
 //! The cache is only ever a copy.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::future::Future;
 use std::io::{self, Write};
@@ -43,12 +44,18 @@ use uuid::Uuid;
 use crate::chats::import::{self, ImportRecord, StoredMedia};
 use crate::chats::read::{self, Reader, Transcripts};
 use crate::chats::{ChatCommand, Thumbnailer};
+use crate::drive_names::{free_file_name, is_numbered, keep_apart};
 use crate::model::VaultModel;
 use crate::store::{create_private_dir, write_private, BlobSealer};
 use crate::{Command, EventSink, VaultError, VaultEvent};
 
 /// The default budget for downloaded chunks kept on this device.
 pub const CACHE_BUDGET: u64 = 1024 * 1024 * 1024;
+
+/// How many uploads run together. A small file is mostly waiting for answers, so
+/// others fit beside it. One of several chunks fills the connection by itself, so
+/// only one of those runs at a time.
+const UPLOADS_AT_ONCE: usize = 3;
 
 const QUEUE_RECORD: &str = "transfers.sbx";
 const IMPORT_RECORD: &str = "chat-imports.sbx";
@@ -117,7 +124,11 @@ pub struct DrivePreview {
 #[derive(Clone, Debug)]
 pub enum DownloadTarget {
     /// A file the person asked to keep, in a folder they chose.
-    Export { dir: PathBuf },
+    Export {
+        dir: PathBuf,
+        /// When its content last changed, as stored, which the copy is dated with.
+        modified_at: Option<String>,
+    },
     /// A copy to open in another program: in a private folder that is wiped on
     /// lock, quit and start-up, whether or not the account is unlocked again.
     Open,
@@ -146,6 +157,7 @@ pub(crate) enum TransferCommand {
     },
     CancelUploads,
     Download {
+        id: Uuid,
         name: String,
         reference: Box<UploadedAttachment>,
         target: DownloadTarget,
@@ -155,6 +167,9 @@ pub(crate) enum TransferCommand {
         reference: Box<UploadedAttachment>,
         max: usize,
         reply: oneshot::Sender<Result<Vec<u8>, VaultError>>,
+    },
+    Held {
+        reply: oneshot::Sender<Result<HeldFiles, VaultError>>,
     },
     Usage {
         reply: oneshot::Sender<Result<sealbook_protocol::AttachmentUsageResponse, VaultError>>,
@@ -173,6 +188,7 @@ impl TransferCommand {
             Self::Upload { reply, .. } => drop(reply.send(Err(error))),
             Self::Download { reply, .. } => drop(reply.send(Err(error))),
             Self::Preview { reply, .. } => drop(reply.send(Err(error))),
+            Self::Held { reply } => drop(reply.send(Err(error))),
             Self::Usage { reply } => drop(reply.send(Err(error))),
             Self::Chat(command) => command.fail(error),
             _ => {}
@@ -365,6 +381,7 @@ impl Worker {
             TransferCommand::Cancel { id } => self.cancel(id),
             TransferCommand::CancelUploads => self.cancel_uploads(),
             TransferCommand::Download {
+                id,
                 name,
                 reference,
                 target,
@@ -374,7 +391,6 @@ impl Worker {
                     let _ = reply.send(Err(VaultError::NotUnlocked));
                     return;
                 }
-                let id = Uuid::new_v4();
                 let info = TransferInfo {
                     id,
                     direction: Direction::Download,
@@ -414,6 +430,19 @@ impl Worker {
                 let cache = chunk_cache(live);
                 self.spawn(async move {
                     let result = preview(state, pinned, cache, &reference, max).await;
+                    let _ = reply.send(result);
+                });
+            }
+            TransferCommand::Held { reply } => {
+                let Some(live) = &self.live else {
+                    let _ = reply.send(Err(VaultError::NotUnlocked));
+                    return;
+                };
+                let cache = chunk_cache(live);
+                self.spawn(async move {
+                    let result = tokio::task::spawn_blocking(move || cache.held())
+                        .await
+                        .map_err(|_| VaultError::Gone);
                     let _ = reply.send(result);
                 });
             }
@@ -685,19 +714,48 @@ impl Worker {
         })
     }
 
-    /// Starts the next waiting upload and the next waiting download, one of each
-    /// at a time.
-    fn start_next(&mut self) {
-        if !self.running(Direction::Upload) {
-            let next = self.uploads.iter().find(|record| {
-                self.jobs.iter().any(|job| {
+    /// The first waiting upload that can run beside those running now.
+    fn next_upload(&self) -> Option<&UploadRecord> {
+        let running: Vec<&UploadRecord> = self
+            .jobs
+            .iter()
+            .filter(|job| job.abort.as_ref().is_some_and(|abort| !abort.is_finished()))
+            .filter_map(|job| self.uploads.iter().find(|record| record.id == job.info.id))
+            .collect();
+        if running.len() >= UPLOADS_AT_ONCE {
+            return None;
+        }
+        let large = |record: &UploadRecord| record.plan.chunk_count > 1;
+        self.uploads.iter().find(|record| {
+            let held_up = running.iter().any(|other| {
+                // Two copies of a file sent together would both be stored, as
+                // neither would find the other in the drive.
+                let alike =
+                    other.folder_id == record.folder_id && other.name.trim() == record.name.trim();
+                alike || (large(other) && large(record))
+            });
+            !held_up
+                && self.jobs.iter().any(|job| {
                     job.info.id == record.id
                         && job.abort.is_none()
                         && job.info.state == TransferState::Queued
                 })
-            });
-            if let Some(record) = next.cloned() {
-                self.start_upload(record);
+        })
+    }
+
+    /// Starts as many waiting uploads as can run together, and the next waiting
+    /// import and download, one of each at a time.
+    fn start_next(&mut self) {
+        while let Some(record) = self.next_upload().cloned() {
+            let id = record.id;
+            self.start_upload(record);
+            // Without a session nothing starts, and it would be found again.
+            if !self
+                .jobs
+                .iter()
+                .any(|job| job.info.id == id && job.abort.is_some())
+            {
+                break;
             }
         }
         if !self.running(Direction::Import) {
@@ -1083,6 +1141,13 @@ pub(crate) fn modified_of(meta: &fs::Metadata) -> (u64, u32) {
         .map_or((0, 0), |since| (since.as_secs(), since.subsec_nanos()))
 }
 
+/// The date of the record's file as payloads hold one. A disk that keeps no
+/// dates gives the epoch, which is not one.
+fn modified_stamp(record: &UploadRecord) -> Option<String> {
+    let seconds = i64::try_from(record.modified.0).ok().filter(|at| *at > 0)?;
+    Some(jiff::Timestamp::from_second(seconds).ok()?.to_string())
+}
+
 pub(crate) async fn build_client(
     state: LocalState,
     pinned: Option<rustls_pki_types::CertificateDer<'static>>,
@@ -1090,6 +1155,15 @@ pub(crate) async fn build_client(
     let mut client = SealbookClient::with_state_and_tls(state, pinned)?;
     client.refresh_collection_key().await?;
     Ok(client)
+}
+
+/// A client that only reads files. Each is opened with a key of its own, so
+/// nothing is asked of the server until a chunk is not in the cache.
+pub(crate) fn reading_client(
+    state: LocalState,
+    pinned: Option<rustls_pki_types::CertificateDer<'static>>,
+) -> Result<SealbookClient, VaultError> {
+    Ok(SealbookClient::with_state_and_tls(state, pinned)?)
 }
 
 /// A file read a range at a time, off the vault's thread.
@@ -1249,6 +1323,7 @@ async fn upload(
             None,
         )),
         preview,
+        modified_at: modified_stamp(&record),
         raw: None,
     };
     let file_id = record.file_id.clone();
@@ -1256,7 +1331,9 @@ async fn upload(
     vault
         .send(Command::Edit {
             build: Box::new(move |context| {
-                Ok(vec![context.editor.drive_file(&file_id, &draft)?])
+                let write = context.editor.drive_file(&file_id, &draft)?;
+                // Named here, as two uploads of one name can end side by side.
+                Ok(keep_apart(context, vec![write])?.0)
             }),
             reply,
         })
@@ -1277,7 +1354,8 @@ pub(crate) async fn current_model(
     model.ok_or(VaultError::NotUnlocked)
 }
 
-/// Whether the destination folder already has this file, by name and content.
+/// Whether the destination folder already has this file, by name and content. Its
+/// copy has a number if the name was taken when it was stored.
 /// The file is only read when a stored one has the same name and size.
 async fn already_stored(
     vault: &mpsc::WeakUnboundedSender<Command>,
@@ -1287,13 +1365,19 @@ async fn already_stored(
     let folder = model.drive_container(&record.folder_id);
     // Stored names are trimmed when written.
     let name = record.name.trim();
-    let hashes: HashSet<&str> = model
+    let alike: Vec<_> = model
         .drive_files()
         .filter(|file| {
             file.trashed_at.is_none()
-                && file.name == name
+                && (file.name == name || is_numbered(&file.name, name))
                 && model.drive_container(&file.folder_id) == folder
         })
+        .collect();
+    if !alike.iter().any(|file| file.name == name) {
+        return Ok(false);
+    }
+    let hashes: HashSet<&str> = alike
+        .iter()
         .filter_map(|file| file.file.as_ref())
         .filter(|entry| {
             entry.byte_size == record.size && entry.chunk_size == record.plan.chunk_size
@@ -1325,6 +1409,28 @@ async fn content_hash(record: &UploadRecord) -> Result<String, VaultError> {
         digests.push(sealbook_core::attachment_chunk_digest(&chunk));
     }
     Ok(sealbook_core::attachment_content_hash(&digests)?)
+}
+
+/// How many chunks of each downloaded file this device holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeldFiles(HashMap<Uuid, u32>);
+
+impl HeldFiles {
+    /// Whether all `chunk_count` chunks of the file are here, so opening it
+    /// needs no server.
+    pub fn whole(&self, id: Uuid, chunk_count: u32) -> bool {
+        self.0.get(&id).is_some_and(|chunks| *chunks >= chunk_count)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl FromIterator<(Uuid, u32)> for HeldFiles {
+    fn from_iter<T: IntoIterator<Item = (Uuid, u32)>>(chunks: T) -> Self {
+        Self(chunks.into_iter().collect())
+    }
 }
 
 /// Chunks kept as the server sent them: the nonce, a newline, then the
@@ -1378,6 +1484,29 @@ impl ChunkCache {
 
     fn remove(&self, id: Uuid, index: u32) {
         let _ = fs::remove_file(self.path(id, index));
+    }
+
+    fn held(&self) -> HeldFiles {
+        let Ok(attachments) = fs::read_dir(&self.dir) else {
+            return HeldFiles::default();
+        };
+        attachments
+            .flatten()
+            .filter_map(|attachment| {
+                let id = attachment.file_name().to_str()?.parse().ok()?;
+                // A chunk still being written has a name that is not a number.
+                let chunks = fs::read_dir(attachment.path())
+                    .ok()?
+                    .flatten()
+                    .filter(|chunk| {
+                        let name = chunk.file_name();
+                        name.to_str()
+                            .is_some_and(|name| name.parse::<u32>().is_ok())
+                    })
+                    .count();
+                (chunks > 0).then_some((id, chunks as u32))
+            })
+            .collect()
     }
 
     /// Drops the least recently used chunks until the cache fits its budget.
@@ -1438,7 +1567,7 @@ async fn preview(
     reference: &UploadedAttachment,
     max: usize,
 ) -> Result<Vec<u8>, VaultError> {
-    let client = build_client(state, pinned).await?;
+    let client = reading_client(state, pinned)?;
     let mut bytes = Vec::new();
     for index in 0..reference.chunk_count {
         if bytes.len() >= max {
@@ -1487,9 +1616,9 @@ pub(crate) async fn download(
     target: DownloadTarget,
     internal: &mpsc::UnboundedSender<Internal>,
 ) -> Result<PathBuf, VaultError> {
-    let (dir, private) = match &target {
-        DownloadTarget::Export { dir } => (dir.clone(), false),
-        DownloadTarget::Open => (open_dir.join(Uuid::new_v4().to_string()), true),
+    let (dir, modified_at, private) = match target {
+        DownloadTarget::Export { dir, modified_at } => (dir, modified_at, false),
+        DownloadTarget::Open => (open_dir.join(Uuid::new_v4().to_string()), None, true),
     };
     let io = |error: io::Error| VaultError::File(error.to_string());
     if private {
@@ -1498,7 +1627,7 @@ pub(crate) async fn download(
     } else {
         fs::create_dir_all(&dir).map_err(io)?;
     }
-    let client = build_client(state, pinned).await?;
+    let client = reading_client(state, pinned)?;
     let partial = dir.join(format!(".{}.part", Uuid::new_v4()));
     let unfinished = Unfinished::new(&partial);
     {
@@ -1523,6 +1652,10 @@ pub(crate) async fn download(
             });
         }
         verify_download(reference, &digests, decrypted)?;
+        if let Some(at) = modified_at.and_then(|stamp| stamp.parse::<jiff::Timestamp>().ok()) {
+            // Not every disk takes every date, and the file is whole without it.
+            let _ = file.set_modified(at.into());
+        }
         file.sync_all().map_err(io)?;
     }
     let destination = free_name(&dir, &safe_file_name(name));
@@ -1534,18 +1667,7 @@ pub(crate) async fn download(
 /// `name` in `dir`, or `name (2)`, `name (3)` and so on when taken, so a
 /// download never replaces a file the person already has.
 pub fn free_name(dir: &Path, name: &str) -> PathBuf {
-    let first = dir.join(name);
-    if !first.exists() {
-        return first;
-    }
-    let (stem, extension) = match name.rfind('.').filter(|dot| *dot > 0) {
-        Some(dot) => (&name[..dot], &name[dot..]),
-        None => (name, ""),
-    };
-    (2..)
-        .map(|n| dir.join(format!("{stem} ({n}){extension}")))
-        .find(|candidate| !candidate.exists())
-        .expect("an unused name")
+    dir.join(free_file_name(name, |name| dir.join(name).exists()))
 }
 
 const MAX_NAME_BYTES: usize = 120;

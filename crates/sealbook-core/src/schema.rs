@@ -350,6 +350,7 @@ fn drive_file() -> Value {
             "folderId": id("Carried as stored when it is not a UUID. A folder that is gone reads as the root."),
             "file": { "$ref": "#/$defs/Attachment" },
             "preview": { "$ref": "#/$defs/Attachment" },
+            "modifiedAt": timestamp_note("When the content last changed on the device it came from. Absent when that is not known."),
             "createdAt": timestamp(),
             "updatedAt": timestamp(),
         }),

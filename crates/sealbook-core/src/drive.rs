@@ -5,9 +5,13 @@
 //! fetch and verify them. `preview` is a second, much smaller blob for a
 //! thumbnail, kept out of the payload so a listing stays small.
 //!
-//! `file` and `preview` are written together. A draft with no `file`, which is
-//! what a stored entry this build cannot read parses to, leaves both as stored,
-//! so renaming such a file cannot drop the only reference to its bytes.
+//! `modifiedAt` is when the content last changed on the device it came from,
+//! where `updatedAt` also moves with a rename.
+//!
+//! `file`, `preview` and `modifiedAt` are written together. A draft with no
+//! `file`, which is what a stored entry this build cannot read parses to, leaves
+//! them as stored, so renaming such a file cannot drop the only reference to its
+//! bytes.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -44,11 +48,12 @@ pub const DRIVE_FILE_KEYS: &[&str] = &[
     "folderId",
     "file",
     "preview",
+    "modifiedAt",
     "createdAt",
     "updatedAt",
 ];
 
-const CONTENT_KEYS: &[&str] = &["file", "preview"];
+const CONTENT_KEYS: &[&str] = &["file", "preview", "modifiedAt"];
 
 /// The root folder's id, as a string, since that is how every host holds a
 /// file's `folderId`.
@@ -117,12 +122,16 @@ impl CoreDriveFolder {
 pub struct CoreDriveFileDraft {
     pub name: String,
     pub folder_id: String,
-    /// `None` keeps the stored `file` and `preview`. A new file needs one.
+    /// `None` keeps the stored `file`, `preview` and `modifiedAt`. A new file needs one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<CoreNoteAttachment>,
     /// Written only beside a `file`, where `None` removes the stored one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<CoreNoteAttachment>,
+    /// Written only beside a `file`, as `preview` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub modified_at: Option<String>,
     /// The payload this draft came from, when it came from one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw: Option<String>,
@@ -139,6 +148,9 @@ pub struct CoreDriveFile {
     pub file: Option<CoreNoteAttachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<CoreNoteAttachment>,
+    /// When the content last changed before it was stored, if that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -158,6 +170,7 @@ impl CoreDriveFile {
             folder_id: self.folder_id.clone(),
             file: self.file.clone(),
             preview: self.preview.clone(),
+            modified_at: self.modified_at.clone(),
             raw: Some(self.raw.clone()),
         }
     }
@@ -221,6 +234,7 @@ pub fn drive_file_parse(id: &str, raw: &str) -> CoreDriveFile {
             folder_id: default_drive_folder_id(),
             file: None,
             preview: None,
+            modified_at: None,
             created_at: None,
             updated_at: None,
             trashed_at: None,
@@ -238,6 +252,7 @@ pub fn drive_file_parse(id: &str, raw: &str) -> CoreDriveFile {
         folder_id: resolve_drive_folder_id(trimmed(&object, "folderId")),
         file,
         preview: object.get("preview").and_then(parse_attachment),
+        modified_at: trimmed(&object, "modifiedAt"),
         created_at: trimmed(&object, "createdAt"),
         updated_at: trimmed(&object, "updatedAt"),
         trashed_at: crate::trash::stored_trashed_at(CorePayloadKind::DriveFile, &object),
@@ -271,6 +286,9 @@ pub fn drive_file_write(draft: &CoreDriveFileDraft, now: &str) -> Result<String,
             fields.insert("file".into(), attachment_json(file));
             if let Some(preview) = &draft.preview {
                 fields.insert("preview".into(), attachment_json(preview));
+            }
+            if let Some(modified) = present(draft.modified_at.as_deref()) {
+                fields.insert("modifiedAt".into(), json!(modified));
             }
         }
         None => owned.retain(|key| !CONTENT_KEYS.contains(key)),

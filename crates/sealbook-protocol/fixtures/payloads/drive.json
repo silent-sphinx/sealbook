@@ -294,6 +294,34 @@
       },
       "id": "f8",
       "raw": "{\"@type\":\"DriveFile\",\"version\":\"9.0\",\"name\":\"Report.pdf\",\"folderId\":\"3b1f5c0a-0000-4000-8000-000000000010\",\"file\":{\"id\":\"3b1f5c0a-0000-4000-8000-000000000001\",\"filename\":\"report.pdf\",\"mimeType\":\"application/pdf\",\"byteSize\":5000000,\"adk\":\"a2V5\",\"contentHash\":\"aGFzaA\",\"chunkSize\":4194304,\"chunkCount\":2},\"createdAt\":\"2026-12-01T00:00:00Z\",\"updatedAt\":\"2026-12-01T00:00:00Z\"}"
+    },
+    {
+      "case": "a file with the date its content last changed",
+      "file": {
+        "created_at": "2026-12-01T00:00:00Z",
+        "file": {
+          "adk": "a2V5",
+          "byte_size": 2048,
+          "chunk_count": 1,
+          "chunk_size": 4194304,
+          "content_hash": "aGFzaA",
+          "extra": "{}",
+          "filename": "beach.jpg",
+          "height": 600,
+          "id": "3b1f5c0a-0000-4000-8000-000000000002",
+          "mime_type": "image/jpeg",
+          "width": 800
+        },
+        "folder_id": "3b1f5c0a-0000-4000-8000-000000000010",
+        "id": "f2",
+        "modified_at": "2019-07-04T09:30:00Z",
+        "name": "Beach.jpg",
+        "raw": "{\"@type\":\"DriveFile\",\"version\":\"1.1\",\"name\":\"Beach.jpg\",\"folderId\":\"3b1f5c0a-0000-4000-8000-000000000010\",\"file\":{\"id\":\"3b1f5c0a-0000-4000-8000-000000000002\",\"filename\":\"beach.jpg\",\"mimeType\":\"image/jpeg\",\"byteSize\":2048,\"adk\":\"a2V5\",\"contentHash\":\"aGFzaA\",\"chunkSize\":4194304,\"chunkCount\":1,\"width\":800,\"height\":600},\"createdAt\":\"2026-12-01T00:00:00Z\",\"updatedAt\":\"2026-12-01T00:00:00Z\",\"modifiedAt\":\"2019-07-04T09:30:00Z\"}",
+        "readable": true,
+        "updated_at": "2026-12-01T00:00:00Z"
+      },
+      "id": "f2",
+      "raw": "{\"@type\":\"DriveFile\",\"version\":\"1.1\",\"name\":\"Beach.jpg\",\"folderId\":\"3b1f5c0a-0000-4000-8000-000000000010\",\"file\":{\"id\":\"3b1f5c0a-0000-4000-8000-000000000002\",\"filename\":\"beach.jpg\",\"mimeType\":\"image/jpeg\",\"byteSize\":2048,\"adk\":\"a2V5\",\"contentHash\":\"aGFzaA\",\"chunkSize\":4194304,\"chunkCount\":1,\"width\":800,\"height\":600},\"createdAt\":\"2026-12-01T00:00:00Z\",\"updatedAt\":\"2026-12-01T00:00:00Z\",\"modifiedAt\":\"2019-07-04T09:30:00Z\"}"
     }
   ],
   "writes": [
@@ -417,6 +445,59 @@
         "raw": "{\"@type\":\"DriveFile\",\"createdAt\":\"2026-12-01T00:00:00Z\",\"file\":{\"adk\":\"a2V5\",\"byteSize\":2048,\"chunkCount\":1,\"chunkSize\":4194304,\"contentHash\":\"aGFzaA\",\"filename\":\"beach.jpg\",\"height\":600,\"id\":\"3b1f5c0a-0000-4000-8000-000000000002\",\"mimeType\":\"image/jpeg\",\"width\":800},\"folderId\":\"3b1f5c0a-0000-4000-8000-000000000010\",\"name\":\"Beach.jpg\",\"preview\":{\"adk\":\"a2V5\",\"byteSize\":900,\"chunkCount\":1,\"chunkSize\":4194304,\"contentHash\":\"aGFzaA\",\"filename\":\"thumb.jpg\",\"height\":240,\"id\":\"3b1f5c0a-0000-4000-8000-000000000003\",\"mimeType\":\"image/jpeg\",\"width\":320},\"updatedAt\":\"2026-12-01T00:00:00Z\",\"version\":\"1.1\"}"
       },
       "payload": "{\"@type\":\"DriveFile\",\"createdAt\":\"2026-12-01T00:00:00Z\",\"file\":{\"adk\":\"a2V5\",\"byteSize\":2048,\"chunkCount\":1,\"chunkSize\":4194304,\"contentHash\":\"aGFzaA\",\"filename\":\"beach.jpg\",\"height\":600,\"id\":\"3b1f5c0a-0000-4000-8000-000000000002\",\"mimeType\":\"image/jpeg\",\"width\":800},\"folderId\":\"00000000-0000-0000-0000-000000000007\",\"name\":\"Renamed.jpg\",\"preview\":{\"adk\":\"a2V5\",\"byteSize\":900,\"chunkCount\":1,\"chunkSize\":4194304,\"contentHash\":\"aGFzaA\",\"filename\":\"thumb.jpg\",\"height\":240,\"id\":\"3b1f5c0a-0000-4000-8000-000000000003\",\"mimeType\":\"image/jpeg\",\"width\":320},\"updatedAt\":\"2026-12-05T12:00:00Z\",\"version\":\"1.1\"}"
+    },
+    {
+      "case": "a file with the date its content last changed",
+      "draft": {
+        "file": {
+          "adk": "a2V5",
+          "byte_size": 2048,
+          "chunk_count": 1,
+          "chunk_size": 4194304,
+          "content_hash": "aGFzaA",
+          "extra": "{}",
+          "filename": "beach.jpg",
+          "height": 600,
+          "id": "3b1f5c0a-0000-4000-8000-000000000002",
+          "mime_type": "image/jpeg",
+          "width": 800
+        },
+        "folder_id": "3b1f5c0a-0000-4000-8000-000000000010",
+        "name": "Beach.jpg",
+        "modified_at": "2019-07-04T09:30:00Z"
+      },
+      "payload": "{\"@type\":\"DriveFile\",\"createdAt\":\"2026-12-05T12:00:00Z\",\"file\":{\"adk\":\"a2V5\",\"byteSize\":2048,\"chunkCount\":1,\"chunkSize\":4194304,\"contentHash\":\"aGFzaA\",\"filename\":\"beach.jpg\",\"height\":600,\"id\":\"3b1f5c0a-0000-4000-8000-000000000002\",\"mimeType\":\"image/jpeg\",\"width\":800},\"folderId\":\"3b1f5c0a-0000-4000-8000-000000000010\",\"modifiedAt\":\"2019-07-04T09:30:00Z\",\"name\":\"Beach.jpg\",\"updatedAt\":\"2026-12-05T12:00:00Z\",\"version\":\"1.1\"}"
+    },
+    {
+      "case": "a draft with no content keeps the stored date",
+      "draft": {
+        "name": "Renamed.jpg",
+        "folder_id": "3b1f5c0a-0000-4000-8000-000000000010",
+        "raw": "{\"@type\":\"DriveFile\",\"createdAt\":\"2026-12-01T00:00:00Z\",\"file\":{\"adk\":\"a2V5\",\"byteSize\":2048,\"chunkCount\":1,\"chunkSize\":4194304,\"contentHash\":\"aGFzaA\",\"filename\":\"beach.jpg\",\"height\":600,\"id\":\"3b1f5c0a-0000-4000-8000-000000000002\",\"mimeType\":\"image/jpeg\",\"width\":800},\"folderId\":\"3b1f5c0a-0000-4000-8000-000000000010\",\"modifiedAt\":\"2019-07-04T09:30:00Z\",\"name\":\"Beach.jpg\",\"updatedAt\":\"2026-12-01T00:00:00Z\",\"version\":\"1.1\"}"
+      },
+      "payload": "{\"@type\":\"DriveFile\",\"createdAt\":\"2026-12-01T00:00:00Z\",\"file\":{\"adk\":\"a2V5\",\"byteSize\":2048,\"chunkCount\":1,\"chunkSize\":4194304,\"contentHash\":\"aGFzaA\",\"filename\":\"beach.jpg\",\"height\":600,\"id\":\"3b1f5c0a-0000-4000-8000-000000000002\",\"mimeType\":\"image/jpeg\",\"width\":800},\"folderId\":\"3b1f5c0a-0000-4000-8000-000000000010\",\"modifiedAt\":\"2019-07-04T09:30:00Z\",\"name\":\"Renamed.jpg\",\"updatedAt\":\"2026-12-05T12:00:00Z\",\"version\":\"1.1\"}"
+    },
+    {
+      "case": "new content without a date removes the old one",
+      "draft": {
+        "file": {
+          "adk": "a2V5",
+          "byte_size": 2048,
+          "chunk_count": 1,
+          "chunk_size": 4194304,
+          "content_hash": "aGFzaA",
+          "extra": "{}",
+          "filename": "beach.jpg",
+          "height": 600,
+          "id": "3b1f5c0a-0000-4000-8000-000000000002",
+          "mime_type": "image/jpeg",
+          "width": 800
+        },
+        "folder_id": "3b1f5c0a-0000-4000-8000-000000000010",
+        "name": "Beach.jpg",
+        "raw": "{\"@type\":\"DriveFile\",\"createdAt\":\"2026-12-01T00:00:00Z\",\"file\":{\"adk\":\"a2V5\",\"byteSize\":2048,\"chunkCount\":1,\"chunkSize\":4194304,\"contentHash\":\"aGFzaA\",\"filename\":\"beach.jpg\",\"height\":600,\"id\":\"3b1f5c0a-0000-4000-8000-000000000002\",\"mimeType\":\"image/jpeg\",\"width\":800},\"folderId\":\"3b1f5c0a-0000-4000-8000-000000000010\",\"modifiedAt\":\"2019-07-04T09:30:00Z\",\"name\":\"Beach.jpg\",\"updatedAt\":\"2026-12-01T00:00:00Z\",\"version\":\"1.1\"}"
+      },
+      "payload": "{\"@type\":\"DriveFile\",\"createdAt\":\"2026-12-01T00:00:00Z\",\"file\":{\"adk\":\"a2V5\",\"byteSize\":2048,\"chunkCount\":1,\"chunkSize\":4194304,\"contentHash\":\"aGFzaA\",\"filename\":\"beach.jpg\",\"height\":600,\"id\":\"3b1f5c0a-0000-4000-8000-000000000002\",\"mimeType\":\"image/jpeg\",\"width\":800},\"folderId\":\"3b1f5c0a-0000-4000-8000-000000000010\",\"name\":\"Beach.jpg\",\"updatedAt\":\"2026-12-05T12:00:00Z\",\"version\":\"1.1\"}"
     }
   ]
 }

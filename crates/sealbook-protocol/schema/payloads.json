@@ -1224,6 +1224,11 @@
           "format": "uuid",
           "type": "string"
         },
+        "modifiedAt": {
+          "description": "When the content last changed on the device it came from. Absent when that is not known.",
+          "format": "date-time",
+          "type": "string"
+        },
         "name": {
           "type": "string"
         },
