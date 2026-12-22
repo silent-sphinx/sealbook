@@ -715,6 +715,9 @@ impl HttpClient {
             // Cleartext would undo the point of the transport, and the app's
             // network security config refused it before this existed.
             .https_only(true)
+            // The API never redirects, and following one would send the request
+            // to, and record the certificate of, a server the user did not name.
+            .redirect(reqwest::redirect::Policy::none())
             .tls_info(true)
             .connect_timeout(timeout)
             .timeout(timeout)
@@ -1193,5 +1196,33 @@ mod transport_tests {
             HttpClient::new(None, Vec::new(), vec![vec![0u8; 8]], 5),
             Err(HttpError::Tls { .. })
         ));
+    }
+
+    #[test]
+    fn a_redirect_is_handed_back_and_not_followed() {
+        let own = Authority::new();
+        let elsewhere = Server::start(&own, OK.into());
+        let server = Server::start(
+            &own,
+            format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nlocation: {}/\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                elsewhere.url
+            ),
+        );
+
+        let client = client(Vec::new(), vec![own.der]);
+        assert_eq!(get(&client, &server.url).unwrap().status, 307);
+        let chunk = client
+            .request_bytes(
+                "PUT".into(),
+                server.url.clone(),
+                Some(vec![1]),
+                Vec::new(),
+                None,
+                Some("token".into()),
+            )
+            .unwrap();
+        assert_eq!(chunk.status, 307);
+        assert!(elsewhere.asked().is_empty());
     }
 }
