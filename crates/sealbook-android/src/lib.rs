@@ -683,11 +683,12 @@ impl HttpClient {
             .and_then(|slot| slot.clone())
     }
 
-    /// Trusts the public roots, plus `extra_trust_pem` (a development server's
-    /// certificate, debug builds only), `platform_roots`, the DER certificates
-    /// of the device's own trust store, and `chosen_roots`, the DER of a
-    /// certificate the user chose for the server. Only the public and platform
-    /// roots make a certificate count as publicly trusted.
+    /// Trusts only `chosen_roots`, the DER of the certificates the user chose
+    /// for the server, when there are any. Otherwise trusts the public roots,
+    /// plus `extra_trust_pem` (a development server's certificate, debug builds
+    /// only) and `platform_roots`, the DER certificates of the device's own
+    /// trust store. Only the public and platform roots make a certificate count
+    /// as publicly trusted.
     #[uniffi::constructor]
     pub fn new(
         extra_trust_pem: Option<String>,
@@ -695,14 +696,16 @@ impl HttpClient {
         chosen_roots: Vec<Vec<u8>>,
         timeout_seconds: u32,
     ) -> Result<Arc<Self>, HttpError> {
-        let extra = extra_trust_pem
-            .map(|pem| certificate_from_pem(&pem))
-            .transpose()
-            .map_err(|e| HttpError::Tls { msg: e.to_string() })?;
-        let trust = TrustAnchors::WebPkiPlus {
-            extra,
-            platform: platform_roots.into_iter().map(Into::into).collect(),
-            chosen: chosen_roots.into_iter().map(Into::into).collect(),
+        let trust = if chosen_roots.is_empty() {
+            TrustAnchors::WebPkiPlus {
+                extra: extra_trust_pem
+                    .map(|pem| certificate_from_pem(&pem))
+                    .transpose()
+                    .map_err(|e| HttpError::Tls { msg: e.to_string() })?,
+                platform: platform_roots.into_iter().map(Into::into).collect(),
+            }
+        } else {
+            TrustAnchors::Chosen(chosen_roots.into_iter().map(Into::into).collect())
         };
         let (config, public) = pq_tls_config_noting_public(trust)
             .map_err(|e| HttpError::Tls { msg: e.to_string() })?;
@@ -1043,5 +1046,152 @@ mod safety_tests {
             "opaque_requires_device_proof":false}"#;
         assert!(!server_safety_check(profile.into(), None, None).fatal);
         assert!(server_safety_check(profile.into(), Some(true), Some(true)).fatal);
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Mutex;
+
+    use rcgen::{
+        BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, PKCS_ECDSA_P256_SHA256,
+    };
+
+    struct Authority {
+        der: Vec<u8>,
+        issuer: Issuer<'static, KeyPair>,
+    }
+
+    impl Authority {
+        fn new() -> Self {
+            let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+            let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            let der = params.self_signed(&key).unwrap().der().to_vec();
+            Self {
+                der,
+                issuer: Issuer::new(params, key),
+            }
+        }
+    }
+
+    /// A loopback server on a certificate from one authority, answering every
+    /// request with `answer` and keeping the request lines it was sent.
+    struct Server {
+        url: String,
+        asked: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Server {
+        fn start(authority: &Authority, answer: String) -> Self {
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+            let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+            let leaf = CertificateParams::new(vec!["127.0.0.1".to_string()])
+                .unwrap()
+                .signed_by(&key, &authority.issuer)
+                .unwrap();
+            let key = rustls::pki_types::PrivateKeyDer::try_from(key.serialize_der()).unwrap();
+            let config = Arc::new(
+                rustls::ServerConfig::builder_with_provider(provider)
+                    .with_safe_default_protocol_versions()
+                    .unwrap()
+                    .with_no_client_auth()
+                    .with_single_cert(vec![leaf.der().clone()], key)
+                    .unwrap(),
+            );
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("https://{}", listener.local_addr().unwrap());
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let log = asked.clone();
+            std::thread::spawn(move || {
+                for tcp in listener.incoming() {
+                    let connection = rustls::ServerConnection::new(config.clone()).unwrap();
+                    let mut tls = rustls::StreamOwned::new(connection, tcp.unwrap());
+                    let mut request = Vec::new();
+                    let mut byte = [0u8; 1];
+                    // A client that refuses the certificate leaves before asking.
+                    while !request.ends_with(b"\r\n\r\n") && matches!(tls.read(&mut byte), Ok(1)) {
+                        request.push(byte[0]);
+                    }
+                    if request.is_empty() {
+                        continue;
+                    }
+                    let line = String::from_utf8_lossy(&request)
+                        .lines()
+                        .next()
+                        .unwrap()
+                        .to_string();
+                    log.lock().unwrap().push(line);
+                    let _ = tls.write_all(answer.as_bytes());
+                    tls.conn.send_close_notify();
+                    let _ = tls.flush();
+                }
+            });
+            Self { url, asked }
+        }
+
+        fn asked(&self) -> Vec<String> {
+            self.asked.lock().unwrap().clone()
+        }
+    }
+
+    const OK: &str = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
+
+    fn get(client: &HttpClient, url: &str) -> Result<HttpResponse, HttpError> {
+        client.request("GET".into(), url.into(), None, None)
+    }
+
+    fn client(platform: Vec<Vec<u8>>, chosen: Vec<Vec<u8>>) -> Arc<HttpClient> {
+        HttpClient::new(None, platform, chosen, 5).unwrap()
+    }
+
+    #[test]
+    fn a_chosen_authority_shuts_out_the_public_ones() {
+        let (public, own) = (Authority::new(), Authority::new());
+        let server = Server::start(&public, OK.into());
+
+        let refused = get(
+            &client(vec![public.der.clone()], vec![own.der.clone()]),
+            &server.url,
+        );
+
+        assert!(refused
+            .err()
+            .expect("a public certificate was accepted in place of the chosen one")
+            .to_string()
+            .contains("certificate"));
+        assert!(server.asked().is_empty());
+    }
+
+    #[test]
+    fn a_server_on_the_chosen_authority_is_reached_and_is_not_public() {
+        let (public, own) = (Authority::new(), Authority::new());
+        let server = Server::start(&own, OK.into());
+        let client = client(vec![public.der], vec![own.der]);
+
+        assert_eq!(get(&client, &server.url).unwrap().body, "ok");
+        assert!(!client.server_certificate().unwrap().publicly_trusted);
+    }
+
+    #[test]
+    fn without_a_chosen_authority_the_public_ones_are_trusted() {
+        let public = Authority::new();
+        let server = Server::start(&public, OK.into());
+        let client = client(vec![public.der], Vec::new());
+
+        assert_eq!(get(&client, &server.url).unwrap().body, "ok");
+        assert!(client.server_certificate().unwrap().publicly_trusted);
+    }
+
+    /// Falling back to the public roots would undo the choice without a word.
+    #[test]
+    fn a_chosen_certificate_that_cannot_be_used_trusts_nothing() {
+        assert!(matches!(
+            HttpClient::new(None, Vec::new(), vec![vec![0u8; 8]], 5),
+            Err(HttpError::Tls { .. })
+        ));
     }
 }
