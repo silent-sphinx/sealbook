@@ -28,14 +28,18 @@ pub enum TrustAnchors {
     WebPki,
     /// Exactly this certificate. The public roots are not trusted.
     Pinned(CertificateDer<'static>),
-    /// The public roots, plus `extra`, the device's own trust store, and
-    /// `chosen`, the certificates a person picked for this server. `extra` must
-    /// be a usable anchor; `platform` and `chosen` entries that are not are
-    /// skipped, since a device store can hold certificates webpki rejects.
+    /// The certificates a person picked for this server, and nothing else. The
+    /// public roots are left out, because one certificate mis-issued for the
+    /// name would otherwise be enough to step around the choice. Entries that
+    /// are not usable anchors are skipped, since a bundle can hold some; with
+    /// none left there is nothing to trust and no client is built.
+    Chosen(Vec<CertificateDer<'static>>),
+    /// The public roots, plus `extra` and the device's own trust store. `extra`
+    /// must be a usable anchor; `platform` entries that are not are skipped,
+    /// since a device store can hold certificates webpki rejects.
     WebPkiPlus {
         extra: Option<CertificateDer<'static>>,
         platform: Vec<CertificateDer<'static>>,
-        chosen: Vec<CertificateDer<'static>>,
     },
 }
 
@@ -47,11 +51,10 @@ impl TrustAnchors {
             Self::Pinned(cert) => roots
                 .add(cert)
                 .map_err(|e| ClientError::Tls(e.to_string()))?,
-            Self::WebPkiPlus {
-                extra,
-                platform,
-                chosen,
-            } => {
+            Self::Chosen(certs) => {
+                roots.add_parsable_certificates(certs);
+            }
+            Self::WebPkiPlus { extra, platform } => {
                 roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
                 if let Some(cert) = extra {
                     roots
@@ -59,7 +62,6 @@ impl TrustAnchors {
                         .map_err(|e| ClientError::Tls(e.to_string()))?;
                 }
                 roots.add_parsable_certificates(platform);
-                roots.add_parsable_certificates(chosen);
             }
         }
         Ok(roots)
@@ -73,7 +75,7 @@ impl TrustAnchors {
     fn public_store(&self) -> RootCertStore {
         let mut roots = RootCertStore::empty();
         match self {
-            Self::Pinned(_) => {}
+            Self::Pinned(_) | Self::Chosen(_) => {}
             Self::WebPki => roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
             Self::WebPkiPlus { platform, .. } => {
                 roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -419,7 +421,6 @@ mod tests {
         let plus = TrustAnchors::WebPkiPlus {
             extra: Some(cert),
             platform: Vec::new(),
-            chosen: Vec::new(),
         }
         .into_store()
         .expect("store");
@@ -434,7 +435,6 @@ mod tests {
         let store = TrustAnchors::WebPkiPlus {
             extra: None,
             platform: vec![cert, CertificateDer::from(vec![0u8; 8])],
-            chosen: Vec::new(),
         }
         .into_store()
         .expect("store");
@@ -479,7 +479,6 @@ mod tests {
         let trust = TrustAnchors::WebPkiPlus {
             extra: None,
             platform: vec![ca],
-            chosen: Vec::new(),
         };
         assert_eq!(verify(trust, &leaf), (true, true));
     }
@@ -489,12 +488,25 @@ mod tests {
     #[test]
     fn a_chosen_certificate_is_trusted_but_not_public() {
         let (ca, leaf) = issued_leaf();
-        let trust = TrustAnchors::WebPkiPlus {
-            extra: None,
-            platform: Vec::new(),
-            chosen: vec![ca],
-        };
-        assert_eq!(verify(trust, &leaf), (true, false));
+        assert_eq!(verify(TrustAnchors::Chosen(vec![ca]), &leaf), (true, false));
+    }
+
+    #[test]
+    fn a_chosen_certificate_shuts_out_the_public_roots() {
+        let cert = certificate_from_pem(TEST_CERT).expect("cert");
+        let store = TrustAnchors::Chosen(vec![cert, CertificateDer::from(vec![0u8; 8])])
+            .into_store()
+            .expect("store");
+        assert_eq!(store.len(), 1);
+    }
+
+    #[test]
+    fn no_usable_chosen_certificate_builds_no_client() {
+        let trust = TrustAnchors::Chosen(vec![CertificateDer::from(vec![0u8; 8])]);
+        assert!(matches!(
+            pq_tls_config_noting_public(trust),
+            Err(ClientError::Tls(_))
+        ));
     }
 
     #[test]
@@ -503,7 +515,6 @@ mod tests {
         let trust = TrustAnchors::WebPkiPlus {
             extra: Some(ca),
             platform: Vec::new(),
-            chosen: Vec::new(),
         };
         assert_eq!(verify(trust, &leaf), (true, false));
     }
