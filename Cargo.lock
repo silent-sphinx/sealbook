@@ -3272,7 +3272,7 @@ dependencies = [
 name = "sealbook-android"
 version = "3.0.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "rand 0.8.8",
  "rcgen",
  "reqwest",
@@ -3318,7 +3318,7 @@ dependencies = [
 name = "sealbook-client"
 version = "3.0.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "rcgen",
  "reqwest",
  "rustls",
@@ -3341,7 +3341,7 @@ dependencies = [
 name = "sealbook-core"
 version = "3.0.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "jsonschema",
  "rand 0.8.8",
  "sealbook-crypto",
@@ -3386,7 +3386,7 @@ dependencies = [
 name = "sealbook-protocol"
 version = "3.0.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "jsonschema",
  "schemars",
  "sealbook-crypto",
@@ -3403,7 +3403,7 @@ dependencies = [
  "anyhow",
  "axum",
  "axum-server",
- "base64 0.22.1",
+ "base64 0.23.1",
  "hex",
  "http-body",
  "hyper-util",
@@ -3437,7 +3437,7 @@ version = "3.0.0"
 dependencies = [
  "axum",
  "axum-server",
- "base64 0.22.1",
+ "base64 0.23.1",
  "directories",
  "fd-lock",
  "jiff",
