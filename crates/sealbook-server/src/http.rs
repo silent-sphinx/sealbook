@@ -14,6 +14,7 @@ use sealbook_protocol::PROTOCOL_VERSION;
 #[derive(Serialize)]
 pub(crate) struct CryptoProfile {
     protocol: &'static str,
+    server_version: &'static str,
     tls_version: &'static str,
     tls_kx_preferred: &'static str,
     tls_kx_pq_required: bool,
@@ -30,6 +31,7 @@ pub(crate) struct CryptoProfile {
 pub(crate) async fn crypto_profile() -> Json<CryptoProfile> {
     Json(CryptoProfile {
         protocol: PROTOCOL_VERSION,
+        server_version: env!("CARGO_PKG_VERSION"),
         tls_version: "TLS1.3",
         tls_kx_preferred: "X25519MLKEM768",
         tls_kx_pq_required: true,

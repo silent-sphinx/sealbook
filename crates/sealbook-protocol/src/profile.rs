@@ -21,6 +21,9 @@ pub const PHRASE_SCHEME: &str = "hybrid-mldsa65-ed25519-v1";
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CryptoProfile {
     pub protocol: Option<String>,
+    /// The server's release, only for showing to a person. Compatibility is
+    /// `protocol`'s to say, so its absence is not a finding.
+    pub server_version: Option<String>,
     pub tls_version: Option<String>,
     pub tls_kx_preferred: Option<String>,
     pub tls_kx_pq_required: Option<bool>,
@@ -299,6 +302,7 @@ mod tests {
     fn standard() -> CryptoProfile {
         CryptoProfile {
             protocol: Some(PROTOCOL_VERSION.into()),
+            server_version: Some("3.0.0".into()),
             tls_version: Some(TLS_VERSION.into()),
             tls_kx_preferred: Some("X25519MLKEM768".into()),
             tls_kx_pq_required: Some(true),
@@ -357,6 +361,13 @@ mod tests {
             fields(&findings, Severity::Warn),
             ["protocol", "object_aead"]
         );
+    }
+
+    #[test]
+    fn a_server_that_does_not_report_its_version_has_no_finding() {
+        let mut profile = standard();
+        profile.server_version = None;
+        assert!(evaluate_crypto_profile(&profile, None).is_empty());
     }
 
     #[test]

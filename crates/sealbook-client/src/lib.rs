@@ -95,6 +95,9 @@ pub use sealbook_core::{
 };
 pub use sealbook_core::{upgrade_pending_message, CoreError};
 
+pub use sealbook_protocol::profile::{
+    evaluate_crypto_profile, has_fatal, CryptoProfile, ProfileFinding, Severity,
+};
 pub use sealbook_protocol::{
     merge_payload, ACCOUNT_EXPORT_TYPE, ACCOUNT_EXPORT_VERSION, ADDRESS_BOOK_CONTENT_TYPE,
     ADDRESS_BOOK_ID_PROP, BOOKMARK_COLLECTION_CONTENT_TYPE, BOOKMARK_CONTENT_TYPE,
