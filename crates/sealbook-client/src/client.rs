@@ -4,6 +4,7 @@
 use rustls::pki_types::CertificateDer;
 
 use sealbook_crypto::CollectionKey;
+use sealbook_protocol::profile::CryptoProfile;
 use sealbook_protocol::{speaks_protocol, ProtocolReport};
 
 use crate::tls::https_client;
@@ -155,6 +156,36 @@ impl SealbookClient {
         }
         Ok(())
     }
+
+    /// What `server` says about itself, for showing to a person choosing one.
+    /// [`ClientError::NotSealbook`] when something else answers at the address.
+    pub async fn server_profile(&self, server: &str) -> Result<CryptoProfile, ClientError> {
+        let resp = self
+            .http
+            .get(format!("{server}/health/crypto"))
+            .send()
+            .await?;
+        let status = resp.status();
+        // A Sealbook server always serves this route, so a refusal is another
+        // service's. A 5xx may be a proxy whose Sealbook server is down.
+        if status.is_client_error() {
+            return Err(ClientError::NotSealbook);
+        }
+        let bytes = resp.bytes().await?;
+        if !status.is_success() {
+            return Err(status_error(status, &bytes));
+        }
+        serde_json::from_slice::<CryptoProfile>(&bytes)
+            .ok()
+            .filter(|profile| {
+                profile
+                    .protocol
+                    .as_deref()
+                    .is_some_and(|protocol| protocol.starts_with("sealbook-"))
+            })
+            .ok_or(ClientError::NotSealbook)
+    }
+
     pub(crate) async fn post_json<T: serde::Serialize, R: serde::de::DeserializeOwned>(
         &self,
         url: &str,

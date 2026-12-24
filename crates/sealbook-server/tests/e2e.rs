@@ -1735,10 +1735,9 @@ async fn sealbook_client_refuses_a_classical_only_server() {
             "correct horse battery",
         )
         .await;
-    assert!(
-        result.is_err(),
-        "sealbook-client accepted a classical-only TLS server"
-    );
+    let error = result.expect_err("sealbook-client accepted a classical-only TLS server");
+    assert!(error.is_refused_handshake(), "{error:?}");
+    assert!(!error.is_untrusted_certificate(), "{error:?}");
 }
 
 #[tokio::test]
@@ -1800,6 +1799,7 @@ async fn crypto_profile_reports_hybrid_algorithms() {
         .await
         .unwrap();
 
+    assert_eq!(profile["server_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(profile["tls_version"], "TLS1.3");
     assert_eq!(profile["tls_kx_preferred"], "X25519MLKEM768");
     assert_eq!(profile["hpke_ciphersuite"], XWING_CIPHERSUITE);
@@ -1809,6 +1809,55 @@ async fn crypto_profile_reports_hybrid_algorithms() {
     assert_eq!(profile["opaque_requires_device_proof"], true);
     // The Argon2 cost parameters must be visible, not just the algorithm name.
     assert!(profile["opaque_ksf"].as_str().unwrap().contains("m65536"));
+}
+
+#[tokio::test]
+async fn a_client_tells_a_sealbook_server_from_anything_else() {
+    use axum::http::StatusCode;
+    use axum::routing::get;
+
+    let dir = std::env::temp_dir().join(format!("sealbook-server-profile-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let base = spawn_http(dir.join("sealbook.db").to_str().unwrap()).await;
+    let client = SealbookClient::plaintext_http();
+    let profile = client.server_profile(&base).await.expect("a profile");
+    assert_eq!(
+        profile.server_version.as_deref(),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+
+    let app = axum::Router::new()
+        .route("/page/health/crypto", get(|| async { "<html></html>" }))
+        .route(
+            "/json/health/crypto",
+            get(|| async { r#"{"status":"ok"}"# }),
+        )
+        .route(
+            "/other/health/crypto",
+            get(|| async { r#"{"protocol":"h2"}"# }),
+        )
+        .route(
+            "/down/health/crypto",
+            get(|| async { StatusCode::BAD_GATEWAY }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for path in ["page", "json", "other", "missing"] {
+        let error = client
+            .server_profile(&format!("{other}/{path}"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, sealbook_client::ClientError::NotSealbook),
+            "{path}: {error}"
+        );
+    }
+    let error = client
+        .server_profile(&format!("{other}/down"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.http_status(), Some(502));
 }
 
 /// The central fix for the OPAQUE finding: an attacker who cannot sign as a

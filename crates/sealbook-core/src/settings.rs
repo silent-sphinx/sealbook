@@ -21,6 +21,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
+use crate::devices::clamp;
 use crate::payload::{as_object, declared_readable, refuse_newer_major, write_payload};
 use crate::CoreError;
 use sealbook_protocol::PAYLOAD_SCHEMA_VERSION;
@@ -34,8 +35,14 @@ pub const ACCOUNT_SETTINGS_CONTENT_TYPE: &str = "application/sealbook.settings+j
 /// Where settings were sealed before the default calendar took the id. Read only to migrate them off it.
 pub const LEGACY_ACCOUNT_SETTINGS_ID: &str = "00000000-0000-0000-0000-000000000003";
 
-pub const ACCOUNT_SETTINGS_KEYS: &[&str] =
-    &["@type", "version", "features", "contactMode", "accent"];
+pub const ACCOUNT_SETTINGS_KEYS: &[&str] = &[
+    "@type",
+    "version",
+    "features",
+    "contactMode",
+    "accent",
+    "displayName",
+];
 
 /// Also the order the features appear in the UI.
 pub const FEATURES: &[&str] = &[
@@ -54,6 +61,8 @@ pub const DEFAULT_CONTACT_MODE: &str = "basic";
 /// Also the order the swatches appear in the UI.
 pub const ACCENTS: &[&str] = &["blue", "cyan", "green", "amber", "rose", "purple"];
 pub const DEFAULT_ACCENT: &str = "blue";
+
+pub const MAX_DISPLAY_NAME_CHARS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -74,6 +83,9 @@ pub struct CoreAccountSettingsDraft {
     pub unknown_features: Vec<CoreFeatureFlag>,
     pub contact_mode: String,
     pub accent: String,
+    /// What the apps call the person when greeting them. Blank clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     /// The stored payload this edit starts from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw: Option<String>,
@@ -88,6 +100,9 @@ pub struct CoreAccountSettings {
     pub unknown_features: Vec<CoreFeatureFlag>,
     pub contact_mode: String,
     pub accent: String,
+    /// What the apps call the person when greeting them, absent until chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     /// Whether this build reads the schema major the payload declares. False
     /// means the fields above were still read, but [`settings_write`] refuses.
     pub readable: bool,
@@ -102,6 +117,7 @@ impl CoreAccountSettings {
             unknown_features: self.unknown_features.clone(),
             contact_mode: self.contact_mode.clone(),
             accent: self.accent.clone(),
+            display_name: self.display_name.clone(),
             raw: Some(self.raw.clone()),
         }
     }
@@ -136,6 +152,12 @@ pub fn normalize_accent(value: &str) -> String {
         DEFAULT_ACCENT
     }
     .to_string()
+}
+
+/// Whitespace collapsed and capped at [`MAX_DISPLAY_NAME_CHARS`]. `None` when
+/// nothing is left.
+pub fn normalize_display_name(name: &str) -> Option<String> {
+    Some(clamp(name, MAX_DISPLAY_NAME_CHARS)).filter(|name| !name.is_empty())
 }
 
 /// Reads a stored settings payload.
@@ -178,6 +200,7 @@ pub fn settings_parse(raw: &str) -> CoreAccountSettings {
         unknown_features: unknown,
         contact_mode: normalize_contact_mode(&text("contactMode")),
         accent: normalize_accent(&text("accent")),
+        display_name: normalize_display_name(&text("displayName")),
         readable: object.as_ref().map(declared_readable).unwrap_or(true),
         raw: raw.to_string(),
     }
@@ -238,15 +261,24 @@ pub fn settings_write(draft: &CoreAccountSettingsDraft) -> Result<String, CoreEr
         features.insert(flag.key.clone(), json!(flag.enabled));
     }
 
+    let mut payload = json!({
+        "@type": "AccountSettings",
+        "version": PAYLOAD_SCHEMA_VERSION,
+        "features": features,
+        "contactMode": normalize_contact_mode(&draft.contact_mode),
+        "accent": normalize_accent(&draft.accent),
+    });
+    if let Some(name) = draft
+        .display_name
+        .as_deref()
+        .and_then(normalize_display_name)
+    {
+        payload["displayName"] = json!(name);
+    }
+
     Ok(write_payload(
         draft.raw.as_deref(),
-        json!({
-            "@type": "AccountSettings",
-            "version": PAYLOAD_SCHEMA_VERSION,
-            "features": features,
-            "contactMode": normalize_contact_mode(&draft.contact_mode),
-            "accent": normalize_accent(&draft.accent),
-        }),
+        payload,
         ACCOUNT_SETTINGS_KEYS,
     ))
 }
@@ -294,6 +326,11 @@ pub mod ffi {
     #[uniffi::export(name = "default_account_settings")]
     pub fn default_account_settings() -> CoreAccountSettings {
         super::default_account_settings()
+    }
+
+    #[uniffi::export(name = "normalize_display_name")]
+    pub fn normalize_display_name(name: String) -> Option<String> {
+        super::normalize_display_name(&name)
     }
 
     #[uniffi::export(name = "settings_parse")]

@@ -59,6 +59,8 @@ pub enum ClientError {
         expected = sealbook_protocol::PROTOCOL_VERSION
     )]
     ProtocolVersion(String),
+    #[error("this address answered, but not as a Sealbook server")]
+    NotSealbook,
     #[error("pairing is still waiting")]
     PairPending,
     /// Pages of a sync come from separate transactions, so a write landing
@@ -115,12 +117,23 @@ impl ClientError {
     /// The server's certificate was refused: not issued by anyone this device
     /// trusts, or not the one it has pinned.
     pub fn is_untrusted_certificate(&self) -> bool {
+        self.http_cause_mentions("invalid peer certificate")
+    }
+
+    /// The server ended the TLS handshake over what this client offered, which
+    /// is only TLS 1.3 with the post-quantum key exchange.
+    pub fn is_refused_handshake(&self) -> bool {
+        self.http_cause_mentions("received fatal alert")
+            || self.http_cause_mentions("peer is incompatible")
+    }
+
+    fn http_cause_mentions(&self, text: &str) -> bool {
         let ClientError::Http(error) = self else {
             return false;
         };
         let mut source: Option<&dyn std::error::Error> = Some(error);
         while let Some(current) = source {
-            if current.to_string().contains("invalid peer certificate") {
+            if current.to_string().contains(text) {
                 return true;
             }
             source = current.source();

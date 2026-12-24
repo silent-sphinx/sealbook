@@ -268,10 +268,11 @@ pub use rotation::{
 pub use sealbook_crypto::PAIR_QR_PREFIX;
 pub use settings::{
     can_disable_feature, default_account_settings, normalize_accent, normalize_contact_mode,
-    settings_parse, settings_with_feature, settings_write, CoreAccountSettings,
-    CoreAccountSettingsDraft, CoreFeatureFlag, ACCENTS, ACCOUNT_SETTINGS_CONTENT_TYPE,
-    ACCOUNT_SETTINGS_ID, ACCOUNT_SETTINGS_KEYS, CONTACT_MODES, DEFAULT_ACCENT,
-    DEFAULT_CONTACT_MODE, FEATURES, LEGACY_ACCOUNT_SETTINGS_ID,
+    normalize_display_name, settings_parse, settings_with_feature, settings_write,
+    CoreAccountSettings, CoreAccountSettingsDraft, CoreFeatureFlag, ACCENTS,
+    ACCOUNT_SETTINGS_CONTENT_TYPE, ACCOUNT_SETTINGS_ID, ACCOUNT_SETTINGS_KEYS, CONTACT_MODES,
+    DEFAULT_ACCENT, DEFAULT_CONTACT_MODE, FEATURES, LEGACY_ACCOUNT_SETTINGS_ID,
+    MAX_DISPLAY_NAME_CHARS,
 };
 pub use state::{CoreDeviceState, CoreSession};
 pub use sync::{

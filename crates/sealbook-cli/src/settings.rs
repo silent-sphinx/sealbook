@@ -2,7 +2,7 @@
 //!
 //! The rules are core's: a flag no build knows survives a save, a missing flag
 //! is on, and the last feature left on cannot be switched off. The display
-//! preferences (`contactMode`, `accent`) are the apps' to set;
+//! preferences (`contactMode`, `accent`, `displayName`) are the apps' to set;
 //! they are shown here and written back as stored.
 
 use anyhow::{bail, Context, Result};
@@ -42,6 +42,9 @@ pub fn show_lines(settings: &CoreAccountSettings) -> Vec<String> {
         .collect();
     lines.push(format!("contact mode: {}", settings.contact_mode));
     lines.push(format!("accent: {}", settings.accent));
+    if let Some(name) = &settings.display_name {
+        lines.push(format!("name: {name}"));
+    }
     if !settings.readable {
         lines.push(
             "(these settings come from a newer app; they can be read but not changed)".into(),
@@ -127,6 +130,13 @@ mod tests {
         let lines = show_lines(&parsed(""));
         assert!(lines.contains(&"tasks      on".to_string()), "{lines:?}");
         assert!(lines.contains(&"accent: blue".to_string()));
+        assert!(!lines.iter().any(|line| line.starts_with("name:")));
+    }
+
+    #[test]
+    fn a_chosen_name_is_shown() {
+        let lines = show_lines(&parsed(r#"{"displayName":"Ada"}"#));
+        assert!(lines.contains(&"name: Ada".to_string()), "{lines:?}");
     }
 
     #[test]

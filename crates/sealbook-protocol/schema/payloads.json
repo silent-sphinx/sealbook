@@ -21,6 +21,12 @@
             "detailed"
           ]
         },
+        "displayName": {
+          "description": "What the apps call the person when greeting them. Absent until they choose one.",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
         "features": {
           "anyOf": [
             {

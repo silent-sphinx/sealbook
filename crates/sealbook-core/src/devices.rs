@@ -127,7 +127,7 @@ pub fn device_default_name(device_id: Uuid) -> String {
     )
 }
 
-fn clamp(value: &str, max: usize) -> String {
+pub(crate) fn clamp(value: &str, max: usize) -> String {
     value
         .split_whitespace()
         .collect::<Vec<_>>()
