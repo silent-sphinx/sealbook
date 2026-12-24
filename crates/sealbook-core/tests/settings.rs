@@ -77,6 +77,7 @@ fn draft(raw: Option<&str>) -> CoreAccountSettingsDraft {
         unknown_features: Vec::new(),
         contact_mode: "basic".into(),
         accent: "blue".into(),
+        display_name: None,
         raw: raw.map(ToOwned::to_owned),
     }
 }
@@ -140,6 +141,16 @@ fn write_cases() -> Vec<(String, CoreAccountSettingsDraft)> {
         )),
     );
 
+    let mut named = draft(None);
+    named.display_name = Some("  Ada   Lovelace ".into());
+    add("a name is tidied", named);
+
+    let mut cleared = draft(Some(
+        r#"{"@type":"AccountSettings","version":"1.1","displayName":"Ada"}"#,
+    ));
+    cleared.display_name = Some("   ".into());
+    add("a blank name removes the stored one", cleared);
+
     cases
 }
 
@@ -178,6 +189,9 @@ fn parse_cases() -> Vec<(String, String)> {
             "a mode with the wrong case",
             r#"{"contactMode":"Detailed"}"#,
         ),
+        ("a name", r#"{"displayName":" Ada  Lovelace "}"#),
+        ("a blank name is no name", r#"{"displayName":"  "}"#),
+        ("a name that is not a string", r#"{"displayName":["Ada"]}"#),
         (
             "a newer schema major",
             r#"{"version":"9.0","features":{"notes":false},"accent":"rose"}"#,
@@ -298,7 +312,14 @@ fn settings_written_from_what_was_read_read_back_the_same() {
         assert_eq!(before.unknown_features, after.unknown_features, "{case}");
         assert_eq!(before.contact_mode, after.contact_mode, "{case}");
         assert_eq!(before.accent, after.accent, "{case}");
+        assert_eq!(before.display_name, after.display_name, "{case}");
     }
+}
+
+#[test]
+fn a_long_name_is_cut_to_the_limit() {
+    let name = normalize_display_name(&"é".repeat(MAX_DISPLAY_NAME_CHARS + 1)).unwrap();
+    assert_eq!(name.chars().count(), MAX_DISPLAY_NAME_CHARS);
 }
 
 #[test]

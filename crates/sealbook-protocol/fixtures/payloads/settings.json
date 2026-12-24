@@ -8,7 +8,8 @@
       "version",
       "features",
       "contactMode",
-      "accent"
+      "accent",
+      "displayName"
     ],
     "features": [
       "contacts",
@@ -382,6 +383,87 @@
         "raw": "{\"@type\":\"AccountSettings\",\"version\":\"1.3\",\"features\":{\"contacts\":true},\"futureKey\":1}"
       },
       "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"blue\",\"contactMode\":\"basic\",\"features\":{\"bookmarks\":true,\"calendar\":true,\"chats\":true,\"contacts\":true,\"drive\":true,\"notes\":true,\"tasks\":true},\"futureKey\":1,\"version\":\"1.3\"}"
+    },
+    {
+      "case": "a name is tidied",
+      "draft": {
+        "features": [
+          {
+            "key": "contacts",
+            "enabled": true
+          },
+          {
+            "key": "calendar",
+            "enabled": true
+          },
+          {
+            "key": "notes",
+            "enabled": true
+          },
+          {
+            "key": "bookmarks",
+            "enabled": true
+          },
+          {
+            "key": "tasks",
+            "enabled": true
+          },
+          {
+            "key": "drive",
+            "enabled": true
+          },
+          {
+            "key": "chats",
+            "enabled": true
+          }
+        ],
+        "unknown_features": [],
+        "contact_mode": "basic",
+        "accent": "blue",
+        "display_name": "  Ada   Lovelace "
+      },
+      "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"blue\",\"contactMode\":\"basic\",\"displayName\":\"Ada Lovelace\",\"features\":{\"bookmarks\":true,\"calendar\":true,\"chats\":true,\"contacts\":true,\"drive\":true,\"notes\":true,\"tasks\":true},\"version\":\"1.1\"}"
+    },
+    {
+      "case": "a blank name removes the stored one",
+      "draft": {
+        "features": [
+          {
+            "key": "contacts",
+            "enabled": true
+          },
+          {
+            "key": "calendar",
+            "enabled": true
+          },
+          {
+            "key": "notes",
+            "enabled": true
+          },
+          {
+            "key": "bookmarks",
+            "enabled": true
+          },
+          {
+            "key": "tasks",
+            "enabled": true
+          },
+          {
+            "key": "drive",
+            "enabled": true
+          },
+          {
+            "key": "chats",
+            "enabled": true
+          }
+        ],
+        "unknown_features": [],
+        "contact_mode": "basic",
+        "accent": "blue",
+        "display_name": "   ",
+        "raw": "{\"@type\":\"AccountSettings\",\"version\":\"1.1\",\"displayName\":\"Ada\"}"
+      },
+      "payload": "{\"@type\":\"AccountSettings\",\"accent\":\"blue\",\"contactMode\":\"basic\",\"features\":{\"bookmarks\":true,\"calendar\":true,\"chats\":true,\"contacts\":true,\"drive\":true,\"notes\":true,\"tasks\":true},\"version\":\"1.1\"}"
     }
   ],
   "parses": [
@@ -884,6 +966,130 @@
         "accent": "blue",
         "readable": true,
         "raw": "{\"contactMode\":\"Detailed\"}"
+      }
+    },
+    {
+      "case": "a name",
+      "raw": "{\"displayName\":\" Ada  Lovelace \"}",
+      "settings": {
+        "features": [
+          {
+            "key": "contacts",
+            "enabled": true
+          },
+          {
+            "key": "calendar",
+            "enabled": true
+          },
+          {
+            "key": "notes",
+            "enabled": true
+          },
+          {
+            "key": "bookmarks",
+            "enabled": true
+          },
+          {
+            "key": "tasks",
+            "enabled": true
+          },
+          {
+            "key": "drive",
+            "enabled": true
+          },
+          {
+            "key": "chats",
+            "enabled": true
+          }
+        ],
+        "unknown_features": [],
+        "contact_mode": "basic",
+        "accent": "blue",
+        "display_name": "Ada Lovelace",
+        "readable": true,
+        "raw": "{\"displayName\":\" Ada  Lovelace \"}"
+      }
+    },
+    {
+      "case": "a blank name is no name",
+      "raw": "{\"displayName\":\"  \"}",
+      "settings": {
+        "features": [
+          {
+            "key": "contacts",
+            "enabled": true
+          },
+          {
+            "key": "calendar",
+            "enabled": true
+          },
+          {
+            "key": "notes",
+            "enabled": true
+          },
+          {
+            "key": "bookmarks",
+            "enabled": true
+          },
+          {
+            "key": "tasks",
+            "enabled": true
+          },
+          {
+            "key": "drive",
+            "enabled": true
+          },
+          {
+            "key": "chats",
+            "enabled": true
+          }
+        ],
+        "unknown_features": [],
+        "contact_mode": "basic",
+        "accent": "blue",
+        "readable": true,
+        "raw": "{\"displayName\":\"  \"}"
+      }
+    },
+    {
+      "case": "a name that is not a string",
+      "raw": "{\"displayName\":[\"Ada\"]}",
+      "settings": {
+        "features": [
+          {
+            "key": "contacts",
+            "enabled": true
+          },
+          {
+            "key": "calendar",
+            "enabled": true
+          },
+          {
+            "key": "notes",
+            "enabled": true
+          },
+          {
+            "key": "bookmarks",
+            "enabled": true
+          },
+          {
+            "key": "tasks",
+            "enabled": true
+          },
+          {
+            "key": "drive",
+            "enabled": true
+          },
+          {
+            "key": "chats",
+            "enabled": true
+          }
+        ],
+        "unknown_features": [],
+        "contact_mode": "basic",
+        "accent": "blue",
+        "readable": true,
+        "raw": "{\"displayName\":[\"Ada\"]}"
       }
     },
     {
