@@ -16,7 +16,7 @@ sealbook-core = { path = "../sealbook-core", features = ["uniffi", "strength"] }
 sealbook-protocol = { path = "../sealbook-protocol" }
 sealbook-crypto = { path = "../sealbook-crypto" }
 reqwest = { workspace = true, features = ["blocking"] }
-uniffi = { version = "0.32", features = ["cli"] }
+uniffi = { version = "0.33", features = ["cli"] }
 base64 = { workspace = true }
 uuid = { workspace = true }
 serde = { workspace = true }
