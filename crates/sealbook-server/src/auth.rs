@@ -415,6 +415,7 @@ pub(crate) async fn login_start(
         login_id,
         PendingLogin {
             state: login_state,
+            opaque_record: record,
             created: Instant::now(),
             username: body.username,
             device_id: body.device_id,
@@ -518,17 +519,26 @@ pub(crate) async fn login_finish(
     challenge.zeroize();
     let token_hash = Sha256::digest(token.as_bytes()).to_vec();
     let expires = now() + 86400;
-    sqlx::query(
-        "INSERT INTO sessions (token_hash, account_id, device_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
+    // One statement, so a password change, recovery or revocation either lands
+    // first and is seen here, or lands after and deletes this session.
+    let inserted = sqlx::query(
+        "INSERT INTO sessions (token_hash, account_id, device_id, expires_at, created_at)
+         SELECT ?, a.id, d.id, ?, ?
+         FROM accounts a JOIN devices d ON d.account_id = a.id
+         WHERE a.id = ? AND a.opaque_record = ? AND d.id = ? AND d.revoked_at IS NULL",
     )
     .bind(&token_hash)
-    .bind(&account_id)
-    .bind(&device_id)
     .bind(expires)
     .bind(now())
+    .bind(&account_id)
+    .bind(&pending.opaque_record)
+    .bind(&device_id)
     .execute(&state.db)
     .await
     .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    if inserted.rows_affected() == 0 {
+        return Err(err(StatusCode::UNAUTHORIZED, "invalid credentials"));
+    }
 
     let rotation_owed = crate::recovery::rotation_owed(&state.db, &account_id).await?;
 

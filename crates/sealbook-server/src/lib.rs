@@ -71,6 +71,9 @@ struct PendingChallenge {
 
 struct PendingLogin {
     state: OpaqueServerLogin,
+    /// The password record this login was started against. A password change or a
+    /// recovery replaces it, and a login begun before that must not finish after.
+    opaque_record: Vec<u8>,
     created: Instant,
     username: String,
     device_id: Uuid,

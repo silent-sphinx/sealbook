@@ -2012,6 +2012,101 @@ async fn login_start_rejects_a_classically_valid_but_pq_forged_proof() {
     assert_eq!(response.status(), 401);
 }
 
+async fn post_auth(base: &str, request: &sealbook_core::AuthRequest) -> reqwest::Response {
+    reqwest::Client::new()
+        .post(format!("{base}{}", request.path))
+        .header("content-type", "application/json")
+        .body(request.body.clone())
+        .send()
+        .await
+        .unwrap()
+}
+
+/// Runs a login up to its last message and returns that message unsent.
+async fn park_login(
+    base: &str,
+    state: &sealbook_core::CoreDeviceState,
+    password: &str,
+) -> sealbook_core::AuthRequest {
+    let challenge =
+        sealbook_core::login_challenge_request(&state.username, state.device_id).unwrap();
+    let response = post_auth(base, &challenge).await;
+    assert_eq!(response.status(), 200);
+    let challenged = response.text().await.unwrap();
+
+    let opaque = sealbook_core::opaque_login_start(password).unwrap();
+    let starting = sealbook_core::login_start_request(state, &opaque.request, &challenged).unwrap();
+    let response = post_auth(base, &starting.request).await;
+    assert_eq!(response.status(), 200);
+    let started = response.text().await.unwrap();
+
+    sealbook_core::login_finish_request(
+        state,
+        &opaque.state,
+        password,
+        &starting.challenge,
+        &started,
+    )
+    .unwrap()
+}
+
+/// Changing the password deletes every session, so a login started with the old
+/// password must not be able to finish afterwards and mint a new one.
+#[tokio::test]
+async fn a_login_started_before_a_password_change_cannot_finish_after_it() {
+    let dir = std::env::temp_dir().join(format!("sealbook-parked-change-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+
+    let old_password = "correct horse battery";
+    let mut owner = SealbookClient::plaintext_http();
+    owner
+        .register(&base, "parkalice", old_password)
+        .await
+        .expect("register");
+    let state = owner.core_state().unwrap();
+
+    // Without a change in between, the same delayed finish is a normal login.
+    let undisturbed = park_login(&base, &state, old_password).await;
+    assert_eq!(post_auth(&base, &undisturbed).await.status(), 200);
+
+    let parked = park_login(&base, &state, old_password).await;
+    owner
+        .change_password(old_password, "a different passphrase")
+        .await
+        .expect("password change");
+    assert_eq!(post_auth(&base, &parked).await.status(), 401);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Recovery replaces the password too, so it has to end parked logins as well.
+#[tokio::test]
+async fn a_login_started_before_a_recovery_cannot_finish_after_it() {
+    let dir = std::env::temp_dir().join(format!("sealbook-parked-recover-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+
+    let old_password = "correct horse battery";
+    let mut owner = SealbookClient::plaintext_http();
+    let phrase = owner
+        .register(&base, "parkbob", old_password)
+        .await
+        .expect("register");
+    let state = owner.core_state().unwrap();
+
+    let parked = park_login(&base, &state, old_password).await;
+    SealbookClient::plaintext_http()
+        .recover(&base, "parkbob", &phrase, "a different passphrase")
+        .await
+        .expect("recover");
+    assert_eq!(post_auth(&base, &parked).await.status(), 401);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A recovery proof must satisfy both signature schemes. Forging only Ed25519,
 /// which is what a quantum attacker could do, must not enroll a device.
 #[tokio::test]
