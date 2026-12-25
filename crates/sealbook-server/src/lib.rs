@@ -41,6 +41,7 @@ mod pairing;
 mod recovery;
 mod roster;
 mod session;
+mod settings;
 mod validate;
 
 pub use blob_store::StorageConfig;
@@ -202,35 +203,28 @@ impl Default for Limits {
 }
 
 impl Limits {
-    fn from_env() -> Self {
-        fn read(name: &str, default: i64) -> i64 {
-            std::env::var(name)
-                .ok()
-                .and_then(|value| value.parse::<i64>().ok())
-                .filter(|value| *value > 0)
-                .unwrap_or(default)
-        }
+    fn from_env() -> anyhow::Result<Self> {
         let defaults = Self::default();
-        Self {
-            max_objects: read("SEALBOOK_MAX_OBJECTS", defaults.max_objects),
-            max_bytes: read("SEALBOOK_MAX_BYTES", defaults.max_bytes),
-            max_rotation_body: read(
+        Ok(Self {
+            max_objects: settings::positive("SEALBOOK_MAX_OBJECTS", defaults.max_objects)?,
+            max_bytes: settings::positive("SEALBOOK_MAX_BYTES", defaults.max_bytes)?,
+            max_rotation_body: settings::positive(
                 "SEALBOOK_MAX_ROTATION_BODY",
                 defaults.max_rotation_body as i64,
-            ) as usize,
-            max_concurrent_rotations: read(
+            )? as usize,
+            max_concurrent_rotations: settings::positive(
                 "SEALBOOK_MAX_CONCURRENT_ROTATIONS",
                 defaults.max_concurrent_rotations as i64,
-            ) as usize,
-            max_attachment_bytes: read(
+            )? as usize,
+            max_attachment_bytes: settings::positive(
                 "SEALBOOK_MAX_ATTACHMENT_BYTES",
                 defaults.max_attachment_bytes,
-            ),
-            max_attachment_count: read(
+            )?,
+            max_attachment_count: settings::positive(
                 "SEALBOOK_MAX_ATTACHMENT_COUNT",
                 defaults.max_attachment_count,
-            ),
-        }
+            )?,
+        })
     }
 
     /// Whether a vault of this shape could still be rotated.
@@ -350,9 +344,9 @@ impl Registration {
     /// the fallback is the permissive one: an operator who misspells this would
     /// otherwise be told nothing and left serving an open server.
     pub fn from_env() -> anyhow::Result<Self> {
-        match std::env::var("SEALBOOK_DISABLE_REGISTRATION") {
-            Ok(value) if !value.trim().is_empty() => Self::parse(value.trim()),
-            _ => Ok(Self::Open),
+        match settings::read("SEALBOOK_DISABLE_REGISTRATION")? {
+            Some(value) => Self::parse(&value),
+            None => Ok(Self::Open),
         }
     }
 
@@ -373,7 +367,7 @@ impl Registration {
 }
 
 pub async fn app(db_path: &str) -> anyhow::Result<Router> {
-    app_with(db_path, Limits::from_env(), Registration::from_env()?).await
+    app_with(db_path, Limits::from_env()?, Registration::from_env()?).await
 }
 
 /// Builds the app with explicit storage limits, rather than reading the
@@ -403,8 +397,12 @@ pub async fn app_with_storage(
     registration: Registration,
     storage: StorageConfig,
 ) -> anyhow::Result<Router> {
+    // Before the database is opened, so that a mistake here changes nothing.
+    let trusted_proxies = TrustedProxies::from_env()?;
+    let retention = revision_retention()?;
+    let full_check = settings::flag("SEALBOOK_FULL_INTEGRITY_CHECK")?;
     let (db, blobs) = open_migrated(db_path, &storage).await?;
-    verify_db_integrity(&db).await?;
+    verify_db_integrity(&db, full_check).await?;
     db::log_contents(&db).await?;
     db::log_migration_state(&db).await?;
     report_missing_files(&blobs, &db).await;
@@ -431,13 +429,13 @@ pub async fn app_with_storage(
         pending_password_changes: Mutex::new(HashMap::new()),
         pending_account_ops: Mutex::new(HashMap::new()),
         limiter: RateLimiter::new(),
-        trusted_proxies: TrustedProxies::from_env(),
+        trusted_proxies,
         registration,
         downloads: download::Downloads::new(),
         vault_reads: download::Downloads::new(),
         revision_logs: RevisionLogs::default(),
     });
-    spawn_session_sweeper(state.clone());
+    spawn_session_sweeper(state.clone(), retention);
     Ok(router(state.clone()).with_state(state))
 }
 
@@ -453,7 +451,7 @@ pub async fn verify_storage(db_path: &str) -> anyhow::Result<usize> {
         }
     }
     let (db, blobs) = open_migrated(db_path, &storage).await?;
-    verify_db_integrity(&db).await?;
+    verify_db_integrity(&db, settings::flag("SEALBOOK_FULL_INTEGRITY_CHECK")?).await?;
     let (checked, failed) = blobs.verify_files(&db).await?;
     db.close().await;
     if failed > 0 {
@@ -535,14 +533,10 @@ pub(crate) async fn sweep_expired_sessions(db: &Pool<Sqlite>) -> Result<u64, sql
 /// A client that has been away longer than this is not stranded: `changes` says so
 /// and serves the full current state instead, which is complete because tombstones
 /// live in `objects` rather than only in the log.
-fn revision_retention() -> Duration {
-    const DEFAULT_DAYS: u64 = 30;
-    let days = std::env::var("SEALBOOK_REVISION_RETENTION_DAYS")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|days| *days > 0)
-        .unwrap_or(DEFAULT_DAYS);
-    Duration::from_secs(days.saturating_mul(86_400))
+fn revision_retention() -> anyhow::Result<Duration> {
+    const DEFAULT_DAYS: i64 = 30;
+    let days = settings::positive("SEALBOOK_REVISION_RETENTION_DAYS", DEFAULT_DAYS)?;
+    Ok(Duration::from_secs((days as u64).saturating_mul(86_400)))
 }
 
 /// Rows deleted per statement by the retention sweeps.
@@ -722,9 +716,8 @@ impl RevisionLogs {
     }
 }
 
-fn spawn_session_sweeper(state: Shared) {
+fn spawn_session_sweeper(state: Shared, retention: Duration) {
     tokio::spawn(async move {
-        let retention = revision_retention();
         info!(
             revision_retention_days = retention.as_secs() / 86_400,
             sweep_interval_secs = SESSION_SWEEP_INTERVAL.as_secs(),
@@ -810,10 +803,19 @@ fn spawn_session_sweeper(state: Shared) {
 
 /// Whether the server is running in production mode, which tightens defaults
 /// that are deliberately permissive during development.
-pub(crate) fn is_production() -> bool {
-    std::env::var("SEALBOOK_ENV")
-        .map(|value| value.eq_ignore_ascii_case("production"))
-        .unwrap_or(false)
+pub(crate) fn is_production() -> anyhow::Result<bool> {
+    match settings::read("SEALBOOK_ENV")? {
+        Some(value) => parse_environment(&value),
+        None => Ok(false),
+    }
+}
+
+fn parse_environment(value: &str) -> anyhow::Result<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "production" => Ok(true),
+        "development" => Ok(false),
+        _ => anyhow::bail!("unknown SEALBOOK_ENV={value}; expected production or development"),
+    }
 }
 
 /// Writes the certificate where a pinning client can find it.
@@ -859,7 +861,7 @@ fn logged_path(path: impl AsRef<Path>) -> String {
 pub async fn serve(db_path: &str, bind: &str) -> anyhow::Result<()> {
     tls::install_crypto_provider();
     let tls_dir = std::env::var("SEALBOOK_TLS_DIR").unwrap_or_else(|_| "tls".into());
-    let production = is_production();
+    let production = is_production()?;
     info!(
         version = env!("CARGO_PKG_VERSION"),
         env = if production {
@@ -914,7 +916,7 @@ pub async fn serve(db_path: &str, bind: &str) -> anyhow::Result<()> {
     }
     // The rotation budget is the real ceiling on a vault, so say what it works out
     // to rather than leaving an operator to infer it from three separate numbers.
-    let limits = Limits::from_env();
+    let limits = Limits::from_env()?;
     info!(
         max_objects = limits.max_objects,
         max_bytes = limits.max_bytes,
@@ -948,7 +950,7 @@ pub async fn serve(db_path: &str, bind: &str) -> anyhow::Result<()> {
         "account registration; close it with SEALBOOK_DISABLE_REGISTRATION=1"
     );
 
-    let trusted_proxy_count = TrustedProxies::from_env().len();
+    let trusted_proxy_count = TrustedProxies::from_env()?.len();
     // Rate limits are keyed on the peer address, which behind a proxy is the
     // proxy for every request. Saying the deployment has one while leaving the
     // header untrusted is the combination that silently shares one bucket.
@@ -1618,6 +1620,17 @@ mod tests {
         let error = Registration::parse("disabled").unwrap_err().to_string();
         assert!(error.contains("SEALBOOK_DISABLE_REGISTRATION"), "{error}");
         assert!(error.contains("true"), "{error}");
+    }
+
+    /// Anything unrecognised used to mean development, which relaxes defaults.
+    #[test]
+    fn a_misspelled_environment_is_refused() {
+        assert!(parse_environment("Production").unwrap());
+        assert!(!parse_environment("development").unwrap());
+        for value in ["prodution", "prod", "1"] {
+            let error = parse_environment(value).unwrap_err().to_string();
+            assert!(error.contains("SEALBOOK_ENV"), "{error}");
+        }
     }
 
     #[test]

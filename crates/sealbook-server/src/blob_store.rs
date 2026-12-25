@@ -103,9 +103,8 @@ impl StorageConfig {
             "SEALBOOK_SNAPSHOT_INTERVAL",
             DEFAULT_SNAPSHOT_INTERVAL.as_secs(),
         )?);
-        let colocated =
-            std::env::var("SEALBOOK_STORAGE_KEY_COLOCATED").is_ok_and(|value| value == "1");
-        config.require_external_key = crate::is_production() && !colocated;
+        let colocated = crate::settings::flag("SEALBOOK_STORAGE_KEY_COLOCATED")?;
+        config.require_external_key = crate::is_production()? && !colocated;
         Ok(config)
     }
 

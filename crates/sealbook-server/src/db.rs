@@ -1004,10 +1004,7 @@ pub(crate) async fn checkpoint_wal(db: &Pool<Sqlite>) -> Result<(), sqlx::Error>
     Ok(())
 }
 
-pub(crate) async fn verify_db_integrity(db: &Pool<Sqlite>) -> anyhow::Result<()> {
-    let full = std::env::var("SEALBOOK_FULL_INTEGRITY_CHECK")
-        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
+pub(crate) async fn verify_db_integrity(db: &Pool<Sqlite>, full: bool) -> anyhow::Result<()> {
     let pragma = if full {
         "PRAGMA integrity_check"
     } else {

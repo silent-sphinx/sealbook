@@ -10,6 +10,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 
+use anyhow::Context;
 use axum::http::HeaderMap;
 
 /// One entry from `SEALBOOK_TRUSTED_PROXIES`: a bare address, or a CIDR block.
@@ -21,10 +22,6 @@ struct Cidr {
 
 impl Cidr {
     fn parse(text: &str) -> Option<Self> {
-        let text = text.trim();
-        if text.is_empty() {
-            return None;
-        }
         let (addr, prefix) = match text.split_once('/') {
             Some((addr, bits)) => (addr, Some(bits.parse::<u8>().ok()?)),
             None => (text, None),
@@ -89,16 +86,28 @@ pub(crate) struct TrustedProxies {
 }
 
 impl TrustedProxies {
-    pub(crate) fn from_env() -> Self {
-        match std::env::var("SEALBOOK_TRUSTED_PROXIES") {
-            Ok(raw) => Self::parse(&raw),
-            Err(_) => Self::default(),
+    pub(crate) fn from_env() -> anyhow::Result<Self> {
+        match crate::settings::read("SEALBOOK_TRUSTED_PROXIES")? {
+            Some(raw) => Self::parse(&raw),
+            None => Ok(Self::default()),
         }
     }
 
-    fn parse(raw: &str) -> Self {
-        let nets: Vec<Cidr> = raw.split(',').filter_map(Cidr::parse).collect();
-        Self { nets }
+    fn parse(raw: &str) -> anyhow::Result<Self> {
+        let nets = raw
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| {
+                Cidr::parse(entry).with_context(|| {
+                    format!(
+                        "invalid entry {entry:?} in SEALBOOK_TRUSTED_PROXIES; expected an \
+                         address or a CIDR block, separated by commas"
+                    )
+                })
+            })
+            .collect::<anyhow::Result<_>>()?;
+        Ok(Self { nets })
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -171,7 +180,7 @@ mod tests {
 
     #[test]
     fn an_untrusted_peer_cannot_spoof_its_address() {
-        let proxies = TrustedProxies::parse("10.0.0.1");
+        let proxies = TrustedProxies::parse("10.0.0.1").unwrap();
         assert_eq!(
             proxies.client_ip(ip("203.0.113.9"), &xff(&["1.2.3.4"])),
             ip("203.0.113.9")
@@ -180,7 +189,7 @@ mod tests {
 
     #[test]
     fn a_trusted_proxy_reveals_the_real_client() {
-        let proxies = TrustedProxies::parse("10.0.0.1");
+        let proxies = TrustedProxies::parse("10.0.0.1").unwrap();
         assert_eq!(
             proxies.client_ip(ip("10.0.0.1"), &xff(&["198.51.100.7"])),
             ip("198.51.100.7")
@@ -191,7 +200,7 @@ mod tests {
     fn forged_entries_to_the_left_are_ignored() {
         // The client claims a chain of its own before reaching the proxy; only
         // the rightmost untrusted hop is believable.
-        let proxies = TrustedProxies::parse("10.0.0.1");
+        let proxies = TrustedProxies::parse("10.0.0.1").unwrap();
         assert_eq!(
             proxies.client_ip(ip("10.0.0.1"), &xff(&["9.9.9.9, 8.8.8.8, 198.51.100.7"])),
             ip("198.51.100.7")
@@ -200,7 +209,7 @@ mod tests {
 
     #[test]
     fn chained_trusted_proxies_are_skipped() {
-        let proxies = TrustedProxies::parse("10.0.0.0/8");
+        let proxies = TrustedProxies::parse("10.0.0.0/8").unwrap();
         assert_eq!(
             proxies.client_ip(ip("10.0.0.1"), &xff(&["198.51.100.7, 10.0.0.9, 10.0.0.1"])),
             ip("198.51.100.7")
@@ -209,7 +218,7 @@ mod tests {
 
     #[test]
     fn repeated_headers_are_treated_as_one_chain() {
-        let proxies = TrustedProxies::parse("10.0.0.0/8");
+        let proxies = TrustedProxies::parse("10.0.0.0/8").unwrap();
         assert_eq!(
             proxies.client_ip(ip("10.0.0.1"), &xff(&["198.51.100.7", "10.0.0.9"])),
             ip("198.51.100.7")
@@ -218,7 +227,7 @@ mod tests {
 
     #[test]
     fn a_trusted_proxy_without_the_header_falls_back_to_the_peer() {
-        let proxies = TrustedProxies::parse("10.0.0.1");
+        let proxies = TrustedProxies::parse("10.0.0.1").unwrap();
         assert_eq!(
             proxies.client_ip(ip("10.0.0.1"), &HeaderMap::new()),
             ip("10.0.0.1")
@@ -227,7 +236,7 @@ mod tests {
 
     #[test]
     fn an_entry_that_is_not_an_address_ends_the_chain() {
-        let proxies = TrustedProxies::parse("10.0.0.0/8");
+        let proxies = TrustedProxies::parse("10.0.0.0/8").unwrap();
         let peer = ip("10.0.0.2");
         for unreadable in ["unknown", "", "_hidden", "198.51.100.7:port"] {
             // Whatever is left of it may be the client's own invention.
@@ -252,7 +261,7 @@ mod tests {
 
     #[test]
     fn an_entry_with_a_port_is_still_the_client() {
-        let proxies = TrustedProxies::parse("10.0.0.0/8");
+        let proxies = TrustedProxies::parse("10.0.0.0/8").unwrap();
         for (entry, client) in [
             ("198.51.100.7:4433", "198.51.100.7"),
             ("[2001:db8::7]:4433", "2001:db8::7"),
@@ -266,7 +275,7 @@ mod tests {
 
     #[test]
     fn cidr_blocks_match_on_prefix() {
-        let proxies = TrustedProxies::parse("172.16.0.0/12, 2001:db8::/32");
+        let proxies = TrustedProxies::parse("172.16.0.0/12, 2001:db8::/32").unwrap();
         assert!(proxies.trusts(ip("172.16.5.5")));
         assert!(proxies.trusts(ip("172.31.255.254")));
         assert!(!proxies.trusts(ip("172.32.0.1")));
@@ -276,13 +285,13 @@ mod tests {
 
     #[test]
     fn a_v4_block_does_not_match_a_v6_peer() {
-        let proxies = TrustedProxies::parse("10.0.0.0/8");
+        let proxies = TrustedProxies::parse("10.0.0.0/8").unwrap();
         assert!(!proxies.trusts(ip("::1")));
     }
 
     #[test]
     fn ipv4_mapped_v6_peers_match_v4_entries() {
-        let proxies = TrustedProxies::parse("10.0.0.1");
+        let proxies = TrustedProxies::parse("10.0.0.1").unwrap();
         assert!(proxies.trusts(ip("::ffff:10.0.0.1")));
         assert_eq!(
             proxies.client_ip(ip("::ffff:10.0.0.1"), &xff(&["198.51.100.7"])),
@@ -290,16 +299,23 @@ mod tests {
         );
     }
 
+    /// Dropping one left that proxy untrusted, so everyone behind it shared one
+    /// rate limit and nothing said why.
     #[test]
-    fn malformed_entries_are_dropped_not_fatal() {
-        let proxies = TrustedProxies::parse("not-an-ip, 10.0.0.1, 10.0.0.0/99, ");
-        assert_eq!(proxies.len(), 1);
-        assert!(proxies.trusts(ip("10.0.0.1")));
+    fn a_malformed_entry_is_refused() {
+        for entry in ["not-an-ip", "10.0.0.0/99", "10.0.0.0/x", "10.0.0.3:443"] {
+            let error = TrustedProxies::parse(&format!("10.0.0.1, {entry}"))
+                .err()
+                .expect("the entry is refused")
+                .to_string();
+            assert!(error.contains(entry), "{error}");
+        }
+        assert_eq!(TrustedProxies::parse("10.0.0.1, ").unwrap().len(), 1);
     }
 
     #[test]
     fn a_zero_prefix_trusts_everything_it_covers() {
-        let proxies = TrustedProxies::parse("0.0.0.0/0");
+        let proxies = TrustedProxies::parse("0.0.0.0/0").unwrap();
         assert!(proxies.trusts(ip("203.0.113.9")));
         assert!(!proxies.trusts(ip("2001:db8::1")));
     }
