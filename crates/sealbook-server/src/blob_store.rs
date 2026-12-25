@@ -628,8 +628,26 @@ fn resolve(path: &Path) -> io::Result<PathBuf> {
 /// The key file is 64 hex characters, so that it can be kept in a password
 /// manager and typed back.
 fn read_key(path: &Path) -> anyhow::Result<StorageKey> {
-    let mut text =
-        fs::read(path).with_context(|| format!("read the storage key {}", path.display()))?;
+    let reading = || format!("read the storage key {}", path.display());
+    let mut file = File::open(path).with_context(reading)?;
+    let metadata = file.metadata().with_context(reading)?;
+    // Group read is allowed: it is how a secret owned by root is commonly
+    // shared with a server that does not run as root.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let mode = metadata.mode() & 0o777;
+        if mode & 0o027 != 0 {
+            bail!(
+                "the storage key {} has mode {mode:04o}, which lets other users read or \
+                 change it. Run chmod 400 on it, or set the mode where the secret is defined",
+                path.display()
+            );
+        }
+    }
+    // Sized up front, so that growing it does not leave copies of the key behind.
+    let mut text = Vec::with_capacity(metadata.len() as usize + 1);
+    file.read_to_end(&mut text).with_context(reading)?;
     let mut bytes = [0u8; STORAGE_KEY_LEN];
     let decoded = hex::decode_to_slice(text.trim_ascii(), &mut bytes);
     text.zeroize();
@@ -973,6 +991,7 @@ mod tests {
         assert!(!f.config.key_file.exists());
 
         fs::write(&f.config.key_file, "11".repeat(STORAGE_KEY_LEN)).unwrap();
+        set_mode(&f.config.key_file, 0o600).unwrap();
         let error = BlobStore::open(&f.config, &f.db).await.expect_err("wrong");
         assert!(error.to_string().contains("not the one"), "{error}");
 
@@ -1013,6 +1032,33 @@ mod tests {
         set_mode(&config.blob_dir, 0o755).unwrap();
         assert!(BlobStore::preflight(&config).is_err(), "a readable root");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_storage_key_other_users_can_reach_is_refused() {
+        let f = fixture().await;
+        for mode in [0o644, 0o604, 0o602, 0o620] {
+            set_mode(&f.config.key_file, mode).unwrap();
+            let error = BlobStore::preflight(&f.config).expect_err("an open key");
+            assert!(error.to_string().contains("chmod"), "{mode:o}: {error}");
+            assert!(BlobStore::open(&f.config, &f.db).await.is_err(), "{mode:o}");
+        }
+        for mode in [0o400, 0o600, 0o440] {
+            set_mode(&f.config.key_file, mode).unwrap();
+            BlobStore::open(&f.config, &f.db).await.unwrap();
+        }
+
+        let link = f.dir.join("linked.key");
+        std::os::unix::fs::symlink(&f.config.key_file, &link).unwrap();
+        let mut linked = f.config.clone();
+        linked.key_file = link;
+        BlobStore::preflight(&linked).unwrap();
+        set_mode(&f.config.key_file, 0o644).unwrap();
+        assert!(
+            BlobStore::preflight(&linked).is_err(),
+            "an open key, linked"
+        );
     }
 
     #[test]
