@@ -44,7 +44,8 @@ For a public domain, supplied certificate, or reverse proxy, see
 ### Registration
 
 Registration is open by default. After the required accounts have signed up, set
-`SEALBOOK_DISABLE_REGISTRATION: 1` and restart the server.
+`SEALBOOK_DISABLE_REGISTRATION: 1` in `docker-compose.yml` and run
+`docker compose up -d`. A plain `docker compose restart` keeps the old setting.
 
 ## Clients
 
