@@ -3,6 +3,7 @@
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
 use axum::Json;
 use sqlx::Row;
 use uuid::Uuid;
@@ -443,9 +444,10 @@ pub(crate) async fn collection_manifest(
     State(state): State<Shared>,
     AxumPath(collection_id): AxumPath<Uuid>,
     headers: HeaderMap,
-) -> Result<Json<ManifestResponse>, (StatusCode, Json<ErrorBody>)> {
+) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
     let session = require_session(&state, &headers).await?;
     require_read_budget(&state, "manifest", &session.account_id).await?;
+    let slot = vault_read_slot(&state, &session.account_id).await?;
     let owned = sqlx::query("SELECT id FROM collections WHERE id = ? AND account_id = ?")
         .bind(collection_id.to_string())
         .bind(&session.account_id)
@@ -471,7 +473,7 @@ pub(crate) async fn collection_manifest(
     tx.commit()
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
-    Ok(Json(ManifestResponse { manifest, entries }))
+    crate::download::json(ManifestResponse { manifest, entries }, slot)
 }
 
 /// The manifest in the shape a write needs: the bucket digests, and the entries
@@ -486,9 +488,10 @@ pub(crate) async fn collection_manifest_buckets(
     AxumPath(collection_id): AxumPath<Uuid>,
     Query(query): Query<ManifestBucketQuery>,
     headers: HeaderMap,
-) -> Result<Json<ManifestBucketsResponse>, (StatusCode, Json<ErrorBody>)> {
+) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
     let session = require_session(&state, &headers).await?;
     require_read_budget(&state, "manifest", &session.account_id).await?;
+    let slot = vault_read_slot(&state, &session.account_id).await?;
     let owned = sqlx::query("SELECT id FROM collections WHERE id = ? AND account_id = ?")
         .bind(collection_id.to_string())
         .bind(&session.account_id)
@@ -523,13 +526,16 @@ pub(crate) async fn collection_manifest_buckets(
     tx.commit()
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
-    Ok(Json(ManifestBucketsResponse {
-        manifest,
-        buckets,
-        object_count: object_count as u64,
-        served,
-        entries,
-    }))
+    crate::download::json(
+        ManifestBucketsResponse {
+            manifest,
+            buckets,
+            object_count: object_count as u64,
+            served,
+            entries,
+        },
+        slot,
+    )
 }
 
 pub(crate) async fn changes(
@@ -537,9 +543,10 @@ pub(crate) async fn changes(
     AxumPath(collection_id): AxumPath<Uuid>,
     Query(query): Query<ChangesQuery>,
     headers: HeaderMap,
-) -> Result<Json<ChangesResponse>, (StatusCode, Json<ErrorBody>)> {
+) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
     let session = require_session(&state, &headers).await?;
     require_read_budget(&state, "changes", &session.account_id).await?;
+    let slot = vault_read_slot(&state, &session.account_id).await?;
     let after = query.after.unwrap_or(0) as i64;
     // One row over the page, so "is there more" needs no second query.
     let limit = query
@@ -607,15 +614,18 @@ pub(crate) async fn changes(
         tx.commit()
             .await
             .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
-        return Ok(Json(ChangesResponse {
-            latest_revision: latest_assigned as u64,
-            key_epoch: key_epoch as u64,
-            objects: Vec::new(),
-            has_more: false,
-            manifest,
-            resync: true,
-            tombstone_floor: log_floor as u64,
-        }));
+        return crate::download::json(
+            ChangesResponse {
+                latest_revision: latest_assigned as u64,
+                key_epoch: key_epoch as u64,
+                objects: Vec::new(),
+                has_more: false,
+                manifest,
+                resync: true,
+                tombstone_floor: log_floor as u64,
+            },
+            slot,
+        );
     }
 
     // The sizes of the candidate rows, without their ciphertext, so the byte
@@ -715,16 +725,19 @@ pub(crate) async fn changes(
     tx.commit()
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
-    Ok(Json(ChangesResponse {
-        latest_revision: latest,
-        key_epoch: key_epoch as u64,
-        objects,
-        has_more,
-        manifest,
-        // A snapshot walk is itself the resync.
-        resync: snapshot,
-        tombstone_floor: log_floor as u64,
-    }))
+    crate::download::json(
+        ChangesResponse {
+            latest_revision: latest,
+            key_epoch: key_epoch as u64,
+            objects,
+            has_more,
+            manifest,
+            // A snapshot walk is itself the resync.
+            resync: snapshot,
+            tombstone_floor: log_floor as u64,
+        },
+        slot,
+    )
 }
 
 /// Returns the calling device's current collection-key wrap.

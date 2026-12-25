@@ -324,6 +324,8 @@ struct AppState {
     trusted_proxies: TrustedProxies,
     registration: Registration,
     downloads: download::Downloads,
+    /// Apart from `downloads`, so that slow file downloads do not hold up a sync.
+    vault_reads: download::Downloads,
 }
 
 type Shared = Arc<AppState>;
@@ -431,6 +433,7 @@ pub async fn app_with_storage(
         trusted_proxies: TrustedProxies::from_env(),
         registration,
         downloads: download::Downloads::new(),
+        vault_reads: download::Downloads::new(),
     });
     spawn_session_sweeper(state.clone());
     Ok(router(state.clone()).with_state(state))
@@ -1308,6 +1311,19 @@ pub(crate) async fn require_read_budget(
         return Ok(());
     }
     Err(err(StatusCode::TOO_MANY_REQUESTS, "rate limited"))
+}
+
+/// Room to hold one reply whose size grows with the vault. Waited for before a
+/// database connection is taken, so that a waiting request holds up no other.
+pub(crate) async fn vault_read_slot(
+    state: &AppState,
+    account_id: &str,
+) -> Result<download::Slot, (StatusCode, Json<ErrorBody>)> {
+    state
+        .vault_reads
+        .slot(account_id)
+        .await
+        .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "slots"))
 }
 
 #[cfg(test)]

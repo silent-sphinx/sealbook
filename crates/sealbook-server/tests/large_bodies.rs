@@ -199,3 +199,45 @@ async fn unread_downloads_are_limited_per_account() {
         .expect("reading one lets the fifth in");
     assert_eq!(response.status(), 200);
 }
+
+#[tokio::test]
+async fn unread_vault_reads_are_limited_per_account() {
+    let (addr, router) = serve_with_router().await;
+    let (collection, token) = account(&registered(addr, "greedysync").await);
+    let (other_collection, other_token) = account(&registered(addr, "othersync").await);
+    let every_bucket: String = (0..=255u8).map(|bucket| format!("{bucket:02x}")).collect();
+    let changes = format!("/v2/collections/{collection}/changes");
+    let paths = [
+        changes.clone(),
+        format!("/v2/collections/{collection}/manifest"),
+        format!("/v2/collections/{collection}/manifest/buckets?buckets={every_bucket}"),
+    ];
+
+    let mut unread = Vec::new();
+    for path in paths.iter().chain([&changes]) {
+        let response = download(&router, path, &token).await;
+        assert_eq!(response.status(), 200, "{path}");
+        assert_eq!(response.headers()["content-type"], "application/json");
+        unread.push(response);
+    }
+    for path in &paths {
+        tokio::time::timeout(Duration::from_millis(500), download(&router, path, &token))
+            .await
+            .expect_err("a fifth read waits for one of the four");
+    }
+
+    let other_path = format!("/v2/collections/{other_collection}/changes");
+    let response = tokio::time::timeout(PROMPT, download(&router, &other_path, &other_token))
+        .await
+        .expect("another account is not held up");
+    assert_eq!(response.status(), 200);
+
+    let read = axum::body::to_bytes(unread.pop().unwrap().into_body(), usize::MAX)
+        .await
+        .unwrap();
+    serde_json::from_slice::<sealbook_protocol::ChangesResponse>(&read).unwrap();
+    let response = tokio::time::timeout(PROMPT, download(&router, &changes, &token))
+        .await
+        .expect("reading one lets another in");
+    assert_eq!(response.status(), 200);
+}
