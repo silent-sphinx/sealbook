@@ -2,8 +2,8 @@
 //! re-wraps it for every device that keeps access.
 
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::Json;
+use axum::http::StatusCode;
+use axum::{Extension, Json};
 use sqlx::Row;
 use tracing::info;
 use uuid::Uuid;
@@ -17,7 +17,7 @@ use sealbook_protocol::{ErrorBody, RotateRequest, RotateResponse};
 
 use crate::manifest;
 use crate::roster;
-use crate::session::{require_live_session, require_recent_session};
+use crate::session::{require_live_session, Session};
 use crate::validate::{validate_phrase_recovery, validate_rotated_object, validate_rotation_wraps};
 use crate::*;
 
@@ -32,13 +32,15 @@ use crate::*;
 /// Marking a device revoked without this would leave it able to decrypt everything
 /// it had ever synced; leaving the key alone on a phrase change would leave an old
 /// phrase holder able to do the same.
+///
+/// The session is the one `large_body::admit` found recent before the upload.
+/// Asking again here would refuse any vault that takes longer than that to send.
 pub(crate) async fn rotate(
     State(state): State<Shared>,
     AxumPath(collection_id): AxumPath<Uuid>,
-    headers: HeaderMap,
+    Extension(session): Extension<Session>,
     Json(body): Json<RotateRequest>,
 ) -> Result<Json<RotateResponse>, (StatusCode, Json<ErrorBody>)> {
-    let session = require_recent_session(&state, &headers).await?;
     // A rotation rewrites the whole vault, so it is the most expensive request the
     // server serves. A real account revokes a device or changes a phrase now and
     // then; anything faster is a loop or an attack.

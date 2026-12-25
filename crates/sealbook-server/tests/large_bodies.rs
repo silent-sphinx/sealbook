@@ -1,9 +1,12 @@
 //! Requests with large bodies, from callers who are slow or not signed in.
 
+use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
+use std::task::{ready, Context, Poll};
 use std::time::Duration;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes, HttpBody};
 use axum::http::Request;
 use axum::response::Response;
 use sealbook_client::SealbookClient;
@@ -133,6 +136,98 @@ async fn a_rotation_goes_through_with_no_disk_space_to_spare() {
     let (addr, _) = serve_with_free_space_floor(Some(u64::MAX)).await;
     let mut owner = registered(addr, "fulldisk").await;
     owner.change_phrase().await.expect("rotate");
+}
+
+/// A body that runs `before` when it is first read, then arrives as usual.
+struct Preceded {
+    before: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+    body: Body,
+}
+
+impl HttpBody for Preceded {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+        if let Some(before) = &mut self.before {
+            ready!(before.as_mut().poll(cx));
+            self.before = None;
+        }
+        Pin::new(&mut self.body).poll_frame(cx)
+    }
+}
+
+async fn age_sessions(pool: &sqlx::SqlitePool) {
+    sqlx::query("UPDATE sessions SET created_at = created_at - 301")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// The login has to be recent when a rotation starts, not when its upload ends:
+/// a large vault on a slow connection takes longer than that to arrive, and
+/// could otherwise never revoke a device.
+#[tokio::test]
+async fn a_rotation_may_outlast_the_recent_login_it_started_with() {
+    let dir = std::env::temp_dir().join(format!("sealbook-slow-rotation-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let app = sealbook_server::app(db.to_str().unwrap()).await.unwrap();
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+        .await
+        .unwrap();
+    let ageing = pool.clone();
+    let app = app.layer(axum::middleware::map_request(
+        move |request: Request<Body>| {
+            let pool = ageing.clone();
+            async move {
+                if !request.uri().path().ends_with("/rotate") {
+                    return request;
+                }
+                request.map(|body| {
+                    Body::new(Preceded {
+                        before: Some(Box::pin(async move { age_sessions(&pool).await })),
+                        body,
+                    })
+                })
+            }
+        },
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    let mut owner = registered(addr, "slowuplink").await;
+    owner
+        .change_phrase()
+        .await
+        .expect("a rotation that started in time");
+
+    let (collection, token) = account(&owner);
+    let path = format!("/v2/collections/{collection}/rotate");
+    let late = reqwest::Client::new()
+        .post(format!("http://{addr}{path}"))
+        .bearer_auth(token)
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(late.status(), 401);
+    assert!(
+        late.text().await.unwrap().contains("recent login required"),
+        "a rotation must still start with a recent login"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

@@ -11,6 +11,7 @@ use sealbook_protocol::{ErrorBody, SimpleStatusResponse};
 
 use crate::*;
 
+#[derive(Clone)]
 pub(crate) struct Session {
     token_hash: Vec<u8>,
     pub(crate) account_id: String,

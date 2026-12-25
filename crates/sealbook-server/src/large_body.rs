@@ -141,7 +141,7 @@ pub(crate) async fn admit(
     next: Next,
 ) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
     let policy = &gate.policy;
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let session = if policy.needs_recent_session {
         require_recent_session(&gate.state, &parts.headers).await
     } else {
@@ -158,6 +158,7 @@ pub(crate) async fn admit(
     // The account's own slot first, so that it waits behind itself and holds no
     // more than its share of the places everyone queues for.
     let account_slots = gate.accounts.get(&session.account_id);
+    parts.extensions.insert(session);
     let closed = |_| err(StatusCode::INTERNAL_SERVER_ERROR, "slots");
     let _account_slot = account_slots.acquire().await.map_err(closed)?;
 
