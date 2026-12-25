@@ -56,6 +56,11 @@ pub(crate) fn verify_enroll(
     device: &DevicePublicKeys,
     sig: &DualSignatureBody,
 ) -> Result<(), (StatusCode, Json<ErrorBody>)> {
+    // `rotate` refuses to revoke the nil id, so a device enrolled under it could
+    // never be removed.
+    if device.device_id.is_nil() {
+        return Err(err(StatusCode::BAD_REQUEST, "invalid device id"));
+    }
     validate_device_hpke_public(&DeviceHpkePublic(device.xwing_hpke_pk.clone()))
         .map_err(|_| err(StatusCode::BAD_REQUEST, "xwing public key"))?;
     let enroll = enrollment_transcript(

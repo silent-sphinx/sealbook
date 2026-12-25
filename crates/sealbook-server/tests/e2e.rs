@@ -9944,6 +9944,80 @@ async fn a_register_request_carrying_a_recovery_wrap_is_refused() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A rotation refuses to revoke the nil device id, so a device enrolled under it
+/// could never be removed. Every way of enrolling one has to refuse it.
+#[tokio::test]
+async fn no_enrolment_accepts_the_nil_device_id() {
+    async fn answer(base: &str, request: &sealbook_core::AuthRequest) -> (String, u16, String) {
+        let response = post_auth(base, request).await;
+        let status = response.status().as_u16();
+        (request.path.clone(), status, response.text().await.unwrap())
+    }
+
+    let dir = std::env::temp_dir().join(format!("sealbook-nil-device-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let base = spawn_http(dir.join("sealbook.db").to_str().unwrap()).await;
+    let password = "correct horse battery";
+    let mut nil_device = sealbook_core::new_device().unwrap();
+    nil_device.device.device_id = Uuid::nil();
+
+    let identity = sealbook_core::new_registration().unwrap();
+    let opaque = sealbook_core::opaque_register_start(password).unwrap();
+    let start = sealbook_core::register_start_request("nilalice", &opaque.request).unwrap();
+    let served = post_auth(&base, &start).await.text().await.unwrap();
+    let response = sealbook_core::register_start_accept(&served).unwrap();
+    let upload = sealbook_core::opaque_register_upload(&opaque.state, password, &response).unwrap();
+    let registering =
+        sealbook_core::register_finish_request("nilalice", &upload, &identity).unwrap();
+    assert_eq!(post_auth(&base, &registering.request).await.status(), 200);
+
+    let secrets = DeviceSigningSecrets {
+        mldsa_seed: URL_SAFE_NO_PAD.decode(&nil_device.mldsa_seed).unwrap(),
+        ed25519_sk: URL_SAFE_NO_PAD.decode(&nil_device.ed25519_sk).unwrap(),
+    };
+    let pairing = sealbook_core::pair_start("nilalice", &nil_device.device, &secrets).unwrap();
+    let join = sealbook_core::AuthRequest {
+        path: "/v2/pair/join".into(),
+        body: pairing.body,
+    };
+
+    let opaque = sealbook_core::opaque_register_start(password).unwrap();
+    let start = sealbook_core::recover_start_request("nilalice", &identity.phrase, &opaque.request)
+        .unwrap();
+    let served = post_auth(&base, &start).await.text().await.unwrap();
+    let started = sealbook_core::recover_start_accept(&identity.phrase, &served).unwrap();
+    let upload =
+        sealbook_core::opaque_register_upload(&opaque.state, password, &started.opaque_response)
+            .unwrap();
+    let recovering = sealbook_core::recover_finish_request(
+        "nilalice",
+        &identity.phrase,
+        &started,
+        &nil_device,
+        &upload,
+    )
+    .unwrap();
+
+    let nil_identity = sealbook_core::RegisterIdentity {
+        device: nil_device,
+        ..sealbook_core::new_registration().unwrap()
+    };
+    let registering =
+        sealbook_core::register_finish_request("nilbob", &upload, &nil_identity).unwrap();
+
+    let mut answers = Vec::new();
+    for request in [&join, &recovering.request, &registering.request] {
+        answers.push(answer(&base, request).await);
+    }
+    assert!(
+        answers
+            .iter()
+            .all(|(_, status, body)| *status == 400 && body.contains("invalid device id")),
+        "{answers:#?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// One rotation revokes two devices. A list that repeats an id, is out of order or
 /// names the nil id is refused before any row changes, and a client behind the
 /// rotation is told to resync rather than handed an error.
