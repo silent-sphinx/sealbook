@@ -6,6 +6,12 @@ services:
     # The server drains in-flight requests for up to 20s on SIGTERM; give Docker
     # enough patience not to SIGKILL it part way through a key rotation.
     stop_grace_period: 30s
+    # So that running out of memory restarts this container rather than taking
+    # down the host. A key rotation of a full vault needs about 350 MB, and one
+    # on a busy server about 600 MB. Raise this before raising
+    # SEALBOOK_MAX_ROTATION_BODY or SEALBOOK_MAX_CONCURRENT_ROTATIONS, or
+    # revoking a device can fail.
+    mem_limit: 768m
     # The server writes only to /data. Everything else is read-only, and it
     # needs no Linux capabilities.
     read_only: true
