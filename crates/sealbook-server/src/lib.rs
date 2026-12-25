@@ -913,26 +913,35 @@ pub async fn serve(db_path: &str, bind: &str) -> anyhow::Result<()> {
             },
         );
     }
-    let mut server = axum_server::bind_rustls(addr, tls_config).handle(handle);
-    limit_buffering(server.http_builder());
-    server
+    let server = axum_server::bind_rustls(addr, tls_config).handle(handle);
+    limit_connections(server, HEADER_TIMEOUT)
         .serve(app.into_make_service_with_connect_info::<SocketAddr>())
         .await?;
     info!("shutdown complete");
     Ok(())
 }
 
-/// Most of a reply held for a connection, or a stream of one, that is slow to
-/// take it. The defaults are about 400 KiB, for each of 200 streams over HTTP/2.
+/// Most of a reply held for a connection that is slow to take it. The default
+/// is about 400 KiB.
 const MAX_SEND_BUFFER: usize = 64 * 1024;
-const MAX_STREAMS: u32 = 32;
 
-fn limit_buffering<E>(builder: &mut hyper_util::server::conn::auto::Builder<E>) {
-    builder.http1().max_buf_size(MAX_SEND_BUFFER);
-    builder
-        .http2()
-        .max_send_buf_size(MAX_SEND_BUFFER)
-        .max_concurrent_streams(MAX_STREAMS);
+/// How long a connection may take to send the head of its next request, which
+/// is also how long it may sit idle between two.
+const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// HTTP/1.1 only. Over HTTP/2 nothing limits how long a connection stays idle,
+/// and no client loses by it: the TLS handshake never offered HTTP/2.
+fn limit_connections<A>(
+    server: axum_server::Server<SocketAddr, A>,
+    header_timeout: Duration,
+) -> axum_server::Server<SocketAddr, A> {
+    let mut server = server.http1_only();
+    server
+        .http_builder()
+        .http1()
+        .max_buf_size(MAX_SEND_BUFFER)
+        .header_read_timeout(header_timeout);
+    server
 }
 
 /// How long in-flight requests get to finish once a shutdown signal arrives.
@@ -1867,5 +1876,95 @@ mod tests {
 
         db.close().await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod connection_tests {
+    use axum::body::Bytes;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    use tokio::time::{sleep, timeout};
+
+    use super::*;
+
+    const LIMIT: Duration = Duration::from_millis(500);
+    const CLOSED_BY: Duration = Duration::from_secs(5);
+
+    async fn connect() -> TcpStream {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route("/", get(|| async { "ok" }))
+            .route("/", post(|body: Bytes| async move { body }));
+        let server = limit_connections(axum_server::from_tcp(listener).unwrap(), LIMIT);
+        tokio::spawn(server.serve(app.into_make_service()));
+        TcpStream::connect(addr).await.unwrap()
+    }
+
+    /// Whatever the server sends before it closes the connection.
+    async fn until_closed(stream: &mut TcpStream) -> String {
+        let mut answer = Vec::new();
+        // A reset is a close too.
+        let _ = timeout(CLOSED_BY, stream.read_to_end(&mut answer))
+            .await
+            .expect("the server closes the connection");
+        String::from_utf8_lossy(&answer).into_owned()
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_sends_nothing_is_closed() {
+        until_closed(&mut connect().await).await;
+    }
+
+    #[tokio::test]
+    async fn a_request_head_sent_too_slowly_is_cut_off() {
+        let (mut reader, mut writer) = connect().await.into_split();
+        writer.write_all(b"GET / HTTP/1.1\r\nX: ").await.unwrap();
+        let dribble = tokio::spawn(async move {
+            while writer.write_all(b"x").await.is_ok() {
+                sleep(LIMIT / 10).await;
+            }
+        });
+        let mut answer = Vec::new();
+        let _ = timeout(CLOSED_BY, reader.read_to_end(&mut answer))
+            .await
+            .expect("the server closes the connection");
+        dribble.abort();
+    }
+
+    #[tokio::test]
+    async fn a_connection_left_idle_after_a_request_is_closed() {
+        let mut stream = connect().await;
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        assert!(until_closed(&mut stream).await.starts_with("HTTP/1.1 200"));
+    }
+
+    /// Over HTTP/2 a connection could stay open for good after one request.
+    #[tokio::test]
+    async fn http2_is_not_spoken() {
+        let mut stream = connect().await;
+        let empty_settings = [0, 0, 0, 4, 0, 0, 0, 0, 0];
+        stream
+            .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+            .await
+            .unwrap();
+        stream.write_all(&empty_settings).await.unwrap();
+        until_closed(&mut stream).await;
+    }
+
+    #[tokio::test]
+    async fn a_body_may_take_longer_than_the_head() {
+        let mut stream = connect().await;
+        stream
+            .write_all(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nab")
+            .await
+            .unwrap();
+        sleep(LIMIT * 2).await;
+        stream.write_all(b"cd").await.unwrap();
+        assert!(until_closed(&mut stream).await.ends_with("abcd"));
     }
 }

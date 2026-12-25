@@ -3406,7 +3406,6 @@ dependencies = [
  "base64 0.22.1",
  "hex",
  "http-body",
- "hyper-util",
  "rand 0.8.8",
  "rcgen",
  "reqwest",

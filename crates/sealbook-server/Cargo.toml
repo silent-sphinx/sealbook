@@ -12,7 +12,6 @@ axum-server.workspace = true
 base64.workspace = true
 hex.workspace = true
 http-body.workspace = true
-hyper-util.workspace = true
 rand.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
