@@ -17,7 +17,7 @@ use sealbook_protocol::{ErrorBody, RotateRequest, RotateResponse};
 
 use crate::manifest;
 use crate::roster;
-use crate::session::require_recent_session;
+use crate::session::{require_live_session, require_recent_session};
 use crate::validate::{validate_phrase_recovery, validate_rotated_object, validate_rotation_wraps};
 use crate::*;
 
@@ -166,6 +166,7 @@ pub(crate) async fn rotate(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    require_live_session(&mut tx, &session).await?;
 
     let collection =
         sqlx::query("SELECT id, key_epoch FROM collections WHERE id = ? AND account_id = ?")

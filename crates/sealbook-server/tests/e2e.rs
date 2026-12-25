@@ -3354,6 +3354,75 @@ async fn an_operation_waiting_behind_its_own_revocation_is_refused() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The same for a rotation, which would otherwise replace the collection key and
+/// the recovery phrase from a session the account holder had just ended.
+#[tokio::test]
+async fn a_rotation_waiting_behind_its_own_lockout_is_refused() {
+    let dir = std::env::temp_dir().join(format!("sealbook-rotate-race-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+    let mut owner = SealbookClient::plaintext_http();
+    owner
+        .register(&base, "rotateracealice", "correct horse battery")
+        .await
+        .expect("register");
+    let epoch = owner.server_key_epoch().await.unwrap();
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE saved_sessions AS SELECT * FROM sessions")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut outcomes = Vec::new();
+    for lockout in ["UPDATE devices SET revoked_at = 1", "DELETE FROM sessions"] {
+        let mut revocation = None;
+        let result = owner
+            // The gate runs once the rotation is signed, just before it is sent.
+            .rotate_gated(&[], async |_| {
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+                revocation = Some(tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    sqlx::query(lockout).execute(&mut *tx).await.unwrap();
+                    tx.commit().await.unwrap();
+                }));
+                Ok(())
+            })
+            .await;
+        let revocation = revocation.expect("the rotation reached its gate");
+        assert!(
+            revocation.is_finished(),
+            "the rotation waits for the write lock"
+        );
+        revocation.await.unwrap();
+        outcomes.push((lockout, result.map(|_| ()).map_err(|e| e.to_string())));
+        for restore in [
+            "UPDATE devices SET revoked_at = NULL",
+            "INSERT OR REPLACE INTO sessions SELECT * FROM saved_sessions",
+        ] {
+            sqlx::query(restore).execute(&pool).await.unwrap();
+        }
+    }
+    assert!(
+        outcomes
+            .iter()
+            .all(|(_, result)| matches!(result, Err(e) if e.contains("invalid token"))),
+        "not refused as locked out: {outcomes:#?}"
+    );
+    assert_eq!(owner.server_key_epoch().await.unwrap(), epoch);
+
+    // With its session intact, the same rotation goes through.
+    owner
+        .rotate_gated(&[], async |_| Ok(()))
+        .await
+        .expect("rotate");
+    assert_eq!(owner.server_key_epoch().await.unwrap(), epoch + 1);
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Deleting an account needs a device signature too.
 #[tokio::test]
 async fn deleting_an_account_without_a_device_signature_is_refused() {
