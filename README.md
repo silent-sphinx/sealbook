@@ -30,7 +30,8 @@ docker compose up -d
 
 `secrets/storage.key` encrypts attachment files on the server. Create it once and
 keep a copy somewhere safe, such as a password manager (`sudo cat` shows it):
-attachments cannot be recovered without it.
+attachments cannot be recovered without it. The server does not start if other
+users can read the file, so keep the `chmod 400`.
 
 ### TLS certificates
 
