@@ -3423,6 +3423,91 @@ async fn a_rotation_waiting_behind_its_own_lockout_is_refused() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The same for a pairing approval, which would otherwise add a device to the
+/// account from a session the account holder had just ended.
+#[tokio::test]
+async fn a_pairing_approval_waiting_behind_its_own_lockout_is_refused() {
+    let dir = std::env::temp_dir().join(format!("sealbook-pair-race-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+    let mut owner = SealbookClient::plaintext_http();
+    owner
+        .register(&base, "pairracealice", "correct horse battery")
+        .await
+        .expect("register");
+    let mut joiner = SealbookClient::plaintext_http();
+    let pairing = joiner.pair_join(&base, "pairracealice").await.unwrap();
+    let response = owner.pair_respond(&pairing.code).await.unwrap();
+    joiner
+        .pair_join_step(&pairing, "test device")
+        .await
+        .unwrap();
+    let preview = owner
+        .pair_preview_step(&response)
+        .await
+        .unwrap()
+        .expect("the joining device has replied");
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE saved_sessions AS SELECT * FROM sessions")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut outcomes = Vec::new();
+    for lockout in ["UPDATE devices SET revoked_at = 1", "DELETE FROM sessions"] {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let revocation = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            sqlx::query(lockout).execute(&mut *tx).await.unwrap();
+            tx.commit().await.unwrap();
+        });
+        let result = owner.pair_approve(&response, &preview).await;
+        assert!(
+            revocation.is_finished(),
+            "the approval waits for the write lock"
+        );
+        revocation.await.unwrap();
+        let devices: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM devices")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        outcomes.push((
+            lockout,
+            devices,
+            result.map(|_| ()).map_err(|e| e.to_string()),
+        ));
+        for restore in [
+            "UPDATE devices SET revoked_at = NULL",
+            "INSERT OR REPLACE INTO sessions SELECT * FROM saved_sessions",
+        ] {
+            sqlx::query(restore).execute(&pool).await.unwrap();
+        }
+    }
+    assert!(
+        outcomes.iter().all(|(_, devices, result)| *devices == 1
+            && matches!(result, Err(e) if e.contains("invalid token"))),
+        "not refused as locked out: {outcomes:#?}"
+    );
+
+    // With its session intact, the same approval goes through.
+    owner
+        .pair_approve(&response, &preview)
+        .await
+        .expect("approve");
+    assert_eq!(
+        joiner
+            .pair_join_step(&pairing, "test device")
+            .await
+            .unwrap(),
+        PairJoinPoll::Ready
+    );
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Deleting an account needs a device signature too.
 #[tokio::test]
 async fn deleting_an_account_without_a_device_signature_is_refused() {

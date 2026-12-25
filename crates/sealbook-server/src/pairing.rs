@@ -22,7 +22,7 @@ use sealbook_protocol::{
 };
 
 use crate::roster;
-use crate::session::require_session;
+use crate::session::{require_live_session, require_session};
 use crate::*;
 
 /// How a request names a pairing: the joining device by the pair id it was
@@ -547,6 +547,7 @@ pub(crate) async fn pair_approve(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    require_live_session(&mut tx, &session).await?;
     insert_device(
         &mut tx,
         &session.account_id,
