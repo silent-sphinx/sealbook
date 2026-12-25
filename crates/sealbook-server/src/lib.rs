@@ -324,6 +324,7 @@ struct AppState {
     trusted_proxies: TrustedProxies,
     registration: Registration,
     downloads: download::Downloads,
+    revision_logs: RevisionLogs,
     /// Apart from `downloads`, so that slow file downloads do not hold up a sync.
     vault_reads: download::Downloads,
 }
@@ -434,6 +435,7 @@ pub async fn app_with_storage(
         registration,
         downloads: download::Downloads::new(),
         vault_reads: download::Downloads::new(),
+        revision_logs: RevisionLogs::default(),
     });
     spawn_session_sweeper(state.clone());
     Ok(router(state.clone()).with_state(state))
@@ -646,6 +648,80 @@ pub async fn prune_oversized_revision_logs(
     }
 }
 
+/// Bytes each account has added to its revision log since a write last trimmed it.
+///
+/// The sweep alone let a log grow for as long as the write rate allowed between
+/// two passes, enough to fill a disk. Finding a log's size means reading all of
+/// it, so a write does that only once its account has added a quarter of the
+/// budget, which is then the most a log can be over by, plus one request.
+///
+/// Kept in memory because a restart begins with a sweep.
+#[derive(Default)]
+struct RevisionLogs {
+    added: std::sync::Mutex<HashMap<String, i64>>,
+}
+
+impl RevisionLogs {
+    fn added(&self) -> std::sync::MutexGuard<'_, HashMap<String, i64>> {
+        self.added
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Counts what a write has just logged and trims the log if it is due.
+    ///
+    /// Returns the bytes to give to `settle` once the transaction commits. Until
+    /// then they stay counted, so a commit that fails does not put off the next
+    /// trim.
+    async fn charge(
+        &self,
+        tx: &mut sqlx::Transaction<'_, Sqlite>,
+        account_id: &str,
+        bytes: i64,
+        budget: i64,
+    ) -> Result<i64, sqlx::Error> {
+        let added = {
+            let mut accounts = self.added();
+            let added = accounts.entry(account_id.to_string()).or_default();
+            *added += bytes;
+            *added
+        };
+        if added <= budget / 4 {
+            return Ok(0);
+        }
+        sqlx::query(
+            "DELETE FROM object_revisions
+             WHERE account_id = ?1
+               AND revision < (SELECT next_revision - 1 FROM revision_seq WHERE account_id = ?1)
+               AND revision <= (
+                   SELECT MAX(revision) FROM (
+                       SELECT revision,
+                              SUM(padded_size + ?2) OVER (
+                                  ORDER BY revision DESC
+                                  ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                              ) AS running
+                       FROM object_revisions WHERE account_id = ?1)
+                   WHERE running > ?3)",
+        )
+        .bind(account_id)
+        .bind(REVISION_ROW_OVERHEAD)
+        .bind(budget)
+        .execute(&mut **tx)
+        .await?;
+        Ok(added)
+    }
+
+    fn settle(&self, account_id: &str, trimmed: i64) {
+        let mut accounts = self.added();
+        if let Some(added) = accounts.get_mut(account_id) {
+            *added -= trimmed;
+            if *added <= 0 {
+                accounts.remove(account_id);
+            }
+        }
+    }
+}
+
 fn spawn_session_sweeper(state: Shared) {
     tokio::spawn(async move {
         let retention = revision_retention();
@@ -675,8 +751,8 @@ fn spawn_session_sweeper(state: Shared) {
                 }
             }
             // The log gets the same byte budget as the live vault, so an account's
-            // total footprint stays within about twice its quota however fast it
-            // writes, instead of being bounded only by the retention window.
+            // total footprint stays within about twice its quota. Writes hold it
+            // near that between sweeps: see `RevisionLogs`.
             match prune_oversized_revision_logs(&state.db, state.limits.max_bytes).await {
                 Ok(deleted) if deleted > 0 => {
                     info!(deleted, "pruned revision logs past their byte budget");

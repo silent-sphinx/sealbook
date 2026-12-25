@@ -286,9 +286,21 @@ pub(crate) async fn put_object(
     )
     .await?;
 
+    // Last, so that a write refused above cannot make the server read the log.
+    let trimmed = state
+        .revision_logs
+        .charge(
+            &mut tx,
+            &session.account_id,
+            body.padded_size as i64 + REVISION_ROW_OVERHEAD,
+            state.limits.max_bytes,
+        )
+        .await
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
     tx.commit()
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    state.revision_logs.settle(&session.account_id, trimmed);
 
     Ok(Json(PutObjectResponse {
         revision: revision as u64,
@@ -429,9 +441,21 @@ pub(crate) async fn put_objects(
     )
     .await?;
 
+    // Last, so that a write refused above cannot make the server read the log.
+    let logged = body
+        .objects
+        .iter()
+        .map(|object| object.padded_size as i64 + REVISION_ROW_OVERHEAD)
+        .sum();
+    let trimmed = state
+        .revision_logs
+        .charge(&mut tx, &session.account_id, logged, state.limits.max_bytes)
+        .await
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
     tx.commit()
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    state.revision_logs.settle(&session.account_id, trimmed);
 
     Ok(Json(PutObjectsResponse {
         first_revision: first_revision as u64,

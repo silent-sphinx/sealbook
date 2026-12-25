@@ -3445,6 +3445,82 @@ async fn a_write_past_the_object_quota_is_refused() {
         .expect("an update must not count as a new object");
 }
 
+/// The log keeps a full copy of every write, so it has to be held to its budget
+/// as the writes land: the periodic sweep is minutes apart, which is long enough
+/// to fill a disk.
+#[tokio::test]
+async fn rewriting_an_object_does_not_grow_the_revision_log_past_its_budget() {
+    let dir = std::env::temp_dir().join(format!("sealbook-log-budget-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let max_bytes = 256 * 1024;
+    let app = sealbook_server::app_with_limits(
+        db.to_str().unwrap(),
+        sealbook_server::Limits {
+            max_bytes,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    let mut owner = SealbookClient::plaintext_http();
+    owner
+        .register(
+            &format!("http://{addr}"),
+            "logalice",
+            "correct horse battery",
+        )
+        .await
+        .expect("register");
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+        .await
+        .unwrap();
+    let id = Uuid::new_v4();
+    let filler = "x".repeat(40_000);
+    // The first half one object at a time, the rest through the batch route.
+    for edit in 0..40 {
+        let card =
+            format!(r#"{{"@type":"Card","name":{{"full":"Edit {edit}"}},"filler":"{filler}"}}"#);
+        if edit < 20 {
+            owner.put_contact(id, &card).await.expect("put");
+        } else {
+            owner.put_contacts(&[(id, &card)]).await.expect("put batch");
+        }
+        let (logged, largest, newest): (i64, i64, i64) = sqlx::query_as(
+            "SELECT SUM(padded_size), MAX(padded_size), MAX(revision) FROM object_revisions",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(
+            logged <= max_bytes + max_bytes / 4 + largest,
+            "edit {edit}: the log holds {logged} bytes against a budget of {max_bytes}"
+        );
+        let live: i64 = sqlx::query_scalar("SELECT revision FROM objects WHERE id = ?")
+            .bind(id.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(newest, live, "the newest revision is never the one dropped");
+    }
+    let listed = owner.list_contacts().await.expect("list");
+    assert!(listed[0].1.contains("Edit 39"));
+
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Deleting an object has to give its quota slot back.
 ///
 /// A tombstone stays a row, and nothing compacts it, so counting one against
