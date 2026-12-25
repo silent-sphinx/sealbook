@@ -8,7 +8,7 @@
 //! in `SEALBOOK_TRUSTED_PROXIES`. With nothing configured the header is ignored
 //! entirely and behaviour is unchanged.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use axum::http::HeaderMap;
 
@@ -73,6 +73,16 @@ fn normalize(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// One `X-Forwarded-For` entry. Some proxies append the client's port.
+fn parse_hop(entry: &str) -> Option<IpAddr> {
+    let entry = entry.trim();
+    entry
+        .parse::<IpAddr>()
+        .or_else(|_| entry.parse::<SocketAddr>().map(|addr| addr.ip()))
+        .ok()
+        .map(normalize)
+}
+
 #[derive(Default)]
 pub(crate) struct TrustedProxies {
     nets: Vec<Cidr>,
@@ -105,27 +115,32 @@ impl TrustedProxies {
     /// `X-Forwarded-For` is read right to left and the first address that is
     /// not itself a trusted proxy wins — that is the nearest hop the operator
     /// has not vouched for, and the furthest left an attacker cannot forge.
+    ///
+    /// A client whose own address is trusted can still claim any other, which is
+    /// why only the proxies themselves belong in the setting.
     pub(crate) fn client_ip(&self, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
         let peer = normalize(peer);
         if self.nets.is_empty() || !self.trusts(peer) {
             return peer;
         }
-        let forwarded: Vec<IpAddr> = headers
-            .get_all("x-forwarded-for")
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .flat_map(|value| value.split(','))
-            .filter_map(|entry| entry.trim().parse::<IpAddr>().ok())
-            .map(normalize)
-            .collect();
-
-        for candidate in forwarded.iter().rev() {
-            if !self.trusts(*candidate) {
-                return *candidate;
+        let mut nearest = peer;
+        for value in headers.get_all("x-forwarded-for").iter().rev() {
+            // A trusted hop wrote the unreadable entry, but anything further
+            // left could be the client's, so the chain ends here.
+            let Ok(value) = value.to_str() else {
+                return nearest;
+            };
+            for entry in value.rsplit(',') {
+                let Some(hop) = parse_hop(entry) else {
+                    return nearest;
+                };
+                if !self.trusts(hop) {
+                    return hop;
+                }
+                nearest = hop;
             }
         }
-        // Every hop is trusted, or the header was absent or unparseable.
-        forwarded.first().copied().unwrap_or(peer)
+        nearest
     }
 }
 
@@ -208,6 +223,45 @@ mod tests {
             proxies.client_ip(ip("10.0.0.1"), &HeaderMap::new()),
             ip("10.0.0.1")
         );
+    }
+
+    #[test]
+    fn an_entry_that_is_not_an_address_ends_the_chain() {
+        let proxies = TrustedProxies::parse("10.0.0.0/8");
+        let peer = ip("10.0.0.2");
+        for unreadable in ["unknown", "", "_hidden", "198.51.100.7:port"] {
+            // Whatever is left of it may be the client's own invention.
+            assert_eq!(
+                proxies.client_ip(peer, &xff(&[&format!("1.2.3.4, {unreadable}")])),
+                peer,
+                "{unreadable:?}"
+            );
+            assert_eq!(
+                proxies.client_ip(peer, &xff(&["1.2.3.4", unreadable, "10.0.0.9"])),
+                ip("10.0.0.9"),
+                "{unreadable:?}"
+            );
+        }
+        let mut headers = xff(&["1.2.3.4"]);
+        headers.append(
+            "x-forwarded-for",
+            axum::http::HeaderValue::from_bytes(b"\xff").unwrap(),
+        );
+        assert_eq!(proxies.client_ip(peer, &headers), peer);
+    }
+
+    #[test]
+    fn an_entry_with_a_port_is_still_the_client() {
+        let proxies = TrustedProxies::parse("10.0.0.0/8");
+        for (entry, client) in [
+            ("198.51.100.7:4433", "198.51.100.7"),
+            ("[2001:db8::7]:4433", "2001:db8::7"),
+        ] {
+            assert_eq!(
+                proxies.client_ip(ip("10.0.0.2"), &xff(&[&format!("1.2.3.4, {entry}")])),
+                ip(client)
+            );
+        }
     }
 
     #[test]
