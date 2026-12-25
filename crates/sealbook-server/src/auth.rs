@@ -386,7 +386,11 @@ pub(crate) async fn login_start(
     };
     verify(&public, &transcript, &signature)
         .map_err(|_| err(StatusCode::UNAUTHORIZED, "invalid credentials"))?;
-    if !state.limiter.allow_proven_login(&body.username).await {
+    if !state
+        .limiter
+        .allow_proven_login(&body.username, body.device_id)
+        .await
+    {
         return Err(err(StatusCode::TOO_MANY_REQUESTS, "rate limited"));
     }
 

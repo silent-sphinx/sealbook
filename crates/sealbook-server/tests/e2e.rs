@@ -9369,6 +9369,95 @@ async fn failed_logins_from_outsiders_do_not_lock_the_owner_out() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Runs a login on `app` as if from `from`, up to the `login/start` that proves
+/// the device, and returns that request's status.
+async fn prove_device_as(
+    app: &axum::Router,
+    from: std::net::IpAddr,
+    state: &sealbook_core::CoreDeviceState,
+) -> reqwest::StatusCode {
+    use tower::ServiceExt;
+    let send = |request: sealbook_core::AuthRequest| {
+        let mut http = axum::http::Request::post(request.path)
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(request.body))
+            .unwrap();
+        http.extensions_mut()
+            .insert(axum::extract::ConnectInfo(SocketAddr::new(from, 40000)));
+        app.clone().oneshot(http)
+    };
+
+    let challenge =
+        sealbook_core::login_challenge_request(&state.username, state.device_id).unwrap();
+    let response = send(challenge).await.unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let challenged = std::str::from_utf8(&body).unwrap();
+
+    let opaque = sealbook_core::opaque_login_start("guessed password").unwrap();
+    let starting = sealbook_core::login_start_request(state, &opaque.request, challenged).unwrap();
+    let status = send(starting.request).await.unwrap().status();
+    reqwest::StatusCode::from_u16(status.as_u16()).unwrap()
+}
+
+/// A thief holding a device's keys but not the password can still prove that
+/// device over and over. That must not use up the sign-ins the owner needs to
+/// revoke it.
+#[tokio::test]
+async fn a_stolen_device_cannot_hold_off_its_own_revocation() {
+    let dir = std::env::temp_dir().join(format!("sealbook-stolen-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let app = sealbook_server::app(db.to_str().unwrap()).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let served = app.clone();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            served.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    let password = "correct horse battery";
+    let mut owner = SealbookClient::plaintext_http();
+    owner
+        .register(&base, "stolenalice", password)
+        .await
+        .expect("register");
+    owner.login(password).await.expect("owner login");
+    let mut stolen = SealbookClient::plaintext_http();
+    pair_device(&mut stolen, &mut owner, &base, "stolenalice")
+        .await
+        .expect("pair");
+    let stolen = stolen.core_state().unwrap();
+
+    let mut refused = false;
+    for index in 0..40u8 {
+        let from = std::net::IpAddr::from([10, 0, 2, index]);
+        refused = prove_device_as(&app, from, &stolen).await == 429;
+    }
+    assert!(refused, "one device's sign-ins must still be capped");
+
+    owner
+        .login(password)
+        .await
+        .expect("the owner must still be able to sign in");
+    owner
+        .revoke_device(stolen.device_id)
+        .await
+        .expect("the owner must be able to revoke the stolen device");
+    let remaining = owner.device_entries().await.expect("entries");
+    assert!(remaining
+        .iter()
+        .all(|entry| entry.device_id != stolen.device_id));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Audit finding 5: someone who knows a username, but not its phrase, must not
 /// be able to hold recovery or pairing closed for it by sending unproven
 /// `recover/start`, `recover/finish` and `pair/join` requests from many

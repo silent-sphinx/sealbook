@@ -5,6 +5,7 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
 use tokio::sync::Mutex;
+use uuid::Uuid;
 
 /// Most distinct buckets each table holds at once. Reaching it means a flood of
 /// unique keys, so a bucket is evicted to make room.
@@ -334,13 +335,19 @@ impl RateLimiter {
             .await
     }
 
-    /// The per-username ceiling on sign-in, charged only once the caller has
-    /// proved it holds one of the account's devices. Charged before that, anyone
+    /// The ceiling on sign-in from one of an account's devices, charged only once
+    /// the caller has proved it holds that device. Charged before that, anyone
     /// who knew a username could hold it full and keep the owner out (audit
-    /// finding 5).
-    pub async fn allow_proven_login(&self, username: &str) -> bool {
-        self.allow_username("login", username, USERNAME_ATTEMPTS_PER_WINDOW)
-            .await
+    /// finding 5). Shared between the account's devices, a stolen one could hold
+    /// it full and keep the owner from signing in to revoke it.
+    pub async fn allow_proven_login(&self, username: &str, device_id: Uuid) -> bool {
+        self.allow_subject(
+            &format!("device:login:{username}:{device_id}"),
+            1,
+            USERNAME_ATTEMPTS_PER_WINDOW,
+            USERNAME_WINDOW,
+        )
+        .await
     }
 
     async fn allow_username(&self, ceiling: &str, username: &str, limit: usize) -> bool {
@@ -746,10 +753,15 @@ mod tests {
                     .await
             );
         }
+        let device = Uuid::new_v4();
         for _ in 0..USERNAME_ATTEMPTS_PER_WINDOW {
-            assert!(limiter.allow_proven_login("alice").await);
+            assert!(limiter.allow_proven_login("alice", device).await);
         }
-        assert!(!limiter.allow_proven_login("alice").await);
+        assert!(!limiter.allow_proven_login("alice", device).await);
+        assert!(
+            limiter.allow_proven_login("alice", Uuid::new_v4()).await,
+            "one device must not use up another's sign-ins"
+        );
     }
 
     /// `recover-start` has a small ceiling of its own, and filling it leaves
@@ -762,7 +774,7 @@ mod tests {
         }
         assert!(!limiter.allow_proven_recovery_start("alice").await);
         assert!(limiter.allow_proven_recovery_start("bob").await);
-        assert!(limiter.allow_proven_login("alice").await);
+        assert!(limiter.allow_proven_login("alice", Uuid::new_v4()).await);
     }
 
     #[tokio::test]
