@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use axum::extract::{ConnectInfo, Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -312,13 +312,10 @@ pub(crate) async fn pair_status(
     // every second while they wait, so the bound is generous rather than tight.
     if !state
         .limiter
-        .allow(
-            &format!(
-                "ip:pair-status:{}",
-                state.trusted_proxies.client_ip(addr.ip(), &headers)
-            ),
+        .allow_ip(
+            "pair-status",
+            state.trusted_proxies.client_ip(addr.ip(), &headers),
             240,
-            Duration::from_secs(60),
         )
         .await
     {
@@ -397,13 +394,10 @@ pub(crate) async fn pair_confirm(
 ) -> Result<Json<PairStatusResponse>, (StatusCode, Json<ErrorBody>)> {
     if !state
         .limiter
-        .allow(
-            &format!(
-                "ip:pair-confirm:{}",
-                state.trusted_proxies.client_ip(addr.ip(), &headers)
-            ),
+        .allow_ip(
+            "pair-confirm",
+            state.trusted_proxies.client_ip(addr.ip(), &headers),
             30,
-            Duration::from_secs(60),
         )
         .await
     {

@@ -13,7 +13,7 @@ const MAX_KEYS: usize = 10_000;
 /// than call-count based, so a low-traffic server still sheds stale entries and
 /// a flood cannot outrun the sweep.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
-/// Slots in each row of a subject table's `EvictionMemory`.
+/// Slots in each row of a table's `EvictionMemory`.
 const EVICTION_MEMORY_SLOTS: usize = 32_768;
 
 /// Most attempts on one endpoint for one username, from any address, per window.
@@ -23,11 +23,12 @@ const USERNAME_WINDOW: Duration = Duration::from_secs(300);
 /// genuine recovery needs only a few.
 const RECOVERY_START_ATTEMPTS_PER_WINDOW: usize = 10;
 
-/// Most attempts on one endpoint from one IPv6 /64, and from one /48, per
-/// minute. A single customer is routinely given a /48, so the /64 limit alone
-/// let one network act as 65,536 separate callers.
+/// Most attempts on one endpoint from one IPv4 address or IPv6 /64, per minute.
 const IP_ATTEMPTS_PER_MINUTE: usize = 20;
-const IPV6_SLASH_48_ATTEMPTS_PER_MINUTE: usize = 200;
+/// How many times the limit of one /64 its whole /48 is allowed. A single
+/// customer is routinely given a /48, so the /64 limit alone let one network
+/// act as 65,536 separate callers.
+const IPV6_SLASH_48_ALLOWANCE: usize = 10;
 
 /// One key's recent calls, and the window they are counted over.
 ///
@@ -57,19 +58,8 @@ impl Bucket {
     }
 }
 
-/// Which bucket a full table gives up to make room for a new key.
-#[derive(Clone, Copy)]
-enum Eviction {
-    LeastRecentlyUsed,
-    /// The bucket holding the fewest calls, oldest first among equals. Evicting
-    /// a bucket resets its limit, so the one an attacker most wants gone, a
-    /// username they have been guessing against, is the last to go: pushing it
-    /// out takes filling the table with buckets that each hold more calls.
-    FewestCalls,
-}
-
-/// What a subject table remembers of the buckets it evicts, so that evicting
-/// one never resets its limit (audit finding 3).
+/// What a table remembers of the buckets it evicts, so that evicting one never
+/// resets its limit (audit finding 3).
 ///
 /// Evicting the fewest-calls bucket alone only raised the price: anyone over
 /// enough addresses could still fill the table with fuller buckets and push a
@@ -152,23 +142,15 @@ impl EvictionMemory {
 struct Table {
     by_key: HashMap<String, Bucket>,
     last_sweep: Instant,
-    eviction: Eviction,
-    /// Kept by subject tables only. An address table's buckets belong to the
-    /// caller, who gains nothing by evicting their own.
-    memory: Option<Box<EvictionMemory>>,
+    memory: EvictionMemory,
 }
 
 impl Table {
-    fn new(eviction: Eviction) -> Self {
-        let memory = match eviction {
-            Eviction::LeastRecentlyUsed => None,
-            Eviction::FewestCalls => Some(Box::new(EvictionMemory::new())),
-        };
+    fn new() -> Self {
         Self {
             by_key: HashMap::new(),
             last_sweep: Instant::now(),
-            eviction,
-            memory,
+            memory: EvictionMemory::new(),
         }
     }
 
@@ -195,22 +177,20 @@ impl Table {
         if self.by_key.len() >= MAX_KEYS && !self.by_key.contains_key(key) {
             self.prune_all(now);
             while self.by_key.len() >= MAX_KEYS {
-                let candidates = self.by_key.iter();
-                let victim = match self.eviction {
-                    Eviction::LeastRecentlyUsed => {
-                        candidates.min_by_key(|(_, bucket)| bucket.newest())
-                    }
-                    Eviction::FewestCalls => {
-                        candidates.min_by_key(|(_, bucket)| (bucket.stamps.len(), bucket.newest()))
-                    }
-                };
-                let Some(victim) = victim.map(|(key, _)| key.clone()) else {
+                // The bucket holding the fewest calls, oldest first among
+                // equals, so a spent one, which an attacker most wants gone, is
+                // the last to go. The small counts this leaves in the memory
+                // also cost little to a key that happens to collide with them.
+                let victim = self
+                    .by_key
+                    .iter()
+                    .min_by_key(|(_, bucket)| (bucket.stamps.len(), bucket.newest()))
+                    .map(|(key, _)| key.clone());
+                let Some(victim) = victim else {
                     break;
                 };
                 if let Some(bucket) = self.by_key.remove(&victim) {
-                    if let Some(memory) = &mut self.memory {
-                        memory.remember(&victim, &bucket);
-                    }
+                    self.memory.remember(&victim, &bucket);
                 }
             }
         }
@@ -221,10 +201,7 @@ impl Table {
             .entry(key.to_string())
             .or_insert_with(|| Bucket {
                 window,
-                stamps: memory
-                    .as_ref()
-                    .map(|memory| memory.recall(key, now, window))
-                    .unwrap_or_default(),
+                stamps: memory.recall(key, now, window),
             });
         // The caller's window is this key's current one, so a limit changed in
         // configuration takes effect instead of staying pinned to whatever the
@@ -261,8 +238,8 @@ impl RateLimiter {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(Tables {
-                by_address: Table::new(Eviction::LeastRecentlyUsed),
-                by_subject: Table::new(Eviction::FewestCalls),
+                by_address: Table::new(),
+                by_subject: Table::new(),
             }),
         }
     }
@@ -379,37 +356,39 @@ impl RateLimiter {
     /// The per-address limits of `allow_endpoint`, without its per-username
     /// ceiling.
     pub async fn allow_address(&self, endpoint: &str, username: &str, ip: Option<IpAddr>) -> bool {
-        let ip_key = ip.map(rate_limit_ip);
-        if let Some(ip) = ip_key {
-            if !self
-                .allow(
-                    &format!("ip:{endpoint}:{ip}"),
-                    IP_ATTEMPTS_PER_MINUTE,
-                    Duration::from_secs(60),
-                )
-                .await
-            {
+        if let Some(ip) = ip {
+            if !self.allow_ip(endpoint, ip, IP_ATTEMPTS_PER_MINUTE).await {
                 return false;
             }
         }
-        if let Some(IpAddr::V6(ip)) = ip {
-            let slash_48 = Ipv6Addr::from(u128::from(ip) & (!0u128 << 80));
-            if !self
-                .allow(
-                    &format!("ip48:{endpoint}:{slash_48}"),
-                    IPV6_SLASH_48_ATTEMPTS_PER_MINUTE,
-                    Duration::from_secs(60),
-                )
-                .await
-            {
-                return false;
-            }
-        }
-        let user_key = match ip_key {
+        let user_key = match ip.map(rate_limit_ip) {
             Some(ip) => format!("user:{endpoint}:{username}:{ip}"),
             None => format!("user:{endpoint}:{username}"),
         };
         self.allow(&user_key, 5, Duration::from_secs(60)).await
+    }
+
+    /// At most `limit` calls a minute from one caller, whoever they name. Over
+    /// IPv6 a caller is a /64, with a wider ceiling on the /48 around it.
+    pub async fn allow_ip(&self, endpoint: &str, ip: IpAddr, limit: usize) -> bool {
+        let window = Duration::from_secs(60);
+        let caller = rate_limit_ip(ip);
+        if !self
+            .allow(&format!("ip:{endpoint}:{caller}"), limit, window)
+            .await
+        {
+            return false;
+        }
+        let IpAddr::V6(ip) = ip else {
+            return true;
+        };
+        let slash_48 = Ipv6Addr::from(u128::from(ip) & (!0u128 << 80));
+        self.allow(
+            &format!("ip48:{endpoint}:{slash_48}"),
+            limit * IPV6_SLASH_48_ALLOWANCE,
+            window,
+        )
+        .await
     }
 }
 
@@ -639,6 +618,38 @@ mod tests {
         assert!(limiter.allow_proven_recovery_start("bob").await);
     }
 
+    /// An address could mint fresh keys until its own spent bucket was evicted,
+    /// and so start over on every per-address limit.
+    #[tokio::test]
+    async fn a_flood_of_fresh_keys_does_not_reset_an_address_limit() {
+        let limiter = RateLimiter::new();
+        let attacker: IpAddr = "192.0.2.1".parse().unwrap();
+        for index in 0..IP_ATTEMPTS_PER_MINUTE {
+            assert!(
+                limiter
+                    .allow_address("login", &format!("user-{index}"), Some(attacker))
+                    .await
+            );
+        }
+        for index in 0..(MAX_KEYS + 500) {
+            limiter
+                .allow(&format!("flood:{index}"), 5, Duration::from_secs(60))
+                .await;
+        }
+        assert!(
+            !limiter
+                .allow_address("login", "another", Some(attacker))
+                .await,
+            "the flood evicted the attacker's own bucket and reset its limit"
+        );
+        let newcomer: IpAddr = "192.0.2.2".parse().unwrap();
+        assert!(
+            limiter
+                .allow_address("login", "newcomer", Some(newcomer))
+                .await
+        );
+    }
+
     #[test]
     fn remembered_calls_are_forgotten_once_they_expire() {
         let mut memory = EvictionMemory::new();
@@ -695,7 +706,7 @@ mod tests {
     #[tokio::test]
     async fn ipv6_addresses_share_a_slash_48_ceiling() {
         let limiter = RateLimiter::new();
-        for index in 0..IPV6_SLASH_48_ATTEMPTS_PER_MINUTE {
+        for index in 0..IP_ATTEMPTS_PER_MINUTE * IPV6_SLASH_48_ALLOWANCE {
             let ip: IpAddr = format!("2001:db8:1:{index:x}::1").parse().unwrap();
             assert!(
                 limiter

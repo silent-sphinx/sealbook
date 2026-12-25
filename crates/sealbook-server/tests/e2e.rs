@@ -3521,6 +3521,52 @@ async fn rewriting_an_object_does_not_grow_the_revision_log_past_its_budget() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// One IPv6 customer holds a whole /64, so a limit on the full address is none.
+#[tokio::test]
+async fn pairing_limits_count_an_ipv6_network_as_one_caller() {
+    use tower::ServiceExt;
+
+    let dir = std::env::temp_dir().join(format!("sealbook-pair-limit-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = sealbook_server::app(dir.join("sealbook.db").to_str().unwrap())
+        .await
+        .unwrap();
+    let reply = serde_json::json!({ "hello": URL_SAFE_NO_PAD.encode([0u8; 64]) }).to_string();
+    let call = |method: &'static str, path: String, address: String| {
+        let app = app.clone();
+        let reply = reply.clone();
+        async move {
+            let mut request = axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(reply))
+                .unwrap();
+            let peer = SocketAddr::new(address.parse().unwrap(), 1);
+            request
+                .extensions_mut()
+                .insert(axum::extract::ConnectInfo(peer));
+            app.oneshot(request).await.unwrap().status()
+        }
+    };
+
+    let id = Uuid::new_v4();
+    for (method, path, limit) in [
+        ("GET", format!("/v2/pair/{id}"), 240),
+        ("POST", format!("/v2/pair/{id}/confirm"), 30),
+    ] {
+        for host in 1..=limit {
+            let status = call(method, path.clone(), format!("2001:db8:1:2::{host:x}")).await;
+            assert_eq!(status, 404, "{method} {path} number {host}");
+        }
+        let same_network = call(method, path.clone(), "2001:db8:1:2:ffff::1".into()).await;
+        assert_eq!(same_network, 429, "{method} {path}");
+        let elsewhere = call(method, path.clone(), "2001:db8:2:2::1".into()).await;
+        assert_eq!(elsewhere, 404, "{method} {path}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Deleting an object has to give its quota slot back.
 ///
 /// A tombstone stays a row, and nothing compacts it, so counting one against
