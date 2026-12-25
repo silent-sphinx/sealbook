@@ -235,7 +235,8 @@ impl Limits {
         rotation_body_estimate(objects, padded_bytes, tombstones) <= self.max_rotation_body as i64
     }
 
-    /// Rough peak resident memory the rotation route costs.
+    /// Rough peak memory of the whole server while it rotates and does little
+    /// else.
     ///
     /// A body is buffered whole and then parsed whole, and the parsed ciphertexts
     /// are base64-decoded, so three quarters of the body exists a second time
@@ -243,10 +244,12 @@ impl Limits {
     /// number that decides whether the machine survives a revocation and it was
     /// previously only derivable from three separate settings.
     pub(crate) fn rotation_peak_bytes(&self) -> usize {
-        self.max_concurrent_rotations.saturating_mul(
-            self.max_rotation_body
-                .saturating_add(self.max_rotation_body / 4 * 3),
-        )
+        self.max_concurrent_rotations
+            .saturating_mul(
+                self.max_rotation_body
+                    .saturating_add(self.max_rotation_body / 4 * 3),
+            )
+            .saturating_add(REST_OF_SERVER_BYTES)
     }
 
     /// The largest vault, in padded bytes, that can still be rotated. Logged at
@@ -261,6 +264,11 @@ impl Limits {
         (budget.max(0) * 3 / 4).saturating_sub(16)
     }
 }
+
+/// What the server holds during a rotation besides the bodies, such as database
+/// caches and memory earlier requests freed but the allocator kept. Measured in
+/// total at 75 to 193 MB, without growing with the vault.
+const REST_OF_SERVER_BYTES: usize = 192 * 1024 * 1024;
 
 /// Fixed cost of a rotation body: the new key wraps for every device, the phrase
 /// recovery record, and the signed manifest. Generous, so it covers a fully
@@ -929,7 +937,8 @@ pub async fn serve(db_path: &str, bind: &str) -> anyhow::Result<()> {
     info!(
         max_concurrent_rotations = limits.max_concurrent_rotations,
         rotation_peak_bytes = limits.rotation_peak_bytes(),
-        "peak memory the rotation route may use"
+        "estimated peak memory of the server during a key rotation; other requests at the \
+         same time need more"
     );
     if limits.max_bytes > limits.rotatable_bytes_ceiling() {
         tracing::warn!(
@@ -1458,18 +1467,18 @@ mod tests {
     /// Peak memory the default limits are sized to fit.
     ///
     /// The smallest machine someone self-hosts on is a single-board computer or
-    /// a small VPS, so the rotation route has to leave room for the rest of the
-    /// system on a 1 GiB machine. The defaults did not: a 256 MiB body limit
-    /// times two concurrent rotations, each parsed beside its buffer, projected
-    /// to about 896 MiB.
-    const SMALL_MACHINE_BUDGET: usize = 256 * 1024 * 1024;
+    /// a small VPS, so a rotation has to leave room for the rest of the system on
+    /// a 1 GiB machine: 256 MiB for the bodies. The defaults did not: a 256 MiB
+    /// body limit times two concurrent rotations, each parsed beside its buffer,
+    /// projected to about 896 MiB.
+    const SMALL_MACHINE_BUDGET: usize = 256 * 1024 * 1024 + REST_OF_SERVER_BYTES;
 
     #[test]
     fn the_default_limits_fit_a_small_machine() {
         let limits = Limits::default();
         assert!(
             limits.rotation_peak_bytes() <= SMALL_MACHINE_BUDGET,
-            "the rotation route projects {} bytes of peak memory, over the {} \
+            "a rotation projects {} bytes of peak memory, over the {} \
              the defaults are meant to fit",
             limits.rotation_peak_bytes(),
             SMALL_MACHINE_BUDGET
@@ -1477,9 +1486,21 @@ mod tests {
         // The projection has to be the one an operator is told at startup, so
         // the buffered body and the parse beside it are both in it.
         assert!(
-            limits.rotation_peak_bytes() > limits.max_rotation_body,
+            limits.rotation_peak_bytes() - REST_OF_SERVER_BYTES > limits.max_rotation_body,
             "the projection must count the parsed body as well as the buffer"
         );
+    }
+
+    /// A 60 MiB vault, whose rotation body is 80 MiB, was measured to take the
+    /// whole server to 341 MB. An operator sizes a memory limit from this figure,
+    /// so it must not come out below what the server really uses.
+    #[test]
+    fn the_peak_projection_covers_a_measured_rotation() {
+        let measured = Limits {
+            max_rotation_body: 80 * 1024 * 1024,
+            ..Limits::default()
+        };
+        assert!(measured.rotation_peak_bytes() >= 341_000_000);
     }
 
     /// Raising the body limit for a larger machine must move the projection with
@@ -1496,8 +1517,8 @@ mod tests {
             ..small
         };
         assert_eq!(
-            bigger.rotation_peak_bytes(),
-            small.rotation_peak_bytes() * 2
+            bigger.rotation_peak_bytes() - REST_OF_SERVER_BYTES,
+            (small.rotation_peak_bytes() - REST_OF_SERVER_BYTES) * 2
         );
         assert!(concurrent.rotation_peak_bytes() > small.rotation_peak_bytes());
     }
