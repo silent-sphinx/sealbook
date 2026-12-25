@@ -12,6 +12,7 @@ use sealbook_protocol::{ErrorBody, SimpleStatusResponse};
 use crate::*;
 
 pub(crate) struct Session {
+    token_hash: Vec<u8>,
     pub(crate) account_id: String,
     pub(crate) device_id: String,
     pub(crate) created_at: i64,
@@ -45,6 +46,7 @@ pub(crate) async fn require_session(
         return Err(err(StatusCode::UNAUTHORIZED, "expired token"));
     }
     Ok(Session {
+        token_hash: hash,
         account_id: row.get("account_id"),
         device_id: row.get("device_id"),
         created_at: row.get("created_at"),
@@ -60,6 +62,28 @@ pub(crate) async fn require_recent_session(
         return Err(err(StatusCode::UNAUTHORIZED, "recent login required"));
     }
     Ok(session)
+}
+
+/// Checks again, under the write lock, that the session has not been ended.
+///
+/// The checks before a transaction can pass while a revocation, password change
+/// or recovery holds the lock. Each of those deletes the sessions it ends, so
+/// without this a request already waiting would still take effect after it.
+pub(crate) async fn require_live_session(
+    tx: &mut sqlx::Transaction<'_, Sqlite>,
+    session: &Session,
+) -> Result<(), (StatusCode, Json<ErrorBody>)> {
+    sqlx::query(
+        "SELECT 1 FROM sessions s
+         JOIN devices d ON d.id = s.device_id AND d.account_id = s.account_id
+         WHERE s.token_hash = ? AND d.revoked_at IS NULL",
+    )
+    .bind(&session.token_hash)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?
+    .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "invalid token"))?;
+    Ok(())
 }
 
 pub(crate) async fn revoke_session(

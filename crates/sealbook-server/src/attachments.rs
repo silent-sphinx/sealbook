@@ -297,6 +297,7 @@ pub(crate) async fn create_attachment(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    require_live_session(&mut tx, &session).await?;
     owns_collection(&mut tx, &session.account_id, collection_id).await?;
     raise_sweep_floor(&mut *tx, &session.account_id, sweep_version(&headers)).await?;
 
@@ -758,6 +759,7 @@ pub(crate) async fn commit_attachment(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    require_live_session(&mut tx, &session).await?;
 
     let row: Option<(String, i64, i64)> = sqlx::query_as(
         "SELECT state, chunk_count, total_ciphertext_size FROM attachments
@@ -1000,6 +1002,7 @@ pub(crate) async fn delete_attachment(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    require_live_session(&mut tx, &session).await?;
 
     let reserved: Option<i64> = sqlx::query_scalar(
         "SELECT total_ciphertext_size FROM attachments

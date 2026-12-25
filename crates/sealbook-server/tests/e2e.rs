@@ -3176,6 +3176,184 @@ async fn a_password_change_without_a_device_signature_is_refused() {
     assert!(owner.list_contacts().await.is_ok());
 }
 
+async fn authed_post(url: String, token: &str, body: String) -> String {
+    reqwest::Client::new()
+        .post(url)
+        .bearer_auth(token)
+        .header("content-type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap()
+}
+
+/// A request can pass its first checks and then wait for the write lock behind
+/// the very change that locks its device out. It must not take effect after it.
+#[tokio::test]
+async fn an_operation_waiting_behind_its_own_revocation_is_refused() {
+    let dir = std::env::temp_dir().join(format!("sealbook-revoke-race-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+    let password = "correct horse battery";
+    let mut owner = SealbookClient::plaintext_http();
+    owner
+        .register(&base, "racealice", password)
+        .await
+        .expect("register");
+    let state = owner.core_state().unwrap();
+    let token = state.session_token.clone().unwrap();
+    let (collection, attachment) = (state.collection_id, Uuid::new_v4());
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE saved_sessions AS SELECT * FROM sessions")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut outcomes = Vec::new();
+    // The account deletion is last, since nothing could follow it if it worked.
+    for op in [
+        "attachment-create",
+        "attachment-commit",
+        "attachment-delete",
+        "username",
+        "password",
+        "delete",
+    ] {
+        for lockout in [
+            "UPDATE devices SET revoked_at = 1",
+            // What a password change, a rename or a recovery does.
+            "DELETE FROM sessions",
+        ] {
+            let challenge = |kind: &str| {
+                authed_post(format!("{base}/v2/{kind}/challenge"), &token, "{}".into())
+            };
+            let (method, path, body) = match op {
+                "attachment-create" => {
+                    let plan = sealbook_core::AttachmentPlan {
+                        attachment_id: attachment,
+                        key: String::new(),
+                        byte_size: 1000,
+                        padded_size: 1024,
+                        chunk_size: 1024,
+                        chunk_count: 1,
+                    };
+                    let request = sealbook_core::attachment_create_request(
+                        &state,
+                        collection,
+                        &plan,
+                        &challenge("attachments").await,
+                    )
+                    .unwrap();
+                    ("POST", request.path, request.body)
+                }
+                "attachment-commit" => {
+                    let request = sealbook_core::attachment_commit_request(
+                        &state,
+                        collection,
+                        attachment,
+                        &challenge("attachments").await,
+                    )
+                    .unwrap();
+                    ("POST", request.path, request.body)
+                }
+                "attachment-delete" => {
+                    let request = sealbook_core::attachment_delete_request(
+                        &state,
+                        collection,
+                        attachment,
+                        &challenge("attachments").await,
+                    )
+                    .unwrap();
+                    ("DELETE", request.path, request.body)
+                }
+                "delete" => {
+                    let request =
+                        sealbook_core::delete_account_request(&state, &challenge("account").await)
+                            .unwrap();
+                    ("DELETE", request.path, request.body.into_bytes())
+                }
+                _ => {
+                    let opaque = sealbook_core::opaque_register_start(password).unwrap();
+                    let start =
+                        sealbook_core::password_change_start_request(&opaque.request).unwrap();
+                    let started = sealbook_core::password_change_start_accept(
+                        &authed_post(format!("{base}{}", start.path), &token, start.body).await,
+                    )
+                    .unwrap();
+                    let upload = sealbook_core::opaque_register_upload(
+                        &opaque.state,
+                        password,
+                        &started.opaque_response,
+                    )
+                    .unwrap();
+                    let request = if op == "password" {
+                        sealbook_core::change_password_request(&state, &upload, &started)
+                            .unwrap()
+                            .request
+                    } else {
+                        sealbook_core::change_username_request(
+                            &state,
+                            "racebob",
+                            &upload,
+                            &challenge("account").await,
+                        )
+                        .unwrap()
+                    };
+                    ("POST", request.path, request.body.into_bytes())
+                }
+            };
+
+            let mut revocation = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            let request = tokio::spawn(
+                reqwest::Client::new()
+                    .request(method.parse().unwrap(), format!("{base}{path}"))
+                    .bearer_auth(&token)
+                    .header("content-type", "application/json")
+                    .body(body)
+                    .send(),
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            assert!(!request.is_finished(), "{op} waits for the write lock");
+            sqlx::query(lockout)
+                .execute(&mut *revocation)
+                .await
+                .unwrap();
+            revocation.commit().await.unwrap();
+
+            let status = request.await.unwrap().unwrap().status().as_u16();
+            outcomes.push((op, lockout, status));
+            if op == "delete" && status != 401 {
+                break;
+            }
+            for restore in [
+                "UPDATE devices SET revoked_at = NULL",
+                "INSERT OR REPLACE INTO sessions SELECT * FROM saved_sessions",
+            ] {
+                sqlx::query(restore).execute(&pool).await.unwrap();
+            }
+        }
+    }
+    let allowed: Vec<_> = outcomes
+        .iter()
+        .filter(|(_, _, status)| *status != 401)
+        .collect();
+    assert!(allowed.is_empty(), "not refused: {allowed:#?}");
+    assert_eq!(outcomes.len(), 12);
+
+    // Nothing was applied, so the account still opens as it was.
+    owner.login(password).await.expect("login");
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Deleting an account needs a device signature too.
 #[tokio::test]
 async fn deleting_an_account_without_a_device_signature_is_refused() {
