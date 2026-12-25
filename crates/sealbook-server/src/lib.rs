@@ -1184,6 +1184,7 @@ fn router(state: Shared) -> Router<Shared> {
                     time_limit: OBJECT_TIMEOUT,
                     slots: OBJECT_SLOTS,
                     slots_per_account: OBJECT_SLOTS_PER_ACCOUNT,
+                    arrives_on_disk: false,
                 },
             ),
             large_body::admit,
@@ -1197,8 +1198,9 @@ fn router(state: Shared) -> Router<Shared> {
     //
     // A request waits for its slot before its body is buffered rather than after.
     // That is what bounds peak memory: at most `max_concurrent_rotations` bodies
-    // exist at once, however many clients ask at the same time. An account queues
-    // one at a time, so it cannot keep another from revoking a device.
+    // are in memory at once, however many clients ask at the same time. Until a
+    // body has wholly arrived it is kept on disk and holds no slot, and an account
+    // sends one at a time, so it cannot keep another from revoking a device.
     let rotation = Router::new()
         .route("/v2/collections/{id}/rotate", post(rotate))
         .layer(DefaultBodyLimit::max(state.limits.max_rotation_body))
@@ -1211,6 +1213,7 @@ fn router(state: Shared) -> Router<Shared> {
                     time_limit: ROTATION_TIMEOUT,
                     slots: state.limits.max_concurrent_rotations.max(1),
                     slots_per_account: 1,
+                    arrives_on_disk: true,
                 },
             ),
             large_body::admit,
@@ -1231,6 +1234,7 @@ fn router(state: Shared) -> Router<Shared> {
                     time_limit: OBJECT_TIMEOUT,
                     slots: CHUNK_SLOTS,
                     slots_per_account: CHUNK_SLOTS_PER_ACCOUNT,
+                    arrives_on_disk: false,
                 },
             ),
             large_body::admit,

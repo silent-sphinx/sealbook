@@ -297,6 +297,18 @@ impl BlobStore {
         Ok(self.free_space()? >= self.min_free_bytes.saturating_add(reserved))
     }
 
+    /// A file for a request body that is still arriving. It has no name once
+    /// this returns, so it is gone when closed, even by a crash.
+    pub(crate) fn unnamed_file(&self) -> io::Result<File> {
+        let path = self
+            .root
+            .join(TMP_DIR)
+            .join(uuid::Uuid::new_v4().to_string());
+        let file = new_private_file(&path)?;
+        fs::remove_file(&path)?;
+        Ok(file)
+    }
+
     pub(crate) fn min_free_bytes(&self) -> u64 {
         self.min_free_bytes
     }
@@ -538,7 +550,7 @@ pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
 
 fn new_private_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
+    options.read(true).write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;

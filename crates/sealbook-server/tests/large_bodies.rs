@@ -20,12 +20,27 @@ async fn serve() -> SocketAddr {
 
 /// The router comes too, for requests whose answers are never read.
 async fn serve_with_router() -> (SocketAddr, axum::Router) {
+    serve_with_free_space_floor(None).await
+}
+
+async fn serve_with_free_space_floor(floor: Option<u64>) -> (SocketAddr, axum::Router) {
     let dir = std::env::temp_dir().join(format!("sealbook-large-bodies-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let db = dir.join("sealbook.db");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = sealbook_server::app(db.to_str().unwrap()).await.unwrap();
+    let mut storage = sealbook_server::StorageConfig::beside(db.to_str().unwrap());
+    if let Some(floor) = floor {
+        storage.min_free_bytes = floor;
+    }
+    let app = sealbook_server::app_with_storage(
+        db.to_str().unwrap(),
+        sealbook_server::Limits::default(),
+        sealbook_server::Registration::Open,
+        storage,
+    )
+    .await
+    .unwrap();
     let router = app.clone();
     tokio::spawn(async move {
         axum::serve(
@@ -95,6 +110,29 @@ async fn a_stalled_rotation_from_a_stranger_does_not_hold_up_anyone_else() {
         .expect("the rotation does not wait for the stranger")
         .expect("rotate");
     assert_eq!(status(&mut stranger).await, "401");
+}
+
+#[tokio::test]
+async fn a_stalled_rotation_does_not_hold_up_another_account() {
+    let addr = serve().await;
+    let stalling = registered(addr, "stalling").await;
+    let mut other = registered(addr, "revoking").await;
+    let (collection, token) = account(&stalling);
+    let path = format!("/v2/collections/{collection}/rotate");
+    let _stalled = stall(addr, "POST", &path, Some(&token), 100_000_000).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    tokio::time::timeout(PROMPT, other.change_phrase())
+        .await
+        .expect("the rotation does not wait for the stalled one")
+        .expect("rotate");
+}
+
+#[tokio::test]
+async fn a_rotation_goes_through_with_no_disk_space_to_spare() {
+    let (addr, _) = serve_with_free_space_floor(Some(u64::MAX)).await;
+    let mut owner = registered(addr, "fulldisk").await;
+    owner.change_phrase().await.expect("rotate");
 }
 
 #[tokio::test]

@@ -6,7 +6,9 @@
 
 use std::collections::HashMap;
 use std::future::poll_fn;
+use std::io;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -16,6 +18,8 @@ use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use tokio::fs::File;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
@@ -42,13 +46,15 @@ pub(crate) fn transfer_time(bytes: usize) -> Duration {
 pub(crate) struct Policy {
     pub(crate) needs_recent_session: bool,
     pub(crate) max_body: usize,
-    /// Counted from when the request gets its slot, so waiting behind others
-    /// does not use it up.
+    /// Waiting behind others for a slot does not count towards it.
     pub(crate) time_limit: Duration,
     /// Bodies held at once by the whole server, which bounds its memory.
     pub(crate) slots: usize,
     /// Bodies one account may hold or have queued for a slot.
     pub(crate) slots_per_account: usize,
+    /// Whether a body arrives on disk and only then waits for its slot, for
+    /// slots so few that one slow sender would hold up everyone else.
+    pub(crate) arrives_on_disk: bool,
 }
 
 pub(crate) struct Gate {
@@ -56,6 +62,8 @@ pub(crate) struct Gate {
     policy: Policy,
     slots: Semaphore,
     accounts: AccountSlots,
+    /// Bytes set aside for the bodies arriving on disk.
+    disk_reserved: AtomicU64,
 }
 
 /// Slots handed out per account. Entries nobody holds are forgotten.
@@ -91,7 +99,39 @@ impl Gate {
             slots: Semaphore::new(policy.slots),
             accounts: AccountSlots::new(policy.slots_per_account),
             policy,
+            disk_reserved: AtomicU64::new(0),
         })
+    }
+
+    /// Room on disk for a body, or `None` if the volume is too full. Counted
+    /// against the bodies already arriving, which may not have been written yet.
+    fn reserve_disk(&self, body: &Body) -> Option<DiskReservation<'_>> {
+        let max = self.policy.max_body as u64;
+        let bytes = body.size_hint().upper().unwrap_or(max).min(max);
+        let before = self.disk_reserved.fetch_add(bytes, Ordering::Relaxed);
+        let reservation = DiskReservation {
+            total: &self.disk_reserved,
+            bytes,
+        };
+        match self.state.blobs.has_room(before + bytes) {
+            Ok(true) => Some(reservation),
+            Ok(false) => None,
+            Err(error) => {
+                tracing::warn!(%error, "checking the free space for a request failed");
+                None
+            }
+        }
+    }
+}
+
+struct DiskReservation<'a> {
+    total: &'a AtomicU64,
+    bytes: u64,
+}
+
+impl Drop for DiskReservation<'_> {
+    fn drop(&mut self) {
+        self.total.fetch_sub(self.bytes, Ordering::Relaxed);
     }
 }
 
@@ -120,15 +160,57 @@ pub(crate) async fn admit(
     let account_slots = gate.accounts.get(&session.account_id);
     let closed = |_| err(StatusCode::INTERNAL_SERVER_ERROR, "slots");
     let _account_slot = account_slots.acquire().await.map_err(closed)?;
+
+    // On a volume too full for this the body waits for its slot instead: a
+    // slower queue is better than a device that cannot be revoked.
+    let disk = if policy.arrives_on_disk {
+        gate.reserve_disk(&body)
+    } else {
+        None
+    };
+    let arriving = if disk.is_some() {
+        let file = gate.state.blobs.unnamed_file().map_err(disk_error)?;
+        let mut file = File::from_std(file);
+        timeout(
+            policy.time_limit,
+            receive(body, policy.max_body, BODY_GRACE, &mut file),
+        )
+        .await
+        .unwrap_or_else(|_| Err(too_slow()))?;
+        Arriving::OnDisk(file)
+    } else {
+        Arriving::FromClient(body)
+    };
     let _slot = gate.slots.acquire().await.map_err(closed)?;
 
     timeout(policy.time_limit, async {
-        let body = read(body, policy.max_body, BODY_GRACE).await?;
+        let body = match arriving {
+            Arriving::OnDisk(file) => load(file).await.map_err(disk_error)?,
+            Arriving::FromClient(body) => read(body, policy.max_body, BODY_GRACE).await?,
+        };
+        drop(disk);
         let request = Request::from_parts(parts, Body::from(body));
         Ok(next.run(request).await.into_response())
     })
     .await
     .unwrap_or_else(|_| Err(too_slow()))
+}
+
+enum Arriving {
+    OnDisk(File),
+    FromClient(Body),
+}
+
+async fn load(mut file: File) -> io::Result<Bytes> {
+    file.rewind().await?;
+    let mut body = Vec::with_capacity(file.metadata().await?.len() as usize);
+    file.read_to_end(&mut body).await?;
+    Ok(body.into())
+}
+
+fn disk_error(error: io::Error) -> (StatusCode, Json<ErrorBody>) {
+    tracing::error!(%error, "keeping a request body on disk failed");
+    err(StatusCode::INTERNAL_SERVER_ERROR, "storage")
 }
 
 fn too_slow() -> (StatusCode, Json<ErrorBody>) {
@@ -155,29 +237,41 @@ async fn next_piece(body: &mut Body) -> Result<Option<Bytes>, (StatusCode, Json<
 }
 
 async fn read(
-    mut body: Body,
+    body: Body,
     max: usize,
     grace: Duration,
 ) -> Result<Bytes, (StatusCode, Json<ErrorBody>)> {
-    let declared = body.size_hint().lower();
-    if declared > max as u64 {
+    let declared = body.size_hint().lower().min(max as u64);
+    let mut received = Vec::with_capacity(declared as usize);
+    receive(body, max, grace, &mut received).await?;
+    Ok(received.into())
+}
+
+async fn receive(
+    mut body: Body,
+    max: usize,
+    grace: Duration,
+    into: &mut (impl AsyncWrite + Unpin),
+) -> Result<(), (StatusCode, Json<ErrorBody>)> {
+    if body.size_hint().lower() > max as u64 {
         return Err(too_large());
     }
     let started = Instant::now();
-    let mut received = Vec::with_capacity(declared as usize);
+    let mut received = 0;
     loop {
-        let allowed = grace + transfer_time(received.len());
+        let allowed = grace + transfer_time(received);
         let left = allowed.saturating_sub(started.elapsed());
         let piece = timeout(left, next_piece(&mut body))
             .await
             .map_err(|_| too_slow())??;
         let Some(piece) = piece else {
-            return Ok(received.into());
+            return into.flush().await.map_err(disk_error);
         };
-        if received.len() + piece.len() > max {
+        received += piece.len();
+        if received > max {
             return Err(too_large());
         }
-        received.extend_from_slice(&piece);
+        into.write_all(&piece).await.map_err(disk_error)?;
     }
 }
 
