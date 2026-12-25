@@ -17,7 +17,7 @@ use sealbook_protocol::{
 };
 
 use crate::manifest;
-use crate::session::require_session;
+use crate::session::{require_live_session, require_session};
 use crate::validate::{validate_batch, validate_object};
 use crate::*;
 
@@ -202,6 +202,7 @@ pub(crate) async fn put_object(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    require_live_session(&mut tx, &session).await?;
 
     let collection = collection_id.to_string();
     let key_epoch = owned_collection_epoch(&mut tx, &session.account_id, collection_id).await?;
@@ -348,6 +349,7 @@ pub(crate) async fn put_objects(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    require_live_session(&mut tx, &session).await?;
 
     let collection = collection_id.to_string();
     let key_epoch = owned_collection_epoch(&mut tx, &session.account_id, collection_id).await?;

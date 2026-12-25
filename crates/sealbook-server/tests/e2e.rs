@@ -3508,6 +3508,76 @@ async fn a_pairing_approval_waiting_behind_its_own_lockout_is_refused() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The same for object writes, sent one at a time and as a batch.
+#[tokio::test]
+async fn an_object_write_waiting_behind_its_own_lockout_is_refused() {
+    let dir = std::env::temp_dir().join(format!("sealbook-write-race-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+    let mut owner = SealbookClient::plaintext_http();
+    owner
+        .register(&base, "writeracealice", "correct horse battery")
+        .await
+        .expect("register");
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE saved_sessions AS SELECT * FROM sessions")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let card = r#"{"@type":"Card","name":{"full":"Ada Lovelace"}}"#;
+
+    let mut outcomes = Vec::new();
+    for op in ["single", "batch"] {
+        for lockout in ["UPDATE devices SET revoked_at = 1", "DELETE FROM sessions"] {
+            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            let revocation = tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                sqlx::query(lockout).execute(&mut *tx).await.unwrap();
+                tx.commit().await.unwrap();
+            });
+            let result = if op == "single" {
+                owner.put_contact(Uuid::new_v4(), card).await
+            } else {
+                owner
+                    .put_contacts(&[(Uuid::new_v4(), card), (Uuid::new_v4(), card)])
+                    .await
+            };
+            assert!(
+                revocation.is_finished(),
+                "the {op} write waits for the write lock"
+            );
+            revocation.await.unwrap();
+            outcomes.push((op, lockout, result.map_err(|e| e.to_string())));
+            for restore in [
+                "UPDATE devices SET revoked_at = NULL",
+                "INSERT OR REPLACE INTO sessions SELECT * FROM saved_sessions",
+            ] {
+                sqlx::query(restore).execute(&pool).await.unwrap();
+            }
+        }
+    }
+    assert!(
+        outcomes
+            .iter()
+            .all(|(_, _, result)| matches!(result, Err(e) if e.contains("invalid token"))),
+        "not refused as locked out: {outcomes:#?}"
+    );
+    assert!(owner.list_contacts().await.unwrap().is_empty());
+
+    // With its session intact, the same writes go through.
+    owner.put_contact(Uuid::new_v4(), card).await.expect("put");
+    owner
+        .put_contacts(&[(Uuid::new_v4(), card), (Uuid::new_v4(), card)])
+        .await
+        .expect("batch");
+    assert_eq!(owner.list_contacts().await.unwrap().len(), 3);
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Deleting an account needs a device signature too.
 #[tokio::test]
 async fn deleting_an_account_without_a_device_signature_is_refused() {
