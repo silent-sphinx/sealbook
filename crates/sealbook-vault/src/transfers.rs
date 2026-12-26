@@ -60,8 +60,8 @@ pub const CACHE_BUDGET: u64 = 1024 * 1024 * 1024;
 /// only one of those runs at a time.
 const UPLOADS_AT_ONCE: usize = 3;
 
-const QUEUE_RECORD: &str = "transfers.sbx";
-const IMPORT_RECORD: &str = "chat-imports.sbx";
+pub(crate) const QUEUE_RECORD: &str = "transfers.sbx";
+pub(crate) const IMPORT_RECORD: &str = "chat-imports.sbx";
 const OPEN_DIR: &str = "open";
 const CACHE_DIR: &str = "drive-cache";
 /// How often a decrypted copy that would not go is tried again.

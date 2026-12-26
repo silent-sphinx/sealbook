@@ -4,9 +4,12 @@ use chacha20poly1305::{
     Key, XChaCha20Poly1305, XNonce,
 };
 use hkdf::Hkdf;
+use p256::elliptic_curve::hash2curve::{ExpandMsgXmd, GroupDigest};
+use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::NistP256;
 use rand::RngCore;
 use sha2::Sha256;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::CryptoError;
 
@@ -23,6 +26,20 @@ pub const LOCAL_STORAGE_KDF: &str = "argon2id-m65536-t3-p1";
 pub const SUPPORTED_LOCAL_STORAGE_KDFS: &[&str] = &[LOCAL_STORAGE_KDF];
 
 const HKDF_INFO: &[u8] = b"sealbook-local-storage-v1";
+
+const HARDWARE_SUFFIX: &str = "+p256-hw";
+
+/// As [`LOCAL_STORAGE_KDF`], and every guess at the password also needs an answer
+/// from a P-256 key that cannot leave the device's security chip.
+pub const LOCAL_STORAGE_HARDWARE_KDF: &str = "argon2id-m65536-t3-p1+p256-hw";
+
+/// An uncompressed SEC1 point.
+pub const HARDWARE_POINT_LEN: usize = 65;
+/// The x coordinate that a P-256 key agreement gives.
+pub const HARDWARE_SECRET_LEN: usize = 32;
+
+const HARDWARE_HKDF_INFO: &[u8] = b"sealbook-local-storage-p256-hw-v1";
+const HARDWARE_POINT_DST: &[u8] = b"sealbook-local-storage-p256-hw-v1_P256_XMD:SHA-256_SSWU_RO_";
 
 fn params_from_suite(name: &str) -> Result<Params, CryptoError> {
     if !SUPPORTED_LOCAL_STORAGE_KDFS.contains(&name) {
@@ -55,21 +72,93 @@ pub fn local_storage_key(
     salt: &[u8],
     suite: &str,
 ) -> Result<[u8; LOCAL_STORAGE_KEY_LEN], CryptoError> {
+    let stretched = stretch(password, salt, suite)?;
+    let mut key = [0u8; LOCAL_STORAGE_KEY_LEN];
+    Hkdf::<Sha256>::new(None, stretched.as_slice())
+        .expand(HKDF_INFO, &mut key)
+        .map_err(|_| CryptoError::Hkdf)?;
+    Ok(key)
+}
+
+fn stretch(
+    password: &[u8],
+    salt: &[u8],
+    suite: &str,
+) -> Result<Zeroizing<[u8; LOCAL_STORAGE_KEY_LEN]>, CryptoError> {
     let argon = Argon2::new(
         Algorithm::Argon2id,
         Version::V0x13,
         params_from_suite(suite)?,
     );
-    let mut stretched = [0u8; LOCAL_STORAGE_KEY_LEN];
+    let mut stretched = Zeroizing::new([0u8; LOCAL_STORAGE_KEY_LEN]);
     argon
-        .hash_password_into(password, salt, &mut stretched)
+        .hash_password_into(password, salt, stretched.as_mut_slice())
         .map_err(|_| CryptoError::Kdf)?;
-    let hk = Hkdf::<Sha256>::new(None, &stretched);
-    stretched.zeroize();
-    let mut key = [0u8; LOCAL_STORAGE_KEY_LEN];
-    hk.expand(HKDF_INFO, &mut key)
-        .map_err(|_| CryptoError::Hkdf)?;
-    Ok(key)
+    Ok(stretched)
+}
+
+/// Whether records under `suite` need [`HardwareStretch`] and not
+/// [`local_storage_key`], which refuses them.
+pub fn needs_hardware(suite: &str) -> bool {
+    suite.ends_with(HARDWARE_SUFFIX)
+}
+
+/// The storage key of a hardware suite, half made: the password is stretched and
+/// the chip has yet to answer.
+///
+/// The chip does a key agreement with [`Self::point`]. That point is hashed to the
+/// curve (RFC 9380), so nobody knows its discrete logarithm and the chip's public
+/// key is no help in working out the answer. Multiplying the base point by a number
+/// made from the password would let anyone work it out from that public key.
+pub struct HardwareStretch {
+    stretched: Zeroizing<[u8; LOCAL_STORAGE_KEY_LEN]>,
+}
+
+impl HardwareStretch {
+    pub fn new(password: &[u8], salt: &[u8], suite: &str) -> Result<Self, CryptoError> {
+        let argon = suite
+            .strip_suffix(HARDWARE_SUFFIX)
+            .ok_or(CryptoError::Kdf)?;
+        Ok(Self {
+            stretched: stretch(password, salt, argon)?,
+        })
+    }
+
+    /// Give this to nothing but the chip: it lets a guess be checked without one.
+    pub fn point(&self) -> Result<Zeroizing<[u8; HARDWARE_POINT_LEN]>, CryptoError> {
+        hash_to_point(self.stretched.as_slice(), HARDWARE_POINT_DST)
+    }
+
+    /// `secret` is the chip's answer for [`Self::point`].
+    pub fn finish(
+        self,
+        secret: &[u8; HARDWARE_SECRET_LEN],
+    ) -> Result<[u8; LOCAL_STORAGE_KEY_LEN], CryptoError> {
+        let mut input = Zeroizing::new([0u8; LOCAL_STORAGE_KEY_LEN + HARDWARE_SECRET_LEN]);
+        input[..LOCAL_STORAGE_KEY_LEN].copy_from_slice(self.stretched.as_slice());
+        input[LOCAL_STORAGE_KEY_LEN..].copy_from_slice(secret);
+        let mut key = [0u8; LOCAL_STORAGE_KEY_LEN];
+        Hkdf::<Sha256>::new(None, input.as_slice())
+            .expand(HARDWARE_HKDF_INFO, &mut key)
+            .map_err(|_| CryptoError::Hkdf)?;
+        Ok(key)
+    }
+}
+
+fn hash_to_point(
+    message: &[u8],
+    dst: &[u8],
+) -> Result<Zeroizing<[u8; HARDWARE_POINT_LEN]>, CryptoError> {
+    let point = NistP256::hash_from_bytes::<ExpandMsgXmd<Sha256>>(&[message], &[dst])
+        .map_err(|_| CryptoError::Kdf)?;
+    let encoded = point.to_affine().to_encoded_point(false);
+    let mut out = Zeroizing::new([0u8; HARDWARE_POINT_LEN]);
+    // The identity is the one point with a shorter encoding.
+    if encoded.len() != out.len() {
+        return Err(CryptoError::Kdf);
+    }
+    out.copy_from_slice(encoded.as_bytes());
+    Ok(out)
 }
 
 const RECORD_VERSION: u8 = 1;
@@ -219,6 +308,79 @@ mod tests {
             "pbkdf2-sha256-600000",
         ] {
             assert!(local_storage_key(b"pw", &SALT, suite).is_err(), "{suite}");
+        }
+    }
+
+    /// RFC 9380, appendix J.1.1.
+    #[test]
+    fn hashing_to_the_curve_matches_the_standard() {
+        let dst = b"QUUX-V01-CS02-with-P256_XMD:SHA-256_SSWU_RO_";
+        for (message, x, y) in [
+            (
+                "",
+                "2c15230b26dbc6fc9a37051158c95b79656e17a1a920b11394ca91c44247d3e4",
+                "8a7a74985cc5c776cdfe4b1f19884970453912e9d31528c060be9ab5c43e8415",
+            ),
+            (
+                "abc",
+                "0bb8b87485551aa43ed54f009230450b492fead5f1cc91658775dac4a3388a0f",
+                "5c41b3d0731a27a7b14bc0bf0ccded2d8751f83493404c84a88e71ffd424212e",
+            ),
+        ] {
+            let point = hash_to_point(message.as_bytes(), dst).unwrap();
+            assert_eq!(hex::encode(point.as_slice()), format!("04{x}{y}"));
+        }
+    }
+
+    fn hardware(password: &[u8], salt: &[u8]) -> HardwareStretch {
+        HardwareStretch::new(password, salt, LOCAL_STORAGE_HARDWARE_KDF).unwrap()
+    }
+
+    #[test]
+    fn a_hardware_key_depends_on_the_password_the_salt_and_the_chip() {
+        let point = |password, salt| *hardware(password, salt).point().unwrap();
+        assert_eq!(point(b"pw", &SALT), point(b"pw", &SALT));
+        assert_ne!(point(b"pw", &SALT), point(b"pX", &SALT));
+        assert_ne!(point(b"pw", &SALT), point(b"pw", &[8; 16]));
+
+        let key = |password, secret| hardware(password, &SALT).finish(&[secret; 32]).unwrap();
+        assert_eq!(key(b"pw", 1), key(b"pw", 1));
+        assert_ne!(key(b"pw", 1), key(b"pw", 2));
+        assert_ne!(key(b"pw", 1), key(b"pX", 1));
+        assert_ne!(
+            key(b"pw", 1),
+            local_storage_key(b"pw", &SALT, LOCAL_STORAGE_KDF).unwrap()
+        );
+    }
+
+    /// Records depend on these bytes: a change here locks people out.
+    #[test]
+    fn the_hardware_derivation_has_not_moved() {
+        assert_eq!(
+            hex::encode(
+                hardware(b"correct horse", &SALT)
+                    .point()
+                    .unwrap()
+                    .as_slice()
+            ),
+            "040fbe893b259b40ec80669f2a2c0b3e0ccc00689ec916d0bd5fb6d62f2563a5d69144671c653a1669dbbed2aaa209478504e84f1b4ba356a0afdc3ea9f66c5416"
+        );
+        assert_eq!(
+            hex::encode(hardware(b"correct horse", &SALT).finish(&[9; 32]).unwrap()),
+            "8f8183c5ee3a735377b897c0c3c20d0ac965df961f908488a2321f528ce1954e"
+        );
+    }
+
+    #[test]
+    fn neither_derivation_takes_the_other_ones_suite() {
+        assert!(needs_hardware(LOCAL_STORAGE_HARDWARE_KDF));
+        assert!(!needs_hardware(LOCAL_STORAGE_KDF));
+        assert!(local_storage_key(b"pw", &SALT, LOCAL_STORAGE_HARDWARE_KDF).is_err());
+        for suite in [LOCAL_STORAGE_KDF, "argon2id-m8-t1-p1+p256-hw", "+p256-hw"] {
+            assert!(
+                HardwareStretch::new(b"pw", &SALT, suite).is_err(),
+                "{suite}"
+            );
         }
     }
 

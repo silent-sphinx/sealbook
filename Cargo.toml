@@ -40,6 +40,8 @@ ml-dsa = { version = "=0.1.1", features = ["getrandom"] }
 ml-kem = { version = "=0.3.2", default-features = false }
 x-wing = { version = "=0.1.0", default-features = false }
 opaque-ke = { version = "4", features = ["argon2", "ristretto255"] }
+# On the same elliptic-curve release as opaque-ke, so the tree holds one copy.
+p256 = { version = "0.13", default-features = false, features = ["hash2curve"] }
 rand = "0.8"
 rpassword = "7"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

@@ -33,12 +33,22 @@ use crate::store::{
     self, AccountEntry, Identity, Store, StoreError, DEVICE_RECORD, DEVICE_SETTINGS_RECORD,
     DRAFTS_RECORD, OUTBOX_RECORD, PIN_RECORD, VAULT_RECORD,
 };
-use crate::transfers::TransferCommand;
+use crate::transfers::{TransferCommand, IMPORT_RECORD, QUEUE_RECORD};
 use crate::trash;
+
 use crate::{
     AccountRequest, Command, EditContext, EventSink, KeyChange, KeyChanged, SyncStatus,
     VaultConfig, VaultError, VaultEvent,
 };
+
+/// Everything a new storage key has to carry over, besides the device record.
+const SEALED_RECORDS: [&str; 5] = [
+    VAULT_RECORD,
+    OUTBOX_RECORD,
+    DRAFTS_RECORD,
+    PIN_RECORD,
+    DEVICE_SETTINGS_RECORD,
+];
 
 /// The copies the NetWorker plans a round from.
 pub(crate) struct Input {
@@ -343,17 +353,25 @@ impl Actor {
         let root = self.config.data_root.clone();
         let entry = account.clone();
         let pass = password.clone();
+        let hardware = self.config.hardware.clone();
         // Stretching the password takes a moment: not on the runtime's thread.
         let opened = tokio::task::spawn_blocking(move || {
-            let (store, device) = Store::open(&root, &entry, &pass)?;
+            let (mut store, device) = Store::open(&root, &entry, &pass, hardware)?;
             let device: LocalState = serde_json::from_slice(&device)
                 .map_err(|_| StoreError::Corrupt(DEVICE_RECORD.to_string()))?;
             let vault = read_vault(&store)?;
             let outbox = read_outbox(&store)?;
-            Ok::<_, StoreError>((store, device, vault, outbox))
+            let unprotected = if store.can_protect() {
+                store
+                    .protect(&pass, &SEALED_RECORDS, &[QUEUE_RECORD, IMPORT_RECORD])
+                    .err()
+            } else {
+                None
+            };
+            Ok::<_, StoreError>((store, device, vault, outbox, unprotected))
         })
         .await;
-        let (store, device, vault, outbox) = match opened {
+        let (store, device, vault, outbox, unprotected) = match opened {
             Ok(Ok(opened)) => opened,
             Ok(Err(error)) => {
                 let _ = reply.send(Err(error.into()));
@@ -364,6 +382,11 @@ impl Actor {
                 return;
             }
         };
+        if let Some(error) = unprotected {
+            self.emit(VaultEvent::Notice(format!(
+                "Only your password protects the copy saved on this device. Tying it to the device failed and will be tried again at the next unlock: {error}"
+            )));
+        }
         if let Err(error) = self.apply_pin(&store) {
             let _ = reply.send(Err(error.into()));
             return;
@@ -415,8 +438,9 @@ impl Actor {
         let device_bytes = Zeroizing::new(serde_json::to_vec(&state).expect("state serialises"));
         let pass = password.clone();
         let accepted = self.config.pinned_certificate.accepted().flatten();
+        let hardware = self.config.hardware.clone();
         let created = tokio::task::spawn_blocking(move || {
-            let store = Store::create(&root, identity, &pass, &device_bytes)?;
+            let store = Store::create(&root, identity, &pass, &device_bytes, hardware)?;
             // These also clear a pin and settings left by an earlier sign-in to this account.
             save_pin(&store, accepted.as_ref())?;
             store.remove(DEVICE_SETTINGS_RECORD)?;
@@ -781,20 +805,13 @@ impl Actor {
         let Some(session) = self.session.as_mut() else {
             return Err(StoreError::Corrupt("no open account".into()));
         };
-        let names = [
-            VAULT_RECORD,
-            OUTBOX_RECORD,
-            DRAFTS_RECORD,
-            PIN_RECORD,
-            DEVICE_SETTINGS_RECORD,
-        ];
         match username {
             Some(username) => {
-                session.store.rename(password, &username, &names)?;
+                session.store.rename(password, &username, &SEALED_RECORDS)?;
                 session.account.username = username;
                 store::remember_account(root, session.account.clone())?;
             }
-            None => session.store.rekey(password, &names)?,
+            None => session.store.rekey(password, &SEALED_RECORDS)?,
         }
         // The attachment cache is sealed under the key that just changed.
         if let Some(session) = self.session.as_ref() {

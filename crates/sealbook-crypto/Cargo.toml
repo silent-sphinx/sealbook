@@ -17,6 +17,7 @@ ml-dsa.workspace = true
 # Not called directly: hpke pulls them in, and naming them here lets the workspace pin hold.
 ml-kem.workspace = true
 opaque-ke.workspace = true
+p256.workspace = true
 rand.workspace = true
 sha2.workspace = true
 subtle.workspace = true

@@ -22,6 +22,7 @@ pub mod chats;
 pub mod contact_merge;
 pub mod drive_names;
 pub mod edits;
+pub mod hardware;
 pub mod model;
 pub mod store;
 pub mod transfers;
@@ -127,6 +128,9 @@ pub struct VaultConfig {
     pub device_kind: CoreDeviceKind,
     /// The platform line stored in this device's label ("macOS", ...).
     pub device_platform: String,
+    /// The device's security chip, for hosts that have one. Accounts are then
+    /// protected by it as well as by the password.
+    pub hardware: hardware::Hardware,
     pub timing: Timing,
 }
 

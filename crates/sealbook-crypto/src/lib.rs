@@ -29,7 +29,8 @@ pub use hpke_wrap::{
     XWING_CIPHERSUITE, XWING_ENCAPSULATED_KEY_LEN, XWING_PUBLIC_KEY_LEN,
 };
 pub use local_storage::{
-    local_open, local_seal, local_storage_key, LOCAL_STORAGE_KDF, LOCAL_STORAGE_KEY_LEN,
+    local_open, local_seal, local_storage_key, needs_hardware, HardwareStretch, HARDWARE_POINT_LEN,
+    HARDWARE_SECRET_LEN, LOCAL_STORAGE_HARDWARE_KDF, LOCAL_STORAGE_KDF, LOCAL_STORAGE_KEY_LEN,
     SUPPORTED_LOCAL_STORAGE_KDFS,
 };
 pub use pairing::{

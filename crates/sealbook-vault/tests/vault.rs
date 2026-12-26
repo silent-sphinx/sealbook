@@ -173,6 +173,7 @@ fn spawn_timed_vault(root: &Path, events: &Events, timing: Timing) -> VaultHandl
             pinned_certificate: sealbook_vault::ServerTrust::default(),
             device_kind: CoreDeviceKind::Unknown,
             device_platform: "test".into(),
+            hardware: None,
             timing,
         },
         events.sink(),
@@ -438,6 +439,7 @@ async fn an_offline_unlock_is_refused_when_nothing_is_saved() {
             identity,
             PASSWORD,
             &serde_json::to_vec(&state).unwrap(),
+            None,
         )
         .unwrap();
         drop(store);
@@ -1973,6 +1975,7 @@ async fn a_changed_certificate_stops_sync_until_it_is_trusted_then_the_session_c
             pinned_certificate: trust.clone(),
             device_kind: CoreDeviceKind::Unknown,
             device_platform: "test".into(),
+            hardware: None,
             timing: quick(),
         },
         events.sink(),

@@ -28,6 +28,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 [dev-dependencies]
 axum.workspace = true
 axum-server.workspace = true
+p256.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net"] }
 sealbook-server = { path = "../sealbook-server" }
