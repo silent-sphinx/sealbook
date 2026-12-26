@@ -560,7 +560,7 @@ pub(crate) async fn upload_chunk(
     let mut payload = nonce;
     payload.extend_from_slice(&body);
     let owner = ChunkOwner {
-        account_id: session.account_id,
+        session,
         collection_id,
         attachment_id,
         index,
@@ -580,7 +580,7 @@ pub(crate) async fn upload_chunk(
 }
 
 struct ChunkOwner {
-    account_id: String,
+    session: Session,
     collection_id: Uuid,
     attachment_id: Uuid,
     index: u32,
@@ -596,7 +596,7 @@ async fn store_chunk(
     size: i64,
 ) -> Result<StatusCode, (StatusCode, Json<ErrorBody>)> {
     let ChunkOwner {
-        account_id,
+        session,
         collection_id,
         attachment_id,
         index,
@@ -605,7 +605,7 @@ async fn store_chunk(
     // up every other writer.
     let name = {
         let blobs = state.blobs.clone();
-        let account_id = account_id.clone();
+        let account_id = session.account_id.clone();
         let wrap = wrap.clone();
         tokio::task::spawn_blocking(move || {
             let owner = BlobOwner {
@@ -621,7 +621,7 @@ async fn store_chunk(
     };
 
     let chunk = PendingChunk {
-        account_id: &account_id,
+        session: &session,
         collection_id,
         attachment_id,
         index,
@@ -645,7 +645,7 @@ async fn store_chunk(
 }
 
 struct PendingChunk<'a> {
-    account_id: &'a str,
+    session: &'a Session,
     collection_id: Uuid,
     attachment_id: Uuid,
     index: u32,
@@ -656,8 +656,9 @@ struct PendingChunk<'a> {
 }
 
 /// Points a chunk row at its new file, returning the name of the one it
-/// replaced. The upload is checked again under the write lock: it may have been
-/// committed, deleted or re-declared while the file was being written.
+/// replaced. The session and the upload are checked again under the write lock:
+/// the device may have been revoked, or the upload committed, deleted or
+/// re-declared, while the file was being written.
 async fn record_chunk(
     db: &Pool<Sqlite>,
     chunk: &PendingChunk<'_>,
@@ -666,13 +667,14 @@ async fn record_chunk(
     let collection_id = chunk.collection_id.to_string();
     let attachment_id = chunk.attachment_id.to_string();
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await.map_err(db_error)?;
+    require_live_session(&mut tx, chunk.session).await?;
 
     let current: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM attachments
          WHERE account_id = ? AND collection_id = ? AND attachment_id = ?
             AND state = ? AND storage_wrap = ? AND upload_secret_hash = ?",
     )
-    .bind(chunk.account_id)
+    .bind(&chunk.session.account_id)
     .bind(&collection_id)
     .bind(&attachment_id)
     .bind(ATTACHMENT_STATE_PENDING)
@@ -692,7 +694,7 @@ async fn record_chunk(
         "SELECT blob_id FROM attachment_chunks
          WHERE account_id = ? AND collection_id = ? AND attachment_id = ? AND chunk_index = ?",
     )
-    .bind(chunk.account_id)
+    .bind(&chunk.session.account_id)
     .bind(&collection_id)
     .bind(&attachment_id)
     .bind(chunk.index as i64)
@@ -709,7 +711,7 @@ async fn record_chunk(
             blob_id = excluded.blob_id,
             ciphertext_size = excluded.ciphertext_size",
     )
-    .bind(chunk.account_id)
+    .bind(&chunk.session.account_id)
     .bind(&collection_id)
     .bind(&attachment_id)
     .bind(chunk.index as i64)
@@ -724,7 +726,7 @@ async fn record_chunk(
          WHERE account_id = ? AND collection_id = ? AND attachment_id = ?",
     )
     .bind(now())
-    .bind(chunk.account_id)
+    .bind(&chunk.session.account_id)
     .bind(&collection_id)
     .bind(&attachment_id)
     .execute(&mut *tx)

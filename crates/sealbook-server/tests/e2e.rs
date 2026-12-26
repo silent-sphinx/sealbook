@@ -9169,6 +9169,88 @@ async fn a_chunk_upload_needs_the_secret_from_a_signed_create() {
     assert_eq!(put(Some(second)).await, reqwest::StatusCode::CONFLICT);
 }
 
+/// A device revoked while its chunk is being written adds nothing, and the file
+/// already written goes with it.
+#[tokio::test]
+async fn a_chunk_is_refused_when_its_session_ends_while_it_is_written() {
+    let dir = std::env::temp_dir().join(format!("sealbook-att-revoked-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+    let mut client = SealbookClient::plaintext_http();
+    client
+        .register(&base, "midchunk", "correct horse battery")
+        .await
+        .expect("register");
+    let (_, collection_id, token) = session_of(&client);
+    let http = reqwest::Client::new();
+    let plan = sealbook_core::attachment_plan(100).unwrap();
+    let challenge = attachment_challenge(&http, &base, &token).await;
+    let create = sealbook_core::attachment_create_request(
+        &client.core_state().unwrap(),
+        collection_id,
+        &plan,
+        &challenge,
+    )
+    .unwrap();
+    let created = http
+        .post(format!("{base}{}", create.path))
+        .bearer_auth(&token)
+        .header("content-type", "application/json")
+        .body(create.body)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .expect("create")
+        .text()
+        .await
+        .unwrap();
+    let secret = sealbook_core::attachment_upload_secret(&created)
+        .unwrap()
+        .unwrap();
+
+    // Holding the write lock keeps the chunk waiting between its file and its row.
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+        .await
+        .unwrap();
+    let mut revoking = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let path = sealbook_core::attachment_chunk_path(collection_id, plan.attachment_id, 0);
+    let upload = tokio::spawn(
+        http.put(format!("{base}{path}"))
+            .bearer_auth(&token)
+            .header("x-sealbook-nonce", URL_SAFE_NO_PAD.encode([1u8; 24]))
+            .header(sealbook_core::attachment_upload_header(), &secret)
+            .body(vec![2u8; 116])
+            .send(),
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        while blob_files(&dir).is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the chunk's file is written");
+    sqlx::query("DELETE FROM sessions")
+        .execute(&mut *revoking)
+        .await
+        .unwrap();
+    revoking.commit().await.unwrap();
+
+    let status = upload.await.unwrap().unwrap().status();
+    assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM attachment_chunks")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+    assert!(
+        blob_files(&dir).is_empty(),
+        "the refused chunk's file stays"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An upload accepted while there was room stops when the room has gone, and a
 /// chunk whose sender hangs up leaves no file without a row.
 #[tokio::test]
