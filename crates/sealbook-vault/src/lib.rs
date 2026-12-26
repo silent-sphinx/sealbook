@@ -247,7 +247,9 @@ impl std::fmt::Debug for PhraseGate {
 /// while it runs, and reads the whole vault again afterwards.
 #[derive(Debug)]
 pub enum KeyChange {
-    /// Rotate the collection key, revoking `revoke` along the way.
+    /// Rotate the collection key, revoking `revoke` along the way. The server
+    /// wants a recent login for this and for `ChangePhrase`, so call
+    /// [`VaultHandle::reconnect`] first.
     Rotate {
         revoke: Vec<Uuid>,
     },
@@ -256,8 +258,13 @@ pub enum KeyChange {
     /// recovery phrase through `gate` and waits for the person to prove they
     /// wrote it down before anything is posted. Declining leaves the account as
     /// it was and fails with [`ClientError::Declined`].
+    ///
+    /// Signs in with `password` before the phrase is shown, so a wrong one is
+    /// refused early, and again once it is confirmed: the server wants a recent
+    /// login, and writing the phrase down can take longer than that allows.
     Confirmed {
         revoke: Vec<Uuid>,
+        password: Zeroizing<String>,
         gate: PhraseGate,
     },
     /// Returns nothing; the vault's local records are sealed under the new

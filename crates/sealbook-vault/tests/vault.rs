@@ -693,6 +693,7 @@ async fn a_new_phrase_is_shown_and_waits_for_the_verdict_before_anything_is_post
         .handle
         .key_change(sealbook_vault::KeyChange::Confirmed {
             revoke: Vec::new(),
+            password: Zeroizing::new(PASSWORD.into()),
             gate,
         });
     // The phrase arrives while the rotation waits, so it cannot have landed.
@@ -720,6 +721,7 @@ async fn declining_the_phrase_leaves_the_account_as_it_was() {
             .handle
             .key_change(sealbook_vault::KeyChange::Confirmed {
                 revoke: Vec::new(),
+                password: Zeroizing::new(PASSWORD.into()),
                 gate,
             });
         tokio::task::spawn_blocking(move || seen.recv_timeout(Duration::from_secs(30)))
@@ -748,6 +750,199 @@ async fn declining_the_phrase_leaves_the_account_as_it_was() {
         .unwrap();
     device.settled().await;
     assert_eq!(names(&*device.model().await), vec!["After"]);
+}
+
+/// Makes every session too old for what the server only takes from a recent login.
+async fn age_sessions(server: &Server) {
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", server.db.display()))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sessions SET created_at = created_at - 301")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_open_vault_revokes_a_device() {
+    let server = Server::start().await;
+    let (mut owner, state) = register(&server, "longrevoke").await;
+    let lost = pair(&server, &mut owner, "longrevoke").await;
+    let lost = lost.state.as_ref().unwrap().device_id;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    age_sessions(&server).await;
+
+    let (shown, _seen) = std::sync::mpsc::channel();
+    let (gate, verdict) = gate(shown);
+    verdict.send(true).unwrap();
+    device
+        .handle
+        .key_change(sealbook_vault::KeyChange::Confirmed {
+            revoke: vec![lost],
+            password: Zeroizing::new(PASSWORD.into()),
+            gate,
+        })
+        .await
+        .unwrap()
+        .expect("revoke");
+    let roster = device.handle.devices().await.unwrap().unwrap();
+    assert_eq!(roster.devices, vec![roster.current]);
+    device.handle.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn writing_the_phrase_down_may_outlast_the_recent_login() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "slowwriter").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+
+    let (shown, seen) = std::sync::mpsc::channel();
+    let (gate, verdict) = gate(shown);
+    let change = device
+        .handle
+        .key_change(sealbook_vault::KeyChange::Confirmed {
+            revoke: Vec::new(),
+            password: Zeroizing::new(PASSWORD.into()),
+            gate,
+        });
+    tokio::task::spawn_blocking(move || seen.recv_timeout(Duration::from_secs(30)))
+        .await
+        .unwrap()
+        .expect("the phrase is shown");
+    age_sessions(&server).await;
+    verdict.send(true).unwrap();
+    change
+        .await
+        .unwrap()
+        .expect("rotation after a slow verdict");
+    device.handle.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rate_limited_sign_in_does_not_waste_a_confirmed_phrase() {
+    let server = Server::start().await;
+    let (mut other, state) = register(&server, "limited").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+
+    let (shown, seen) = std::sync::mpsc::channel();
+    let (gate, verdict) = gate(shown);
+    let change = device
+        .handle
+        .key_change(sealbook_vault::KeyChange::Confirmed {
+            revoke: Vec::new(),
+            password: Zeroizing::new(PASSWORD.into()),
+            gate,
+        });
+    tokio::task::spawn_blocking(move || seen.recv_timeout(Duration::from_secs(30)))
+        .await
+        .unwrap()
+        .expect("the phrase is shown");
+    let mut limited = false;
+    for _ in 0..10 {
+        if let Err(error) = other.login(PASSWORD).await {
+            assert_eq!(error.http_status(), Some(429), "{error:?}");
+            limited = true;
+            break;
+        }
+    }
+    assert!(limited, "sign-ins run out");
+    verdict.send(true).unwrap();
+    change
+        .await
+        .unwrap()
+        .expect("the session from before the phrase is recent enough");
+    device.handle.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wrong_password_is_refused_before_a_new_phrase_is_shown() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "wrongrotate").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+
+    let (shown, seen) = std::sync::mpsc::channel();
+    let (gate, _verdict) = gate(shown);
+    let error = device
+        .handle
+        .key_change(sealbook_vault::KeyChange::Confirmed {
+            revoke: Vec::new(),
+            password: Zeroizing::new("not the password".into()),
+            gate,
+        })
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        matches!(&error, VaultError::Client(client) if client.is_wrong_password()),
+        "{error:?}"
+    );
+    assert!(seen.try_recv().is_err(), "no phrase was shown");
+    assert!(!device
+        .events
+        .any(|event| matches!(event, VaultEvent::SignInNeeded)));
+    device.handle.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_open_vault_finishes_an_owed_rotation_and_syncs_again() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "owedopen").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", server.db.display()))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE accounts SET rotation_owed = 'recovery'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    device
+        .handle
+        .reconnect(PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("sign in");
+    let events = device.events.clone();
+    eventually("the owed rotation to be reported", || {
+        events.any(|event| matches!(event, VaultEvent::RotationOwed { .. }))
+    })
+    .await;
+    age_sessions(&server).await;
+
+    let (shown, _seen) = std::sync::mpsc::channel();
+    let (gate, verdict) = gate(shown);
+    verdict.send(true).unwrap();
+    device
+        .handle
+        .key_change(sealbook_vault::KeyChange::Confirmed {
+            revoke: Vec::new(),
+            password: Zeroizing::new(PASSWORD.into()),
+            gate,
+        })
+        .await
+        .unwrap()
+        .expect("the owed rotation");
+
+    let id = new_id();
+    device
+        .handle
+        .edit(move |cx| Ok(vec![cx.editor.contact(&id, &contact("After"))?]))
+        .await
+        .unwrap()
+        .unwrap();
+    eventually("the edit to be sent", || {
+        events
+            .latest_snapshot()
+            .is_some_and(|(model, pending, _)| pending == 0 && names(&model) == ["After"])
+    })
+    .await;
+    device.handle.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1467,13 +1662,7 @@ async fn signing_in_again_lets_a_long_open_vault_add_a_device() {
     let (_owner, state) = register(&server, "longopen").await;
     let device = Device::adopt(state).await;
     device.settled().await;
-    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", server.db.display()))
-        .await
-        .unwrap();
-    sqlx::query("UPDATE sessions SET created_at = created_at - 301")
-        .execute(&pool)
-        .await
-        .unwrap();
+    age_sessions(&server).await;
 
     let (mut joiner, pairing) = ask_to_join(&server, "longopen").await;
     let pair_id = answer(&device, &mut joiner, &pairing).await;

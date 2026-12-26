@@ -3440,7 +3440,7 @@ async fn a_rotation_waiting_behind_its_own_lockout_is_refused() {
         let mut revocation = None;
         let result = owner
             // The gate runs once the rotation is signed, just before it is sent.
-            .rotate_gated(&[], async |_| {
+            .rotate_gated(&[], None, async |_| {
                 let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
                 revocation = Some(tokio::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -3474,7 +3474,7 @@ async fn a_rotation_waiting_behind_its_own_lockout_is_refused() {
 
     // With its session intact, the same rotation goes through.
     owner
-        .rotate_gated(&[], async |_| Ok(()))
+        .rotate_gated(&[], None, async |_| Ok(()))
         .await
         .expect("rotate");
     assert_eq!(owner.server_key_epoch().await.unwrap(), epoch + 1);

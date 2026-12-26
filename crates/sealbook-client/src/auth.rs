@@ -92,7 +92,7 @@ impl SealbookClient {
         self.rotate_confirmed(revoke, confirm).await
     }
 
-    async fn login_inner(
+    pub(crate) async fn login_inner(
         &mut self,
         password: &str,
         allow_rotation_owed: bool,

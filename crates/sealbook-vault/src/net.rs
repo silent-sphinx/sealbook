@@ -523,6 +523,8 @@ impl NetWorker {
         }
         self.report(NetReport::Block(true));
         let outcome = self.key_change_blocked(change).await;
+        // A change that failed may still have signed in again.
+        self.save_device_if_changed();
         self.report(NetReport::Block(false));
         outcome
     }
@@ -793,7 +795,31 @@ impl NetWorker {
         Ok(())
     }
 
+    /// Signs in for a rotation. A failure leaves the session as it was: unlike
+    /// [`Self::reconnect`], nothing is wrong with it if the password is.
+    async fn sign_in_to_rotate(&mut self, password: &str) -> Result<(), VaultError> {
+        let client = self.client.as_mut().ok_or(VaultError::NotUnlocked)?;
+        let outcome = client.login(password).await;
+        match outcome {
+            Ok(())
+            | Err(ClientError::RecoveryRotationPending | ClientError::UpgradeRotationPending) => {
+                self.sign_in_reported = false;
+                self.after_sign_in(outcome, false);
+                Ok(())
+            }
+            Err(error) if error.is_untrusted_certificate() => {
+                self.halt_untrusted();
+                Err(error.into())
+            }
+            Err(error) if error.http_status() == Some(0) => Err(VaultError::NotSynced),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     async fn key_change_blocked(&mut self, change: KeyChange) -> Result<KeyChanged, VaultError> {
+        if let KeyChange::Confirmed { password, .. } = &change {
+            self.sign_in_to_rotate(password).await?;
+        }
         self.flush().await?;
         self.ready = false;
         let client = self.client.as_mut().ok_or(VaultError::NotUnlocked)?;
@@ -809,12 +835,16 @@ impl NetWorker {
                 revoke.dedup();
                 done.recovery_phrase = Some(client.rotate(&revoke).await?);
             }
-            KeyChange::Confirmed { mut revoke, gate } => {
+            KeyChange::Confirmed {
+                mut revoke,
+                password,
+                gate,
+            } => {
                 revoke.sort_unstable();
                 revoke.dedup();
                 let PhraseGate { show, verdict } = gate;
                 let rotated = client
-                    .rotate_gated(&revoke, async |phrase: &str| {
+                    .rotate_gated(&revoke, Some(&password), async |phrase: &str| {
                         show(Zeroizing::new(phrase.to_string()));
                         match verdict.await {
                             Ok(true) => Ok(()),
@@ -853,6 +883,10 @@ impl NetWorker {
             }
         }
         self.ready = true;
+        if done.recovery_phrase.is_some() {
+            // Any rotation settles one that was owed.
+            self.rotation_owed = false;
+        }
         self.save_device_if_changed();
         if let Some(password) = new_password {
             let (reply, receiver) = oneshot::channel();
