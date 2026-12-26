@@ -30,8 +30,8 @@ use crate::edits::{now_rfc3339, Editor, NotebookEdit};
 use crate::model::{ChangeSet, VaultModel};
 use crate::net::{NetCommand, NetWorker};
 use crate::store::{
-    self, AccountEntry, Identity, Store, StoreError, DEVICE_RECORD, DRAFTS_RECORD, OUTBOX_RECORD,
-    PIN_RECORD, VAULT_RECORD,
+    self, AccountEntry, Identity, Store, StoreError, DEVICE_RECORD, DEVICE_SETTINGS_RECORD,
+    DRAFTS_RECORD, OUTBOX_RECORD, PIN_RECORD, VAULT_RECORD,
 };
 use crate::transfers::TransferCommand;
 use crate::trash;
@@ -319,6 +319,9 @@ impl Actor {
             Command::TakeDrafts { reply } => {
                 let _ = reply.send(self.take_drafts());
             }
+            Command::SaveDeviceSettings { bytes, reply } => {
+                let _ = reply.send(self.save_device_settings(&bytes));
+            }
             Command::Lock { reply } => {
                 self.lock();
                 let _ = reply.send(());
@@ -414,8 +417,9 @@ impl Actor {
         let accepted = self.config.pinned_certificate.accepted().flatten();
         let created = tokio::task::spawn_blocking(move || {
             let store = Store::create(&root, identity, &pass, &device_bytes)?;
-            // Also clears a pin left by an earlier sign-in to this account.
+            // These also clear a pin and settings left by an earlier sign-in to this account.
             save_pin(&store, accepted.as_ref())?;
+            store.remove(DEVICE_SETTINGS_RECORD)?;
             store::remember_account(
                 &root,
                 AccountEntry {
@@ -483,6 +487,21 @@ impl Actor {
         Ok(())
     }
 
+    fn read_device_settings(&self, store: &Store) -> Option<Vec<u8>> {
+        store.read(DEVICE_SETTINGS_RECORD).unwrap_or_else(|error| {
+            self.emit(VaultEvent::Notice(format!(
+                "The settings saved on this device could not be read: {error}"
+            )));
+            // Dropped, so that it cannot fail a password change later.
+            if let Err(error) = store.remove(DEVICE_SETTINGS_RECORD) {
+                self.emit(VaultEvent::Notice(format!(
+                    "The damaged settings could not be removed: {error}"
+                )));
+            }
+            None
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn begin(
         &mut self,
@@ -495,6 +514,9 @@ impl Actor {
         reply: Option<oneshot::Sender<Result<AccountEntry, VaultError>>>,
         wait_if_empty: bool,
     ) {
+        self.emit(VaultEvent::DeviceSettings(
+            self.read_device_settings(&store),
+        ));
         let model = Arc::new(VaultModel::rebuild(&vault, &outbox));
         let empty = vault.objects.is_empty() && outbox.writes.is_empty();
         let mut session = Session {
@@ -587,6 +609,12 @@ impl Actor {
         let kept = session.store.read(DRAFTS_RECORD).unwrap_or(None);
         session.store.remove(DRAFTS_RECORD)?;
         Ok(kept)
+    }
+
+    fn save_device_settings(&mut self, bytes: &[u8]) -> Result<(), VaultError> {
+        let session = self.session.as_ref().ok_or(VaultError::NotUnlocked)?;
+        session.store.write(DEVICE_SETTINGS_RECORD, bytes)?;
+        Ok(())
     }
 
     fn edit(&mut self, build: crate::EditFn) -> Result<ChangeSet, VaultError> {
@@ -753,7 +781,13 @@ impl Actor {
         let Some(session) = self.session.as_mut() else {
             return Err(StoreError::Corrupt("no open account".into()));
         };
-        let names = [VAULT_RECORD, OUTBOX_RECORD, DRAFTS_RECORD, PIN_RECORD];
+        let names = [
+            VAULT_RECORD,
+            OUTBOX_RECORD,
+            DRAFTS_RECORD,
+            PIN_RECORD,
+            DEVICE_SETTINGS_RECORD,
+        ];
         match username {
             Some(username) => {
                 session.store.rename(password, &username, &names)?;

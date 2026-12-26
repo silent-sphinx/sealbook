@@ -211,6 +211,10 @@ pub enum VaultEvent {
     },
     /// A drive transfer started, moved on, stopped or finished.
     Transfer(transfers::TransferInfo),
+    /// What [`VaultHandle::save_device_settings`] last kept for this account, or
+    /// `None` when nothing readable is there. Sent once as a session starts,
+    /// ahead of its first [`Self::Snapshot`].
+    DeviceSettings(Option<Vec<u8>>),
     /// The vault locked: keys are wiped and the model is empty.
     Locked,
 }
@@ -432,6 +436,10 @@ pub(crate) enum Command {
     },
     TakeDrafts {
         reply: oneshot::Sender<Result<Option<Vec<u8>>, VaultError>>,
+    },
+    SaveDeviceSettings {
+        bytes: Vec<u8>,
+        reply: oneshot::Sender<Result<(), VaultError>>,
     },
     Attachment(attachments::AttachmentCommand),
     Transfer(transfers::TransferCommand),
@@ -825,6 +833,12 @@ impl VaultHandle {
     /// What [`Self::save_drafts`] kept, removed as it is returned.
     pub fn take_drafts(&self) -> Reply<Result<Option<Vec<u8>>, VaultError>> {
         self.ask(|reply| Command::TakeDrafts { reply })
+    }
+
+    /// Keeps the host's settings for this device, sealed with the account's
+    /// records. They come back as [`VaultEvent::DeviceSettings`].
+    pub fn save_device_settings(&self, bytes: Vec<u8>) -> Reply<Result<(), VaultError>> {
+        self.ask(|reply| Command::SaveDeviceSettings { bytes, reply })
     }
 
     /// The current model, or `None` when locked.

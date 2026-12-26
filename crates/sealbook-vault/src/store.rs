@@ -39,6 +39,9 @@ pub const VAULT_RECORD: &str = "vault.sbx";
 pub const OUTBOX_RECORD: &str = "outbox.sbx";
 /// Forms left open when the vault locked or the app quit, for the next unlock.
 pub const DRAFTS_RECORD: &str = "drafts.sbx";
+/// The host's settings for this device. Sealed so that nothing without the
+/// password can turn off a protection such as the auto-lock.
+pub const DEVICE_SETTINGS_RECORD: &str = "device-settings.sbx";
 /// Edits made while a rotation, revoke or phrase change holds the outbox back.
 pub const OUTBOX_LOCKED_RECORD: &str = "outbox-locked.sbx";
 /// The server certificate a person chose to trust, as DER. Sealed so that

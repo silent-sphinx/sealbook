@@ -115,6 +115,25 @@ impl Events {
                 _ => None,
             })
     }
+
+    /// The settings each session started with, checking that they came before
+    /// anything that session showed.
+    fn settings(&self) -> Vec<Option<Vec<u8>>> {
+        let mut started = false;
+        let mut found = Vec::new();
+        for event in self.0.lock().unwrap().iter() {
+            match event {
+                VaultEvent::DeviceSettings(bytes) => {
+                    started = true;
+                    found.push(bytes.clone());
+                }
+                VaultEvent::Snapshot { .. } => assert!(started),
+                VaultEvent::Locked => started = false,
+                _ => {}
+            }
+        }
+        found
+    }
 }
 
 async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
@@ -664,6 +683,70 @@ async fn kept_drafts_survive_a_lock_and_come_back_once() {
     assert_eq!(device.handle.take_drafts().await.unwrap().unwrap(), None);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn device_settings_come_back_with_every_unlock() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "setty").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    let save = |bytes: &[u8]| device.handle.save_device_settings(bytes.to_vec());
+    let unlock = || {
+        device
+            .handle
+            .unlock(device.account.clone(), PASSWORD.into())
+    };
+
+    save(b"first").await.unwrap().unwrap();
+    device.handle.lock().await.unwrap();
+    assert!(matches!(
+        save(b"while locked").await.unwrap(),
+        Err(VaultError::NotUnlocked)
+    ));
+    unlock().await.unwrap().unwrap();
+    device.handle.lock().await.unwrap();
+    unlock().await.unwrap().unwrap();
+    let first = Some(b"first".to_vec());
+    assert_eq!(device.events.settings(), [None, first.clone(), first]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn damaged_device_settings_are_dropped_and_do_not_stop_an_unlock() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "dent").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    device
+        .handle
+        .save_device_settings(b"kept".to_vec())
+        .await
+        .unwrap()
+        .unwrap();
+    device.handle.lock().await.unwrap();
+    let record = device
+        .root
+        .path()
+        .join(device.account.account_id.to_string())
+        .join("g0")
+        .join(sealbook_vault::store::DEVICE_SETTINGS_RECORD);
+    let mut sealed = std::fs::read(&record).unwrap();
+    assert!(!sealed.windows(4).any(|part| part == b"kept"));
+    *sealed.last_mut().unwrap() ^= 1;
+    std::fs::write(&record, sealed).unwrap();
+
+    device
+        .handle
+        .unlock(device.account.clone(), PASSWORD.into())
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(device.events.settings().last(), Some(&None));
+    assert!(device
+        .events
+        .any(|event| matches!(event, VaultEvent::Notice(text) if text.contains("settings"))));
+    assert!(!record.exists());
+}
+
 fn gate(
     shown: std::sync::mpsc::Sender<String>,
 ) -> (
@@ -987,6 +1070,12 @@ async fn a_change_of_password_reseals_the_saved_data() {
         .unwrap();
     device
         .handle
+        .save_device_settings(b"settings".to_vec())
+        .await
+        .unwrap()
+        .unwrap();
+    device
+        .handle
         .key_change(sealbook_vault::KeyChange::ChangePassword {
             current: Zeroizing::new(PASSWORD.into()),
             new: Zeroizing::new("a different phrase entirely".into()),
@@ -1014,6 +1103,7 @@ async fn a_change_of_password_reseals_the_saved_data() {
         vec!["Before"]
     );
     assert!(reopened.certificate_pinned().await.unwrap());
+    assert_eq!(events.settings(), [Some(b"settings".to_vec())]);
     reopened.shutdown();
 }
 
