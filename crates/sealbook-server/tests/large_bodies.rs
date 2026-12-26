@@ -279,6 +279,40 @@ async fn one_account_cannot_take_every_slot() {
     .expect("another account is not held up");
 }
 
+/// Enough accounts to fill every slot between them, each sending nothing more.
+#[tokio::test]
+async fn slow_senders_together_cannot_take_every_slot() {
+    let addr = serve().await;
+    let mut other = registered(addr, "patient").await;
+    let mut held = Vec::new();
+    for index in 0..4 {
+        let (collection, token) = account(&registered(addr, &format!("slow{index}")).await);
+        let objects = format!("/v2/collections/{collection}/objects");
+        let chunks = format!(
+            "/v2/collections/{collection}/attachments/{}/chunks/0",
+            Uuid::new_v4()
+        );
+        for _ in 0..4 {
+            held.push(stall(addr, "PUT", &objects, Some(&token), 12_000_000).await);
+            held.push(stall(addr, "PUT", &chunks, Some(&token), 4_000_000).await);
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    tokio::time::timeout(PROMPT, async {
+        other
+            .put_contact(Uuid::new_v4(), r#"{"@type":"Card","name":{"full":"A"}}"#)
+            .await
+            .expect("put");
+    })
+    .await
+    .expect("an object write is not held up");
+    tokio::time::timeout(PROMPT, other.upload_attachment(&[9u8; 1000]))
+        .await
+        .expect("an attachment is not held up")
+        .expect("upload");
+}
+
 async fn download(router: &axum::Router, path: &str, token: &str) -> Response {
     let request = Request::get(path)
         .header("Authorization", format!("Bearer {token}"))

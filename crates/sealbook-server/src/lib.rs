@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -309,6 +310,8 @@ pub(crate) fn rotation_body_estimate(objects: i64, padded_bytes: i64, tombstones
 struct AppState {
     db: Pool<Sqlite>,
     blobs: Arc<BlobStore>,
+    /// Bytes set aside for the request bodies arriving on disk.
+    disk_reserved: AtomicU64,
     storage: StorageConfig,
     limits: Limits,
     opaque: OpaqueServerSetup,
@@ -423,6 +426,7 @@ pub async fn app_with_storage(
     let state = Arc::new(AppState {
         db,
         blobs: Arc::new(blobs),
+        disk_reserved: AtomicU64::new(0),
         storage,
         limits,
         opaque,
@@ -1193,7 +1197,6 @@ fn router(state: Shared) -> Router<Shared> {
                     time_limit: OBJECT_TIMEOUT,
                     slots: OBJECT_SLOTS,
                     slots_per_account: OBJECT_SLOTS_PER_ACCOUNT,
-                    arrives_on_disk: false,
                 },
             ),
             large_body::admit,
@@ -1222,7 +1225,6 @@ fn router(state: Shared) -> Router<Shared> {
                     time_limit: ROTATION_TIMEOUT,
                     slots: state.limits.max_concurrent_rotations.max(1),
                     slots_per_account: 1,
-                    arrives_on_disk: true,
                 },
             ),
             large_body::admit,
@@ -1243,7 +1245,6 @@ fn router(state: Shared) -> Router<Shared> {
                     time_limit: OBJECT_TIMEOUT,
                     slots: CHUNK_SLOTS,
                     slots_per_account: CHUNK_SLOTS_PER_ACCOUNT,
-                    arrives_on_disk: false,
                 },
             ),
             large_body::admit,

@@ -3,6 +3,9 @@
 //! The extractors read a body whole before the handler can check who sent it,
 //! so on these routes the session is checked first: otherwise anyone who can
 //! reach the port could fill the memory, or hold the only rotation slot.
+//!
+//! A body then arrives on disk and only waits for a slot once it is whole, so
+//! that accounts sending slowly do not hold up everyone else.
 
 use std::collections::HashMap;
 use std::future::poll_fn;
@@ -52,9 +55,6 @@ pub(crate) struct Policy {
     pub(crate) slots: usize,
     /// Bodies one account may hold or have queued for a slot.
     pub(crate) slots_per_account: usize,
-    /// Whether a body arrives on disk and only then waits for its slot, for
-    /// slots so few that one slow sender would hold up everyone else.
-    pub(crate) arrives_on_disk: bool,
 }
 
 pub(crate) struct Gate {
@@ -62,8 +62,6 @@ pub(crate) struct Gate {
     policy: Policy,
     slots: Semaphore,
     accounts: AccountSlots,
-    /// Bytes set aside for the bodies arriving on disk.
-    disk_reserved: AtomicU64,
 }
 
 /// Slots handed out per account. Entries nobody holds are forgotten.
@@ -99,7 +97,6 @@ impl Gate {
             slots: Semaphore::new(policy.slots),
             accounts: AccountSlots::new(policy.slots_per_account),
             policy,
-            disk_reserved: AtomicU64::new(0),
         })
     }
 
@@ -108,9 +105,9 @@ impl Gate {
     fn reserve_disk(&self, body: &Body) -> Option<DiskReservation<'_>> {
         let max = self.policy.max_body as u64;
         let bytes = body.size_hint().upper().unwrap_or(max).min(max);
-        let before = self.disk_reserved.fetch_add(bytes, Ordering::Relaxed);
+        let before = self.state.disk_reserved.fetch_add(bytes, Ordering::Relaxed);
         let reservation = DiskReservation {
-            total: &self.disk_reserved,
+            total: &self.state.disk_reserved,
             bytes,
         };
         match self.state.blobs.has_room(before + bytes) {
@@ -164,11 +161,7 @@ pub(crate) async fn admit(
 
     // On a volume too full for this the body waits for its slot instead: a
     // slower queue is better than a device that cannot be revoked.
-    let disk = if policy.arrives_on_disk {
-        gate.reserve_disk(&body)
-    } else {
-        None
-    };
+    let disk = gate.reserve_disk(&body);
     let arriving = if disk.is_some() {
         let file = gate.state.blobs.unnamed_file().map_err(disk_error)?;
         let mut file = File::from_std(file);
