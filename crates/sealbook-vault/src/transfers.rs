@@ -49,7 +49,7 @@ use crate::chats::read::{self, Reader, Transcripts};
 use crate::chats::{ChatCommand, Thumbnailer};
 use crate::drive_names::keep_apart;
 use crate::model::VaultModel;
-use crate::store::{create_private_dir, write_private, BlobSealer};
+use crate::store::{create_private_dir, exclude_from_backups, write_private, BlobSealer};
 use crate::{Command, EventSink, VaultError, VaultEvent};
 
 /// The default budget for downloaded chunks kept on this device.
@@ -1661,6 +1661,9 @@ pub(crate) async fn download(
     let io = |error: io::Error| VaultError::File(error.to_string());
     if private {
         create_private_dir(&open_dir).map_err(io)?;
+        // Before the copy is written. The file still opens on a volume that
+        // cannot hold the mark.
+        let _ = exclude_from_backups(&open_dir);
         create_private_dir(&dir).map_err(io)?;
     } else {
         fs::create_dir_all(&dir).map_err(io)?;

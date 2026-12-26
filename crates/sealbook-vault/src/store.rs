@@ -142,6 +142,27 @@ pub fn restrict_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The property list `"com.apple.backupd"`, as macOS itself writes it for a file
+/// or folder left out of backups.
+#[cfg(target_os = "macos")]
+const BACKUP_EXCLUSION: &[u8] = b"bplist00\x5f\x10\x11com.apple.backupd\x08\
+    \0\0\0\0\0\0\x01\x01\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x1c";
+
+/// Asks Time Machine to leave out `dir` and everything in it. Other systems have
+/// no such mark. The error is for a volume that cannot hold one.
+pub(crate) fn exclude_from_backups(dir: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    rustix::fs::setxattr(
+        dir,
+        "com.apple.metadata:com_apple_backup_excludeItem",
+        BACKUP_EXCLUSION,
+        rustix::fs::XattrFlags::empty(),
+    )?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = dir;
+    Ok(())
+}
+
 pub fn read_accounts(root: &Path) -> Vec<AccountEntry> {
     fs::read(root.join("accounts.json"))
         .ok()
@@ -745,6 +766,30 @@ mod tests {
     use super::*;
     use crate::hardware::fake::FakeChip;
     use crate::hardware::HardwareKey;
+
+    /// Compared with the system's own mark, as a folder for temporary files may
+    /// be left out of backups with none.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_kept_out_of_backups_is_marked_as_time_machine_marks_one() {
+        let run = |program: &str, args: &[&str], dir: &Path| {
+            let out = std::process::Command::new(program)
+                .args(args)
+                .arg(dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            out.stdout
+        };
+        let mark = |dir: &Path| {
+            let name = "com.apple.metadata:com_apple_backup_excludeItem";
+            run("/usr/bin/xattr", &["-px", name], dir)
+        };
+        let (ours, theirs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        exclude_from_backups(ours.path()).unwrap();
+        run("/usr/bin/tmutil", &["addexclusion"], theirs.path());
+        assert_eq!(mark(ours.path()), mark(theirs.path()));
+    }
 
     fn identity() -> Identity {
         Identity {

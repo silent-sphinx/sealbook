@@ -25,6 +25,10 @@ uuid.workspace = true
 zeroize.workspace = true
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Keeps decrypted copies out of Time Machine. sealbook-server already uses it.
+rustix.workspace = true
+
 [dev-dependencies]
 axum.workspace = true
 axum-server.workspace = true

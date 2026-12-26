@@ -2453,6 +2453,15 @@ async fn an_opened_copy_is_private_and_gone_after_a_lock() {
         assert_eq!(mode(&opened), 0o600);
         assert_eq!(mode(opened.parent().unwrap()), 0o700);
     }
+    #[cfg(target_os = "macos")]
+    {
+        let marked = std::process::Command::new("/usr/bin/xattr")
+            .args(["-p", "com.apple.metadata:com_apple_backup_excludeItem"])
+            .arg(account_dir.join("open"))
+            .status()
+            .unwrap();
+        assert!(marked.success(), "the open folder goes into backups");
+    }
     device.handle.lock().await.unwrap();
     // The worker wipes on its own thread: wait for it.
     eventually("the open folder to be wiped", || {
