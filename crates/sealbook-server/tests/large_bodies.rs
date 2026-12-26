@@ -374,3 +374,42 @@ async fn unread_vault_reads_are_limited_per_account() {
         .expect("reading one lets another in");
     assert_eq!(response.status(), 200);
 }
+
+#[tokio::test]
+async fn unread_rosters_and_attachment_details_count_as_vault_reads() {
+    let (addr, router) = serve_with_router().await;
+    let mut client = registered(addr, "greedyroster").await;
+    let attachment = client
+        .upload_attachment(&[9u8; 1000])
+        .await
+        .expect("upload")
+        .attachment_id;
+    let (collection, token) = account(&client);
+    let changes = format!("/v2/collections/{collection}/changes");
+
+    for path in [
+        format!("/v2/collections/{collection}/roster?from=1"),
+        format!("/v2/collections/{collection}/attachments/{attachment}"),
+    ] {
+        let mut unread = Vec::new();
+        for _ in 0..4 {
+            let response = download(&router, &path, &token).await;
+            assert_eq!(response.status(), 200, "{path}");
+            assert_eq!(response.headers()["content-type"], "application/json");
+            unread.push(response);
+        }
+        for waiting in [&path, &changes] {
+            tokio::time::timeout(
+                Duration::from_millis(500),
+                download(&router, waiting, &token),
+            )
+            .await
+            .expect_err("a fifth read waits for one of the four");
+        }
+        unread.pop();
+        let response = tokio::time::timeout(PROMPT, download(&router, &path, &token))
+            .await
+            .expect("giving one up lets another in");
+        assert_eq!(response.status(), 200);
+    }
+}

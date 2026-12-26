@@ -8,6 +8,7 @@
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
 use axum::Json;
 use sqlx::{Row, Sqlite, Transaction};
 use uuid::Uuid;
@@ -216,9 +217,10 @@ pub(crate) async fn collection_roster(
     AxumPath(collection_id): AxumPath<Uuid>,
     Query(query): Query<RosterQuery>,
     headers: HeaderMap,
-) -> Result<Json<RosterResponse>, (StatusCode, Json<ErrorBody>)> {
+) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
     let session = require_session(&state, &headers).await?;
     require_read_budget(&state, "roster", &session.account_id).await?;
+    let slot = vault_read_slot(&state, &session.account_id).await?;
     let owned = sqlx::query("SELECT id FROM collections WHERE id = ? AND account_id = ?")
         .bind(collection_id.to_string())
         .bind(&session.account_id)
@@ -259,5 +261,5 @@ pub(crate) async fn collection_roster(
     tx.commit()
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
-    Ok(Json(RosterResponse { rosters, floor }))
+    crate::download::json(RosterResponse { rosters, floor }, slot)
 }

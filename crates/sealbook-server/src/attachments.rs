@@ -833,9 +833,10 @@ pub(crate) async fn get_attachment_meta(
     State(state): State<Shared>,
     AxumPath((collection_id, attachment_id)): AxumPath<(Uuid, Uuid)>,
     headers: HeaderMap,
-) -> Result<Json<AttachmentMetaResponse>, (StatusCode, Json<ErrorBody>)> {
+) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
     let session = require_session(&state, &headers).await?;
     require_read_budget(&state, "attachment-meta", &session.account_id).await?;
+    let slot = vault_read_slot(&state, &session.account_id).await?;
 
     let row: Option<(String, i64, i64, i64, i64)> = sqlx::query_as(
         "SELECT state, chunk_size, chunk_count, total_ciphertext_size, created_at
@@ -870,15 +871,18 @@ pub(crate) async fn get_attachment_meta(
     } else {
         Vec::new()
     };
-    Ok(Json(AttachmentMetaResponse {
-        attachment_id,
-        state: state_str,
-        chunk_size: chunk_size as u32,
-        chunk_count: chunk_count as u32,
-        total_ciphertext_size: total_ciphertext_size as u64,
-        created_at,
-        received_chunks,
-    }))
+    crate::download::json(
+        AttachmentMetaResponse {
+            attachment_id,
+            state: state_str,
+            chunk_size: chunk_size as u32,
+            chunk_count: chunk_count as u32,
+            total_ciphertext_size: total_ciphertext_size as u64,
+            created_at,
+            received_chunks,
+        },
+        slot,
+    )
 }
 
 /// What the account stores and what it may. A limit that is not set is left out.
