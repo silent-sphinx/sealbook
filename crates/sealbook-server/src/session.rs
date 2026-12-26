@@ -1,14 +1,17 @@
 //! Bearer-token sessions: the guards every authenticated route calls, and
-//! the route that revokes the caller's own session.
+//! the routes that end one.
 
-use axum::extract::State;
+use std::net::SocketAddr;
+
+use axum::extract::{ConnectInfo, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::Json;
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 
-use sealbook_protocol::{ErrorBody, SimpleStatusResponse};
+use sealbook_protocol::{EndSessionsRequest, ErrorBody, SimpleStatusResponse, MAX_ENDED_SESSIONS};
 
+use crate::rate_limit::IP_ATTEMPTS_PER_MINUTE;
 use crate::*;
 
 #[derive(Clone)]
@@ -104,6 +107,48 @@ pub(crate) async fn revoke_session(
         .bind(token_hash)
         .bind(session.account_id)
         .bind(session.device_id)
+        .execute(&state.db)
+        .await
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    Ok(Json(SimpleStatusResponse {
+        status: "ok".into(),
+    }))
+}
+
+/// Ends sessions named by their token hashes, for a device that signed out while
+/// it could not present the tokens. Knowing a hash takes having held its token, so
+/// that is all the proof asked for. Hashes that match nothing are answered alike.
+pub(crate) async fn end_sessions(
+    State(state): State<Shared>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<EndSessionsRequest>,
+) -> Result<Json<SimpleStatusResponse>, (StatusCode, Json<ErrorBody>)> {
+    let source = state.trusted_proxies.client_ip(addr.ip(), &headers);
+    if !state
+        .limiter
+        .allow_ip("end-sessions", source, IP_ATTEMPTS_PER_MINUTE)
+        .await
+    {
+        return Err(err(StatusCode::TOO_MANY_REQUESTS, "rate limited"));
+    }
+    if body.sessions.is_empty()
+        || body.sessions.len() > MAX_ENDED_SESSIONS
+        || body
+            .sessions
+            .iter()
+            .any(|session| session.token_hash.len() != Sha256::output_size())
+    {
+        return Err(err(StatusCode::BAD_REQUEST, "invalid sessions"));
+    }
+    let mut query = sqlx::QueryBuilder::new("DELETE FROM sessions WHERE token_hash IN (");
+    let mut hashes = query.separated(", ");
+    for session in body.sessions {
+        hashes.push_bind(session.token_hash);
+    }
+    query
+        .push(")")
+        .build()
         .execute(&state.db)
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;

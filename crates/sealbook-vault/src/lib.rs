@@ -29,6 +29,7 @@ pub mod transfers;
 pub mod trash;
 
 mod net;
+mod sessions;
 mod state;
 
 use std::path::PathBuf;
@@ -447,6 +448,10 @@ pub(crate) enum Command {
     },
     Attachment(attachments::AttachmentCommand),
     Transfer(transfers::TransferCommand),
+    EndSavedSessions {
+        account_id: Uuid,
+        reply: oneshot::Sender<Result<(), VaultError>>,
+    },
     /// Wipes keys and the model, keeping the files.
     Lock {
         reply: oneshot::Sender<()>,
@@ -688,6 +693,15 @@ impl VaultHandle {
     /// no answer in a few seconds, the session is left to expire.
     pub fn end_session(&self) -> Reply<Result<(), VaultError>> {
         self.ask(|reply| Command::Account(AccountRequest::EndSession { reply }))
+    }
+
+    /// Ends every session this device still has with an account, for signing out
+    /// of one that is locked. It needs neither the password nor the server: what
+    /// cannot be sent now is kept outside the account's folder and sent later,
+    /// after a restart too. Call it before removing that folder. Answers once
+    /// that is saved, not once the server has been told.
+    pub fn end_saved_sessions(&self, account_id: Uuid) -> Reply<Result<(), VaultError>> {
+        self.ask(|reply| Command::EndSavedSessions { account_id, reply })
     }
 
     /// An attachment's bytes, from the encrypted cache or the server, checked

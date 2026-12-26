@@ -11113,3 +11113,54 @@ async fn a_failed_request_reports_the_status_core_sorts_it_by() {
         sealbook_client::ClientError::Manifest(sealbook_client::ManifestError("forged".into()));
     assert_eq!(manifest.http_status(), None);
 }
+
+#[tokio::test]
+async fn sessions_end_by_token_hash_and_nothing_else_is_learned() {
+    let (dir, base, mut client) = account_with_contacts("endhash", 1).await;
+    let ended = client.state.as_ref().unwrap().session_ref().unwrap();
+    client
+        .login("correct horse battery")
+        .await
+        .expect("a second session");
+    let http = reqwest::Client::new();
+    let post = |sessions: Vec<sealbook_protocol::SessionRef>| {
+        http.post(format!("{base}/v2/session/end"))
+            .json(&sealbook_protocol::EndSessionsRequest { sessions })
+            .send()
+    };
+    let named = |length| sealbook_protocol::SessionRef {
+        token_hash: vec![7; length],
+    };
+
+    let unknown = post(vec![named(32)]).await.unwrap();
+    let unknown = (unknown.status(), unknown.text().await.unwrap());
+    client.list_contacts().await.expect("still signed in");
+
+    let known = post(vec![named(32), ended.clone()]).await.unwrap();
+    assert!(known.status().is_success());
+    assert_eq!((known.status(), known.text().await.unwrap()), unknown);
+    client.list_contacts().await.expect("only that one ended");
+
+    let current = client.state.as_ref().unwrap().session_ref().unwrap();
+    SealbookClient::end_sessions(&base, None, &[current])
+        .await
+        .expect("end the current session");
+    let error = client.catch_up(0).await.expect_err("signed out");
+    assert_eq!(error.http_status(), Some(401), "{error}");
+
+    for refused in [
+        vec![],
+        vec![named(31)],
+        vec![named(32); sealbook_protocol::MAX_ENDED_SESSIONS + 1],
+    ] {
+        assert_eq!(post(refused).await.unwrap().status(), 400);
+    }
+
+    let mut limited = false;
+    for _ in 0..30 {
+        limited |= post(vec![named(32)]).await.unwrap().status() == 429;
+    }
+    assert!(limited, "a caller must not be able to try without end");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

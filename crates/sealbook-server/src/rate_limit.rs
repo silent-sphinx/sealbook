@@ -25,7 +25,7 @@ const USERNAME_WINDOW: Duration = Duration::from_secs(300);
 const RECOVERY_START_ATTEMPTS_PER_WINDOW: usize = 10;
 
 /// Most attempts on one endpoint from one IPv4 address or IPv6 /64, per minute.
-const IP_ATTEMPTS_PER_MINUTE: usize = 20;
+pub(crate) const IP_ATTEMPTS_PER_MINUTE: usize = 20;
 /// How many times the limit of one /64 its whole /48 is allowed. A single
 /// customer is routinely given a /48, so the /64 limit alone let one network
 /// act as 65,536 separate callers.

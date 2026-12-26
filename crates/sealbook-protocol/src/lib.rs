@@ -1079,6 +1079,26 @@ pub struct SimpleStatusResponse {
     pub status: String,
 }
 
+/// The most sessions one [`EndSessionsRequest`] may name.
+pub const MAX_ENDED_SESSIONS: usize = 64;
+
+/// A session named by the SHA-256 of its token. That can end the session but not
+/// use it, so a device may keep it where the token itself must not be.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SessionRef {
+    #[serde(with = "b64")]
+    pub token_hash: Vec<u8>,
+}
+
+/// Ends sessions without holding their tokens, for a device that signed out
+/// while it was locked or offline.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct EndSessionsRequest {
+    pub sessions: Vec<SessionRef>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

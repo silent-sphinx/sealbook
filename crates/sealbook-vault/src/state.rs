@@ -3,6 +3,7 @@
 //! on the network, so an edit is queued, saved and shown before the server hears
 //! of it.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -15,13 +16,14 @@ use sealbook_core::{
     FlushDrop, LocalVault, Outbox, PendingWrite, DEVICE_LABEL_CONTENT_TYPE,
 };
 use sealbook_protocol::{
-    DEFAULT_ADDRESS_BOOK_ID, DEFAULT_ADDRESS_BOOK_NAME, DEFAULT_BOOKMARK_COLLECTION_ID,
+    SessionRef, DEFAULT_ADDRESS_BOOK_ID, DEFAULT_ADDRESS_BOOK_NAME, DEFAULT_BOOKMARK_COLLECTION_ID,
     DEFAULT_BOOKMARK_COLLECTION_NAME, DEFAULT_CALENDAR_COLOR, DEFAULT_CALENDAR_ID,
     DEFAULT_CALENDAR_NAME, DEFAULT_CHAT_COLLECTION_ID, DEFAULT_CHAT_COLLECTION_NAME,
     DEFAULT_DRIVE_FOLDER_ID, DEFAULT_DRIVE_FOLDER_NAME, DEFAULT_NOTEBOOK_ID, DEFAULT_NOTEBOOK_NAME,
     DEFAULT_TASK_LIST_ID, DEFAULT_TASK_LIST_NAME,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Notify};
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::attachment_sweep;
@@ -29,6 +31,7 @@ use crate::attachments::{AttachmentCache, AttachmentCommand, DEFAULT_BUDGET};
 use crate::edits::{now_rfc3339, Editor, NotebookEdit};
 use crate::model::{ChangeSet, VaultModel};
 use crate::net::{NetCommand, NetWorker};
+use crate::sessions;
 use crate::store::{
     self, AccountEntry, Identity, Store, StoreError, DEVICE_RECORD, DEVICE_SETTINGS_RECORD,
     DRAFTS_RECORD, OUTBOX_RECORD, PIN_RECORD, VAULT_RECORD,
@@ -83,6 +86,12 @@ pub(crate) enum NetReport {
     },
     /// The device record changed (a new session token, a pinned roster).
     Device(Box<LocalState>),
+    /// A session is live at the server. It can arrive after a lock.
+    Session {
+        account_id: Uuid,
+        server: String,
+        session: SessionRef,
+    },
     Status(SyncStatus),
     /// The first sign-in of an unlock finished. `offline` is why it did not
     /// reach the server, for an unlock with nothing saved to open meanwhile.
@@ -138,6 +147,11 @@ struct Actor {
     attachments: mpsc::UnboundedSender<AttachmentCommand>,
     transfers: mpsc::UnboundedSender<TransferCommand>,
     session: Option<Session>,
+    /// Accounts signed out of since the vault started. A sign-in still under way
+    /// then leaves a session that has to be ended too.
+    signed_out: HashSet<Uuid>,
+    /// Tells [`sessions::run`] there are more sessions to end.
+    ended: Arc<Notify>,
 }
 
 /// Runs the StateActor and the NetWorker until a [`Command::Shutdown`].
@@ -162,6 +176,13 @@ pub(crate) async fn run(
         unwiped,
     ));
 
+    let ended = Arc::new(Notify::new());
+    let ended_task = tokio::task::spawn_local(sessions::run(
+        config.data_root.clone(),
+        ended.clone(),
+        config.timing.pending_poll,
+    ));
+
     let forward = {
         let state_tx = state_tx.clone();
         tokio::task::spawn_local(async move {
@@ -180,6 +201,8 @@ pub(crate) async fn run(
         attachments: attachment_tx,
         transfers: transfer_tx,
         session: None,
+        signed_out: HashSet::new(),
+        ended,
     };
     while let Some(message) = inbox.recv().await {
         match message {
@@ -204,6 +227,7 @@ pub(crate) async fn run(
     forward.abort();
     attachment_task.abort();
     transfer_task.abort();
+    ended_task.abort();
 }
 
 impl Actor {
@@ -260,6 +284,7 @@ impl Actor {
                     return;
                 }
                 self.config.pinned_certificate.set(pinned.clone());
+                self.note_session(session, None);
                 let _ = self.attachments.send(AttachmentCommand::Trust {
                     pinned: pinned.clone(),
                 });
@@ -331,6 +356,9 @@ impl Actor {
             }
             Command::SaveDeviceSettings { bytes, reply } => {
                 let _ = reply.send(self.save_device_settings(&bytes));
+            }
+            Command::EndSavedSessions { account_id, reply } => {
+                let _ = reply.send(self.end_saved_sessions(account_id));
             }
             Command::Lock { reply } => {
                 self.lock();
@@ -564,6 +592,8 @@ impl Actor {
             None => {}
         }
         self.tell_attachments(&session);
+        self.signed_out.remove(&session.account.account_id);
+        self.note_session(&session, session.device.session_ref());
         self.session = Some(session);
         self.snapshot(ChangeSet {
             changes: Vec::new(),
@@ -612,6 +642,41 @@ impl Actor {
         self.close_session();
         let _ = self.net.send(NetCommand::Disconnect);
         self.emit(VaultEvent::Locked);
+    }
+
+    /// Keeps what a later sign-out needs to end `session`, with the certificate
+    /// now trusted for its server.
+    fn note_session(&self, open: &Session, session: Option<SessionRef>) {
+        let noted = sessions::record(
+            open.store.path(),
+            &open.account.server,
+            self.config.pinned_certificate.get(),
+            session,
+        );
+        self.warn_unnoted(noted);
+    }
+
+    fn warn_unnoted(&self, noted: Result<(), StoreError>) {
+        if let Err(error) = noted {
+            self.emit(VaultEvent::Notice(format!(
+                "Signing out of this device may not end this sign-in at the server, where it lasts up to a day: {error}"
+            )));
+        }
+    }
+
+    fn end_saved_sessions(&mut self, account_id: Uuid) -> Result<(), VaultError> {
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.account.account_id == account_id)
+        {
+            return Err(VaultError::AlreadyUnlocked);
+        }
+        self.signed_out.insert(account_id);
+        let root = &self.config.data_root;
+        sessions::end_all(root, &Store::account_dir(root, account_id))?;
+        self.ended.notify_one();
+        Ok(())
     }
 
     /// Keeps `bytes`, sealed with the account's records, until the next unlock
@@ -743,6 +808,23 @@ impl Actor {
                         "Could not save this device's sign-in: {error}"
                     )));
                 }
+            }
+            NetReport::Session {
+                account_id,
+                server,
+                session,
+            } => {
+                let root = &self.config.data_root;
+                let pinned = self.config.pinned_certificate.get();
+                let noted = if self.signed_out.contains(&account_id) {
+                    let ended = sessions::end_one(root, &server, pinned, session);
+                    self.ended.notify_one();
+                    ended
+                } else {
+                    let dir = Store::account_dir(root, account_id);
+                    sessions::record(&dir, &server, pinned, Some(session))
+                };
+                self.warn_unnoted(noted);
             }
             NetReport::Status(status) => self.emit(VaultEvent::Sync(status)),
             NetReport::Connected { offline } => {

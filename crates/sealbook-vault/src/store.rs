@@ -218,7 +218,7 @@ pub(crate) fn create_private_file(path: &Path) -> std::io::Result<File> {
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())

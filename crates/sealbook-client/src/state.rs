@@ -1,6 +1,8 @@
 //! The per-device state a caller persists between runs.
 
+use sealbook_protocol::SessionRef;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use zeroize::Zeroize;
 
@@ -57,6 +59,13 @@ impl LocalState {
         self.roster_seq.hash(&mut hasher);
         self.roster_transcript.hash(&mut hasher);
         hasher.finish()
+    }
+
+    /// What names this device's session to [`crate::SealbookClient::end_sessions`].
+    pub fn session_ref(&self) -> Option<SessionRef> {
+        self.session_token.as_ref().map(|token| SessionRef {
+            token_hash: Sha256::digest(token.as_bytes()).to_vec(),
+        })
     }
 
     /// The same fields core names, for the decisions core makes.

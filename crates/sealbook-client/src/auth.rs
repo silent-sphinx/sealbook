@@ -7,7 +7,9 @@
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use rustls_pki_types::CertificateDer;
 use sealbook_crypto::CollectionKey;
+use sealbook_protocol::{EndSessionsRequest, SessionRef, SimpleStatusResponse, MAX_ENDED_SESSIONS};
 use zeroize::Zeroizing;
 
 use crate::{ClientError, LocalState, SealbookClient};
@@ -60,6 +62,29 @@ impl SealbookClient {
         .await?;
         if let Some(state) = self.state.as_mut() {
             state.session_token = None;
+        }
+        Ok(())
+    }
+
+    /// Ends sessions by [`LocalState::session_ref`], for a device that no longer
+    /// has their tokens. Succeeds for sessions the server does not hold.
+    pub async fn end_sessions(
+        server: &str,
+        pinned: Option<CertificateDer<'static>>,
+        sessions: &[SessionRef],
+    ) -> Result<(), ClientError> {
+        let client = if server.starts_with("https://") {
+            Self::https(pinned)?
+        } else {
+            Self::plaintext_http()
+        };
+        for batch in sessions.chunks(MAX_ENDED_SESSIONS) {
+            let request = EndSessionsRequest {
+                sessions: batch.to_vec(),
+            };
+            let _: SimpleStatusResponse = client
+                .post_json(&format!("{server}/v2/session/end"), &request, None)
+                .await?;
         }
         Ok(())
     }

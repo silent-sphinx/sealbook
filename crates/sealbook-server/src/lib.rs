@@ -1184,6 +1184,7 @@ fn router(state: Shared) -> Router<Shared> {
         .route("/v2/account/password/start", post(change_password_start))
         .route("/v2/account/password", post(change_password))
         .route("/v2/session", delete(revoke_session))
+        .route("/v2/session/end", post(end_sessions))
         .route("/v2/account", delete(delete_account))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(TimeoutLayer::with_status_code(

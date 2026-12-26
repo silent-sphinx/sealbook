@@ -29,7 +29,7 @@ use crate::{
 pub(crate) const MAX_LOST_RACES: u32 = 8;
 
 /// How long ending a session may take. The next sign-in waits behind it.
-const END_SESSION_LIMIT: Duration = Duration::from_secs(5);
+pub(crate) const END_SESSION_LIMIT: Duration = Duration::from_secs(5);
 
 pub(crate) enum NetCommand {
     Connect {
@@ -212,6 +212,20 @@ impl NetWorker {
         if print != self.last_print {
             self.last_print = print;
             self.report(NetReport::Device(Box::new(state.clone())));
+            self.note_session();
+        }
+    }
+
+    fn note_session(&self) {
+        let Some(state) = self.client.as_ref().and_then(|c| c.state.as_ref()) else {
+            return;
+        };
+        if let Some(session) = state.session_ref() {
+            self.report(NetReport::Session {
+                account_id: state.account_id,
+                server: state.server.clone(),
+                session,
+            });
         }
     }
 
@@ -272,6 +286,9 @@ impl NetWorker {
                 let upgrade = matches!(error, ClientError::UpgradeRotationPending);
                 self.rotation_owed = true;
                 self.ready = false;
+                // The device is not saved until the rotation is done, but its
+                // session is already live.
+                self.note_session();
                 self.report(NetReport::RotationOwed { upgrade });
                 if first {
                     self.report(NetReport::Connected { offline: None });

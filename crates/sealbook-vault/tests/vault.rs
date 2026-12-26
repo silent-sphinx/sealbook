@@ -1202,6 +1202,139 @@ async fn ending_a_session_offline_fails_without_holding_up_the_lock() {
     device.handle.shutdown();
 }
 
+async fn eventually_sessions(server: &Server, device_id: Uuid, expected: i64) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while sessions(server, device_id).await != expected {
+        assert!(Instant::now() < deadline, "expected {expected} sessions");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_while_locked_ends_every_session_of_the_device() {
+    let server = Server::start().await;
+    let (mut owner, state) = register(&server, "lender").await;
+    let other = pair(&server, &mut owner, "lender").await;
+    let other_id = other.state.as_ref().unwrap().device_id;
+    let device_id = state.device_id;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    device.handle.lock().await.unwrap();
+    device
+        .handle
+        .unlock(device.account.clone(), PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("unlock");
+    eventually_sessions(&server, device_id, 3).await;
+    assert!(matches!(
+        device
+            .handle
+            .end_saved_sessions(device.account.account_id)
+            .await
+            .unwrap(),
+        Err(VaultError::AlreadyUnlocked)
+    ));
+    device.handle.lock().await.unwrap();
+
+    device
+        .handle
+        .end_saved_sessions(device.account.account_id)
+        .await
+        .unwrap()
+        .expect("note the sessions to end");
+
+    eventually_sessions(&server, device_id, 0).await;
+    assert_eq!(sessions(&server, other_id).await, 1);
+    device.handle.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_offline_ends_the_sessions_once_the_server_is_back() {
+    let mut server = Server::start().await;
+    let (_owner, state) = register(&server, "traveller").await;
+    let device_id = state.device_id;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    device.handle.lock().await.unwrap();
+    server.stop();
+    assert_eq!(sessions(&server, device_id).await, 2);
+
+    device
+        .handle
+        .end_saved_sessions(device.account.account_id)
+        .await
+        .unwrap()
+        .expect("note the sessions to end");
+    std::fs::remove_dir_all(sealbook_vault::store::Store::account_dir(
+        device.root.path(),
+        device.account.account_id,
+    ))
+    .unwrap();
+    // Long enough for the first try to have failed.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(sessions(&server, device_id).await, 2);
+
+    server.restart().await;
+    eventually_sessions(&server, device_id, 0).await;
+    let list = device.root.path().join("ended-sessions.json");
+    eventually("the list to be cleared", || !list.exists()).await;
+    device.handle.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_overtaken_by_signing_out_is_ended_too() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "hasty").await;
+    let device_id = state.device_id;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    device.handle.lock().await.unwrap();
+
+    // Opens on what is saved, with its sign-in still on the way to the server.
+    device
+        .handle
+        .unlock(device.account.clone(), PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("unlock");
+    device.handle.lock().await.unwrap();
+    device
+        .handle
+        .end_saved_sessions(device.account.account_id)
+        .await
+        .unwrap()
+        .expect("note the sessions to end");
+
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    eventually_sessions(&server, device_id, 0).await;
+    device.handle.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_still_to_end_are_ended_after_a_restart() {
+    let mut server = Server::start().await;
+    let (_owner, state) = register(&server, "quitter").await;
+    let device_id = state.device_id;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    device.handle.lock().await.unwrap();
+    server.stop();
+    device
+        .handle
+        .end_saved_sessions(device.account.account_id)
+        .await
+        .unwrap()
+        .expect("note the sessions to end");
+    device.handle.shutdown();
+
+    server.restart().await;
+    assert_eq!(sessions(&server, device_id).await, 2);
+    let reopened = spawn_vault(device.root.path(), &Events::default());
+    eventually_sessions(&server, device_id, 0).await;
+    reopened.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_account_lists_devices_exports_imports_and_is_deleted() {
     let server = Server::start().await;
