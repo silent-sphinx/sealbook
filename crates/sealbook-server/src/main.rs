@@ -13,7 +13,7 @@ USAGE:
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let bind = std::env::var("SEALBOOK_BIND").unwrap_or_else(|_| "0.0.0.0:8443".into());
+    let bind = std::env::var("SEALBOOK_BIND").unwrap_or_else(|_| "127.0.0.1:8443".into());
 
     // Handled before logging is set up: the health check is run by the container
     // runtime many times an hour and should say nothing unless it fails.
