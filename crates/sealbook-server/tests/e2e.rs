@@ -425,6 +425,65 @@ async fn each_pairing_step_happens_once_and_only_from_the_answering_device() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Approving hands over the vault key, so a stolen device that is still signed
+/// in must not be able to do it without the password.
+#[tokio::test]
+async fn approving_a_device_needs_a_recent_login() {
+    let dir = std::env::temp_dir().join(format!("sealbook-pair-recent-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+    let password = "correct horse battery";
+    let mut owner = SealbookClient::plaintext_http();
+    owner
+        .register(&base, "recentalice", password)
+        .await
+        .unwrap();
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sessions SET created_at = created_at - 301")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut joiner = SealbookClient::plaintext_http();
+    let pairing = joiner.pair_join(&base, "recentalice").await.unwrap();
+    let response = owner.pair_respond(&pairing.code).await.expect("respond");
+    assert_eq!(
+        joiner.pair_join_step(&pairing, "test").await.unwrap(),
+        PairJoinPoll::Confirm
+    );
+    let preview = owner.pair_preview_step(&response).await.unwrap().unwrap();
+    let refused = owner
+        .pair_approve(&response, &preview)
+        .await
+        .expect_err("an old login cannot approve a device");
+    assert_eq!(refused.http_status(), Some(401));
+    assert!(
+        refused.to_string().contains("recent login required"),
+        "{refused}"
+    );
+    let devices: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM devices")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(devices, 1);
+
+    // The refusal does not spend the pairing.
+    owner.login(password).await.expect("sign in again");
+    owner
+        .pair_approve(&response, &preview)
+        .await
+        .expect("a recent login approves");
+    assert_eq!(
+        joiner.pair_join_step(&pairing, "test").await.unwrap(),
+        PairJoinPoll::Ready
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn recover_with_phrase_on_new_device() {
     let dir = std::env::temp_dir().join(format!("sealbook-recover-{}", Uuid::new_v4()));

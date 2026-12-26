@@ -592,6 +592,7 @@ impl VaultHandle {
     }
 
     /// Gives the account's key to the device [`VaultHandle::pair_poll`] showed.
+    /// The server wants a recent login, so call [`VaultHandle::reconnect`] first.
     /// A failure keeps the pairing, so it can be tried again.
     pub fn pair_approve(&self, pair_id: Uuid) -> Reply<Result<(), VaultError>> {
         self.ask(|reply| Command::Account(AccountRequest::PairApprove { pair_id, reply }))

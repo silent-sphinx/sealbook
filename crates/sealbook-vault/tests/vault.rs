@@ -1460,6 +1460,44 @@ async fn the_vault_adds_a_device() {
     device.handle.shutdown();
 }
 
+/// What a window does with the password it asks for before approving.
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_in_again_lets_a_long_open_vault_add_a_device() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "longopen").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", server.db.display()))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sessions SET created_at = created_at - 301")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (mut joiner, pairing) = ask_to_join(&server, "longopen").await;
+    let pair_id = answer(&device, &mut joiner, &pairing).await;
+    let refused = device.handle.pair_approve(pair_id).await.unwrap();
+    assert!(
+        matches!(&refused, Err(VaultError::Client(error)) if error.http_status() == Some(401)),
+        "{refused:?}"
+    );
+    device
+        .handle
+        .reconnect(PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("sign in again");
+    device
+        .handle
+        .pair_approve(pair_id)
+        .await
+        .unwrap()
+        .expect("approve");
+    assert_eq!(join_step(&mut joiner, &pairing).await, PairJoinPoll::Ready);
+    device.handle.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_mistyped_pairing_code_is_refused_and_a_fresh_one_works() {
     let server = Server::start().await;

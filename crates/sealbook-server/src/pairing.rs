@@ -22,7 +22,7 @@ use sealbook_protocol::{
 };
 
 use crate::roster;
-use crate::session::{require_live_session, require_session};
+use crate::session::{require_live_session, require_recent_session, require_session};
 use crate::*;
 
 /// How a request names a pairing: the joining device by the pair id it was
@@ -454,13 +454,16 @@ pub(crate) async fn pair_cancel(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Enrols the joining device. It outlives the session that approves it, so a
+/// signed-in device someone else is holding must not be enough: the login has to
+/// be recent. Answering the code does not need that, as it gives nothing away.
 pub(crate) async fn pair_approve(
     State(state): State<Shared>,
     AxumPath(pair_key): AxumPath<String>,
     headers: HeaderMap,
     Json(body): Json<PairApproveRequest>,
 ) -> Result<Json<PairStatusResponse>, (StatusCode, Json<ErrorBody>)> {
-    let session = require_session(&state, &headers).await?;
+    let session = require_recent_session(&state, &headers).await?;
     crate::recovery::require_rotation_not_owed(&state, &session.account_id).await?;
     if body.sealed_pin.len() < NONCE_LEN || body.sealed_pin.len() > MAX_SEALED_LEN {
         return Err(err(StatusCode::BAD_REQUEST, "invalid sealed pin"));
