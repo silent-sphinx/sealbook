@@ -16,7 +16,7 @@ thiserror.workspace = true
 unicode-normalization = "0.1.26"
 # WHATWG parsing, so a note link normalises the way a browser's `URL` does.
 url = "2"
-uniffi = { version = "0.32", optional = true }
+uniffi = { version = "0.33", optional = true }
 uuid = { workspace = true }
 zeroize.workspace = true
 # Password strength. Its dictionaries are about 1 MB gzipped, so hosts that do not
