@@ -3210,6 +3210,16 @@ async fn an_imported_chat_syncs_reads_and_takes_only_new_messages_later() {
         std::fs::read(folder.join("media/IMG-1.jpg")).unwrap(),
         picture
     );
+    assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 1);
+    #[cfg(target_os = "macos")]
+    for path in ["", "messages.csv", "media/IMG-1.jpg"] {
+        let mark = std::process::Command::new("/usr/bin/xattr")
+            .args(["-p", "com.apple.quarantine"])
+            .arg(folder.join(path))
+            .output()
+            .unwrap();
+        assert!(mark.status.success(), "{path:?} is not marked");
+    }
 
     // The plaintext of a message is nowhere in either device's files.
     for device in [&a, &b] {
@@ -3449,18 +3459,49 @@ async fn a_lock_stops_a_chat_export_and_takes_back_what_it_wrote() {
     let exported = device
         .handle
         .chat_export(chat.id, out.path().into(), ExportFormat::Text);
-    let folder = out.path().join("Anna");
+    let written = || std::fs::read_dir(out.path()).unwrap().flatten();
     eventually("the first file to be under way", || {
-        folder.join("media").exists()
+        written().any(|entry| entry.path().join("media").exists())
     })
     .await;
+    assert!(
+        !out.path().join("Anna").exists(),
+        "named before it was whole"
+    );
     device.handle.lock().await.unwrap();
 
     assert!(
         !matches!(exported.await, Ok(Ok(_))),
         "the export finished after the lock"
     );
-    eventually("the part-written export to go", || !folder.exists()).await;
+    eventually("the part-written export to go", || {
+        written().next().is_none()
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_export_cut_off_by_a_crash_is_removed_at_the_next_start() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "chatexportcrash").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    device.handle.shutdown();
+
+    // What a crash leaves: the folder, and the note of it.
+    let out = tempfile::tempdir().unwrap();
+    let folder = out.path().join(format!(".{}.part", Uuid::new_v4()));
+    std::fs::create_dir_all(folder.join("media")).unwrap();
+    std::fs::write(folder.join("media/a.jpg"), b"half").unwrap();
+    let account =
+        sealbook_vault::store::Store::account_dir(device.root.path(), device.account.account_id);
+    let notes = serde_json::to_vec(&[&folder]).unwrap();
+    std::fs::write(account.join("unfinished.json"), notes).unwrap();
+
+    // Without a password: the person may never unlock it again.
+    let reopened = spawn_vault(device.root.path(), &Events::default());
+    eventually("the export to go", || !folder.exists()).await;
+    reopened.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]

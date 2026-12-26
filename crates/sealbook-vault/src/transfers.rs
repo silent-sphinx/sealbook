@@ -49,7 +49,9 @@ use crate::chats::read::{self, Reader, Transcripts};
 use crate::chats::{ChatCommand, Thumbnailer};
 use crate::drive_names::keep_apart;
 use crate::model::VaultModel;
+use crate::quarantine;
 use crate::store::{create_private_dir, exclude_from_backups, write_private, BlobSealer};
+use crate::unfinished::{self, Unfinished};
 use crate::{Command, EventSink, VaultError, VaultEvent};
 
 /// The default budget for downloaded chunks kept on this device.
@@ -581,10 +583,16 @@ impl Worker {
                 format,
                 reply,
             } => {
+                let Some(account_dir) = self.live.as_ref().map(|live| live.account_dir.clone())
+                else {
+                    let _ = reply.send(Err(VaultError::NotUnlocked));
+                    return;
+                };
                 self.spawn(async move {
                     let result = async {
                         let model = current_model(&vault).await?;
-                        read::export(&reader, &model, &conversation, &dir, format).await
+                        read::export(&reader, &model, &conversation, &dir, &account_dir, format)
+                            .await
                     }
                     .await;
                     let _ = reply.send(result);
@@ -842,7 +850,7 @@ impl Worker {
         };
         let (state, pinned) = (live.state.clone(), live.pinned.clone());
         let cache = chunk_cache(live);
-        let open_dir = live.account_dir.join(OPEN_DIR);
+        let account_dir = live.account_dir.clone();
         let internal = self.internal.clone();
         let DownloadWork {
             reference,
@@ -852,7 +860,15 @@ impl Worker {
         } = work;
         let abort = self.spawn_transfer(id, async move {
             let result = download(
-                state, pinned, cache, open_dir, id, &reference, &name, target, &internal,
+                state,
+                pinned,
+                cache,
+                account_dir,
+                id,
+                &reference,
+                &name,
+                target,
+                &internal,
             )
             .await;
             match result {
@@ -1119,9 +1135,10 @@ fn chunk_cache(live: &Live) -> ChunkCache {
     }
 }
 
-/// Wipes the decrypted copies of every account under `root`, which a run that
-/// crashed could not. Answers with what would not go.
-pub(crate) fn wipe_opened(root: &Path) -> Vec<PathBuf> {
+/// Clears up what a run that crashed could not, for every account under `root`:
+/// the decrypted copies, and what it was still writing elsewhere. Answers with the
+/// copies that would not go.
+pub(crate) fn clear_leftovers(root: &Path) -> Vec<PathBuf> {
     let mut left = Vec::new();
     let Ok(entries) = fs::read_dir(root) else {
         return left;
@@ -1133,6 +1150,7 @@ pub(crate) fn wipe_opened(root: &Path) -> Vec<PathBuf> {
             .is_some_and(|name| Uuid::parse_str(name).is_ok());
         if is_account && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             left.extend(wipe(&entry.path().join(OPEN_DIR)));
+            unfinished::clear(&entry.path());
         }
     }
     left
@@ -1618,42 +1636,66 @@ async fn preview(
     Ok(bytes)
 }
 
-/// A file or folder being written, removed unless it is finished. A lock drops
-/// the work where it stands, so this cannot wait for an error.
-pub(crate) struct Unfinished(Option<PathBuf>);
-
-impl Unfinished {
-    pub(crate) fn new(path: &Path) -> Self {
-        Self(Some(path.to_path_buf()))
-    }
-
-    pub(crate) fn finish(mut self) {
-        self.0 = None;
-    }
+/// Where a file's bytes are written, and how.
+pub(crate) struct Writing<'a> {
+    pub path: &'a Path,
+    pub modified_at: Option<&'a str>,
+    /// Closed to other users.
+    pub private: bool,
 }
 
-impl Drop for Unfinished {
-    fn drop(&mut self) {
-        match &self.0 {
-            Some(path) if path.is_dir() => drop(fs::remove_dir_all(path)),
-            Some(path) => drop(fs::remove_file(path)),
-            None => {}
-        }
+/// Fetches a file a chunk at a time, calling `progress` with how many are done,
+/// and checks it against its hash. A failure leaves what it had written.
+pub(crate) async fn write_file(
+    client: &SealbookClient,
+    cache: &ChunkCache,
+    reference: &UploadedAttachment,
+    writing: Writing<'_>,
+    progress: impl Fn(u32),
+) -> Result<(), VaultError> {
+    let io = |error: io::Error| VaultError::File(error.to_string());
+    let mut file = if writing.private {
+        crate::store::create_private_file(writing.path)
+    } else {
+        fs::File::create(writing.path)
     }
+    .map_err(io)?;
+    // Before there is anything in it, so that not even part of one goes unmarked.
+    quarantine(writing.path);
+    let mut digests = Vec::with_capacity(reference.chunk_count as usize);
+    let mut decrypted = 0u64;
+    for index in 0..reference.chunk_count {
+        let plaintext = chunk(client, cache, reference, index).await?;
+        digests.push(sealbook_core::attachment_chunk_digest(&plaintext));
+        decrypted += plaintext.len() as u64;
+        file.write_all(file_part(reference, index, &plaintext))
+            .map_err(io)?;
+        progress(index + 1);
+    }
+    verify_download(reference, &digests, decrypted)?;
+    if let Some(at) = writing
+        .modified_at
+        .and_then(|stamp| stamp.parse::<jiff::Timestamp>().ok())
+    {
+        // Not every disk takes every date, and the file is whole without it.
+        let _ = file.set_modified(at.into());
+    }
+    file.sync_all().map_err(io)
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn download(
+async fn download(
     state: LocalState,
     pinned: Option<rustls_pki_types::CertificateDer<'static>>,
     cache: ChunkCache,
-    open_dir: PathBuf,
+    account_dir: PathBuf,
     id: Uuid,
     reference: &UploadedAttachment,
     name: &str,
     target: DownloadTarget,
     internal: &mpsc::UnboundedSender<Internal>,
 ) -> Result<PathBuf, VaultError> {
+    let open_dir = account_dir.join(OPEN_DIR);
     let (dir, modified_at, private) = match target {
         DownloadTarget::Export { dir, modified_at } => (dir, modified_at, false),
         DownloadTarget::Open => (open_dir.join(Uuid::new_v4().to_string()), None, true),
@@ -1669,39 +1711,22 @@ pub(crate) async fn download(
         fs::create_dir_all(&dir).map_err(io)?;
     }
     let client = reading_client(state, pinned)?;
-    let partial = dir.join(format!(".{}.part", Uuid::new_v4()));
-    let unfinished = Unfinished::new(&partial);
-    {
-        let mut file = if private {
-            crate::store::create_private_file(&partial)
-        } else {
-            fs::File::create(&partial)
-        }
-        .map_err(io)?;
-        let mut digests = Vec::with_capacity(reference.chunk_count as usize);
-        let mut decrypted = 0u64;
-        for index in 0..reference.chunk_count {
-            let plaintext = chunk(&client, &cache, reference, index).await?;
-            digests.push(sealbook_core::attachment_chunk_digest(&plaintext));
-            decrypted += plaintext.len() as u64;
-            file.write_all(file_part(reference, index, &plaintext))
-                .map_err(io)?;
-            let _ = internal.send(Internal::Progress {
-                id,
-                done: index + 1,
-                total: reference.chunk_count,
-            });
-        }
-        verify_download(reference, &digests, decrypted)?;
-        if let Some(at) = modified_at.and_then(|stamp| stamp.parse::<jiff::Timestamp>().ok()) {
-            // Not every disk takes every date, and the file is whole without it.
-            let _ = file.set_modified(at.into());
-        }
-        file.sync_all().map_err(io)?;
-    }
+    let unfinished = Unfinished::start(&dir, (!private).then_some(account_dir.as_path()))?;
+    let writing = Writing {
+        path: unfinished.path(),
+        modified_at: modified_at.as_deref(),
+        private,
+    };
+    write_file(&client, &cache, reference, writing, |done| {
+        let _ = internal.send(Internal::Progress {
+            id,
+            done,
+            total: reference.chunk_count,
+        });
+    })
+    .await?;
     let destination = free_name(&dir, &safe_file_name(name));
-    fs::rename(&partial, &destination).map_err(io)?;
-    unfinished.finish();
+    unfinished.finish(&destination).map_err(io)?;
     Ok(destination)
 }
 

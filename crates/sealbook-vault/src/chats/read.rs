@@ -19,15 +19,13 @@ use sealbook_core::{
     CoreChatMessageKind, CoreNoteAttachment, CHAT_PART_MAX_TRANSCRIPT_BYTES,
 };
 use serde_json::json;
-use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::{reference_of, thread, threads, ChatThread};
 use crate::model::VaultModel;
-use crate::transfers::{
-    chunk, download, free_name, reading_client, ChunkCache, DownloadTarget, Internal, Unfinished,
-};
-use crate::VaultError;
+use crate::transfers::{chunk, free_name, reading_client, write_file, ChunkCache, Writing};
+use crate::unfinished::Unfinished;
+use crate::{quarantine, VaultError};
 
 const HELD_TRANSCRIPTS: usize = 8;
 const MAX_HITS: usize = 500;
@@ -345,23 +343,27 @@ fn render(
 }
 
 /// Writes a conversation and its files into a new folder in `dir`, and answers
-/// with that folder. Nothing is left behind when any of it fails or is stopped.
+/// with that folder, which has its name only once it is whole. Nothing is left
+/// behind when any of it fails or is stopped, or after a crash once the app has
+/// started again.
 pub(crate) async fn export(
     reader: &Reader,
     model: &VaultModel,
     conversation_id: &str,
     dir: &Path,
+    account_dir: &Path,
     format: ExportFormat,
 ) -> Result<PathBuf, VaultError> {
     let Some(chat) = thread(model, conversation_id) else {
         return Err(VaultError::File("the conversation is gone".into()));
     };
     fs::create_dir_all(dir).map_err(io)?;
+    let unfinished = Unfinished::start(dir, Some(account_dir))?;
+    fs::create_dir(unfinished.path()).map_err(io)?;
+    quarantine(unfinished.path());
+    write_export(reader, &chat, unfinished.path(), format).await?;
     let folder = free_name(dir, &safe_file_name(&chat.conversation.title));
-    fs::create_dir(&folder).map_err(io)?;
-    let unfinished = Unfinished::new(&folder);
-    write_export(reader, &chat, &folder, format).await?;
-    unfinished.finish();
+    unfinished.finish(&folder).map_err(io)?;
     Ok(folder)
 }
 
@@ -373,8 +375,8 @@ async fn write_export(
 ) -> Result<(), VaultError> {
     let mut messages = Vec::new();
     let mut files = HashMap::new();
-    // Progress has no transfer to report against.
-    let (quiet, _) = mpsc::unbounded_channel::<Internal>();
+    let client = reading_client(reader.state.clone(), reader.pinned.clone())?;
+    let media_dir = folder.join("media");
     for part in &chat.parts {
         let transcript = part.transcript.as_ref().ok_or_else(unreadable)?;
         let read = reader.transcript(transcript).await?;
@@ -384,21 +386,14 @@ async fn write_export(
                 continue;
             }
             let reference = reference_of(&media.file).ok_or_else(unreadable)?;
-            let path = download(
-                reader.state.clone(),
-                reader.pinned.clone(),
-                reader.cache.clone(),
-                folder.to_path_buf(),
-                Uuid::nil(),
-                &reference,
-                &media.file.filename,
-                DownloadTarget::Export {
-                    dir: folder.join("media"),
-                    modified_at: None,
-                },
-                &quiet,
-            )
-            .await?;
+            let path = free_name(&media_dir, &safe_file_name(&media.file.filename));
+            let writing = Writing {
+                path: &path,
+                modified_at: None,
+                private: false,
+            };
+            fs::create_dir_all(&media_dir).map_err(io)?;
+            write_file(&client, &reader.cache, &reference, writing, |_| ()).await?;
             let name = path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -411,7 +406,9 @@ async fn write_export(
         ExportFormat::Csv => "messages.csv",
         ExportFormat::Json => "messages.json",
     };
-    let mut file = fs::File::create(folder.join(name)).map_err(io)?;
+    let path = folder.join(name);
+    let mut file = fs::File::create(&path).map_err(io)?;
+    quarantine(&path);
     let messages = chat.order(messages);
     file.write_all(render(&chat.conversation, &messages, &files, format).as_bytes())
         .map_err(io)?;

@@ -29,8 +29,10 @@ pub mod transfers;
 pub mod trash;
 
 mod net;
+mod quarantine;
 mod sessions;
 mod state;
+mod unfinished;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -43,6 +45,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 pub use model::{Change, ChangeKind, ChangeSet, Entry, Item, VaultModel};
+pub use quarantine::quarantine;
 pub use store::{AccountEntry, StoreError};
 
 /// How long a result takes to arrive: await it inside `slint::spawn_local`.
