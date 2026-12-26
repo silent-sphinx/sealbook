@@ -23,6 +23,7 @@ use keyring::Entry;
 use rand::RngCore;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::CertificateDer;
+use sealbook_client::memory::WipeOnFree;
 use sealbook_client::{
     account_export_parse, account_export_write, alert_label, calendar_parse, contact_parse,
     contact_write, event_parse, ics_parse, ics_write, note_parse, note_write, notes_import,
@@ -38,6 +39,9 @@ use sealbook_client::{
 use sha2::{Digest, Sha256};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use uuid::Uuid;
+
+#[global_allocator]
+static ALLOCATOR: WipeOnFree = WipeOnFree(std::alloc::System);
 
 const STATE_VERSION: u8 = 1;
 const STATE_KEY_SERVICE: &str = "sealbook-cli";

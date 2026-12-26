@@ -1,5 +1,6 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use sealbook_client::memory::WipeOnFree;
 use sealbook_crypto::{
     content_digest, decrypt_object, encrypt_object, key_rotation_transcript, key_wraps_digest,
     manifest_digest, object_aad, rotated_objects_digest, rotation_phrase_payload, sign,
@@ -10,6 +11,9 @@ use sealbook_crypto::{
 use sealbook_protocol::envelope::{open_envelope, seal_envelope, Unsealed};
 use sealbook_protocol::{DevicePublicKeys, RosterBody, RosterSignerBody, SEALED_CONTENT_TYPE};
 use uuid::Uuid;
+
+#[global_allocator]
+static ALLOCATOR: WipeOnFree = WipeOnFree(std::alloc::System);
 
 uniffi::setup_scaffolding!();
 
