@@ -52,6 +52,7 @@ if [[ -d $SCRATCH/blobs ]]; then
     mkdir -p "$SCRATCH/blobs/tmp"
     find "$SCRATCH/blobs" -type d -exec chmod 700 {} +
 fi
+[[ -f $SCRATCH/tls/key.pem ]] && chmod 600 "$SCRATCH/tls/key.pem"
 
 export SEALBOOK_DATA_DIR=$SCRATCH
 export SEALBOOK_STORAGE_KEY_FILE=$KEY

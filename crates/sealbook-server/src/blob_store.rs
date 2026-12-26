@@ -625,26 +625,38 @@ fn resolve(path: &Path) -> io::Result<PathBuf> {
     Ok(resolved)
 }
 
-/// The key file is 64 hex characters, so that it can be kept in a password
-/// manager and typed back.
-fn read_key(path: &Path) -> anyhow::Result<StorageKey> {
-    let reading = || format!("read the storage key {}", path.display());
-    let mut file = File::open(path).with_context(reading)?;
-    let metadata = file.metadata().with_context(reading)?;
-    // Group read is allowed: it is how a secret owned by root is commonly
-    // shared with a server that does not run as root.
+/// Refuses a secret file that other users can read or change. Group read is
+/// allowed: it is how a secret owned by root is commonly shared with a server
+/// that does not run as root.
+pub(crate) fn check_key_mode(
+    name: &str,
+    path: &Path,
+    metadata: &fs::Metadata,
+) -> anyhow::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         let mode = metadata.mode() & 0o777;
         if mode & 0o027 != 0 {
             bail!(
-                "the storage key {} has mode {mode:04o}, which lets other users read or \
+                "the {name} {} has mode {mode:04o}, which lets other users read or \
                  change it. Run chmod 400 on it, or set the mode where the secret is defined",
                 path.display()
             );
         }
     }
+    #[cfg(not(unix))]
+    let _ = (name, path, metadata);
+    Ok(())
+}
+
+/// The key file is 64 hex characters, so that it can be kept in a password
+/// manager and typed back.
+fn read_key(path: &Path) -> anyhow::Result<StorageKey> {
+    let reading = || format!("read the storage key {}", path.display());
+    let mut file = File::open(path).with_context(reading)?;
+    let metadata = file.metadata().with_context(reading)?;
+    check_key_mode("storage key", path, &metadata)?;
     // Sized up front, so that growing it does not leave copies of the key behind.
     let mut text = Vec::with_capacity(metadata.len() as usize + 1);
     file.read_to_end(&mut text).with_context(reading)?;

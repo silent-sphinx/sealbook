@@ -1,5 +1,5 @@
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -509,7 +509,11 @@ pub fn spawn_renewal(
 fn load_existing(dir: &Path) -> anyhow::Result<TlsMaterial> {
     install_crypto_provider();
     let cert_pem = std::fs::read_to_string(dir.join("cert.pem"))?;
-    let key_pem = std::fs::read_to_string(dir.join("key.pem"))?;
+    let key_path = dir.join("key.pem");
+    let mut key_file = std::fs::File::open(&key_path)?;
+    crate::blob_store::check_key_mode("TLS key", &key_path, &key_file.metadata()?)?;
+    let mut key_pem = String::new();
+    key_file.read_to_string(&mut key_pem)?;
     from_pem(&cert_pem, &key_pem)
 }
 
@@ -627,6 +631,32 @@ mod tests {
         assert!(error.contains("provided"), "{error}");
         assert!(error.contains("proxy"), "{error}");
         assert!(error.contains("self-signed"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tls_key_other_users_can_reach_is_refused() {
+        use crate::blob_store::set_mode;
+
+        let dir = std::env::temp_dir().join(format!("sealbook-tls-mode-{}", uuid::Uuid::new_v4()));
+        let sans = TlsSans::default();
+        load_for_mode(&dir, TlsMode::SelfSigned, &sans).unwrap();
+        let key = dir.join("key.pem");
+        for mode in [TlsMode::SelfSigned, TlsMode::Provided] {
+            for open in [0o644, 0o604, 0o602, 0o620] {
+                set_mode(&key, open).unwrap();
+                let error = load_for_mode(&dir, mode, &sans)
+                    .err()
+                    .expect("an open key")
+                    .to_string();
+                assert!(error.contains("chmod"), "{open:o}: {error}");
+            }
+            for private in [0o400, 0o600, 0o440] {
+                set_mode(&key, private).unwrap();
+                load_for_mode(&dir, mode, &sans).unwrap();
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
