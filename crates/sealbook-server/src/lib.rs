@@ -30,6 +30,7 @@ mod attachments;
 mod auth;
 mod blob_store;
 mod client_ip;
+mod connections;
 mod db;
 mod decoy;
 mod devices;
@@ -52,6 +53,7 @@ use attachments::*;
 use auth::*;
 use blob_store::{BlobStore, ORPHAN_AGE};
 use client_ip::TrustedProxies;
+use connections::ConnectionLimit;
 use db::*;
 use devices::*;
 use http::*;
@@ -963,14 +965,16 @@ pub async fn serve(db_path: &str, bind: &str) -> anyhow::Result<()> {
         "account registration; close it with SEALBOOK_DISABLE_REGISTRATION=1"
     );
 
-    let trusted_proxy_count = TrustedProxies::from_env()?.len();
+    let trusted_proxies = TrustedProxies::from_env()?;
+    let trusted_proxy_count = trusted_proxies.len();
     // Rate limits are keyed on the peer address, which behind a proxy is the
     // proxy for every request. Saying the deployment has one while leaving the
     // header untrusted is the combination that silently shares one bucket.
     if tls_mode == tls::TlsMode::Proxy && trusted_proxy_count == 0 {
         tracing::warn!(
             "SEALBOOK_TLS_MODE=proxy but SEALBOOK_TRUSTED_PROXIES is unset; every request \
-             will be attributed to the proxy and the whole deployment will share one rate limit"
+             will be attributed to the proxy and the whole deployment will share one rate \
+             limit and one connection limit"
         );
     }
     export_certificate(&material.cert_pem, production)?;
@@ -1004,7 +1008,10 @@ pub async fn serve(db_path: &str, bind: &str) -> anyhow::Result<()> {
             },
         );
     }
-    let server = axum_server::bind_rustls(addr, tls_config).handle(handle);
+    let connection_limit = ConnectionLimit::new(trusted_proxies);
+    let server = axum_server::bind_rustls(addr, tls_config)
+        .map(|tls| tls.acceptor(connection_limit))
+        .handle(handle);
     limit_connections(server, HEADER_TIMEOUT)
         .serve(app.into_make_service_with_connect_info::<SocketAddr>())
         .await?;
@@ -2042,6 +2049,42 @@ mod connection_tests {
         let server = limit_connections(axum_server::from_tcp(listener).unwrap(), LIMIT);
         tokio::spawn(server.serve(app.into_make_service()));
         TcpStream::connect(addr).await.unwrap()
+    }
+
+    /// Through TLS, as the limit applies before the handshake.
+    #[tokio::test]
+    async fn a_connection_over_the_limit_is_closed_and_a_place_is_given_back() {
+        let material = tls::generate_self_signed().unwrap();
+        let config = axum_server::tls_rustls::RustlsConfig::from_config(material.server_config);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let limit = ConnectionLimit::with_limits(10, 1, TrustedProxies::default());
+        let server = axum_server::from_tcp_rustls(listener, config)
+            .unwrap()
+            .map(|tls| tls.acceptor(limit));
+        let app = Router::new().route("/", get(|| async { "ok" }));
+        tokio::spawn(limit_connections(server, CLOSED_BY * 2).serve(app.into_make_service()));
+
+        let held = TcpStream::connect(addr).await.unwrap();
+        until_closed(&mut TcpStream::connect(addr).await.unwrap()).await;
+        drop(held);
+
+        let client = reqwest::Client::builder()
+            .use_preconfigured_tls(
+                sealbook_client::pq_tls_config(sealbook_client::TrustAnchors::Pinned(
+                    material.cert_der,
+                ))
+                .unwrap(),
+            )
+            .build()
+            .unwrap();
+        let answered = timeout(CLOSED_BY, async {
+            // The server may not have noticed yet that the first one has gone.
+            while client.get(format!("https://{addr}/")).send().await.is_err() {
+                sleep(LIMIT / 10).await;
+            }
+        });
+        answered.await.expect("the freed place is used again");
     }
 
     /// Whatever the server sends before it closes the connection.

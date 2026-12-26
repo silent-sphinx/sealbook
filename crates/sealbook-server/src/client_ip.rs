@@ -60,7 +60,7 @@ impl Cidr {
 
 /// Collapses IPv4-mapped IPv6 addresses (`::ffff:10.0.0.1`) to plain IPv4, so a
 /// proxy reaching a dual-stack socket still matches a v4 entry.
-fn normalize(ip: IpAddr) -> IpAddr {
+pub(crate) fn normalize(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
             Some(v4) => IpAddr::V4(v4),
@@ -93,7 +93,7 @@ impl TrustedProxies {
         }
     }
 
-    fn parse(raw: &str) -> anyhow::Result<Self> {
+    pub(crate) fn parse(raw: &str) -> anyhow::Result<Self> {
         let nets = raw
             .split(',')
             .map(str::trim)
@@ -114,7 +114,7 @@ impl TrustedProxies {
         self.nets.len()
     }
 
-    fn trusts(&self, ip: IpAddr) -> bool {
+    pub(crate) fn trusts(&self, ip: IpAddr) -> bool {
         self.nets.iter().any(|net| net.contains(ip))
     }
 
