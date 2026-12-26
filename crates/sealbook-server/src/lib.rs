@@ -57,7 +57,7 @@ use http::*;
 use large_body::{Gate, Policy};
 use objects::*;
 use pairing::*;
-use rate_limit::RateLimiter;
+use rate_limit::{network, RateLimiter};
 use recovery::*;
 use session::*;
 use tower_http::timeout::TimeoutLayer;
@@ -1306,13 +1306,13 @@ const MAX_PENDING_PAIRS: usize = 512;
 /// How long a pending pairing lives before it has to be started again.
 const PAIR_TTL: Duration = Duration::from_secs(180);
 
-/// `admit` for `pending_pairs`, which makes room by address rather than by age.
+/// `admit` for `pending_pairs`, which makes room by network rather than by age.
 ///
 /// A smaller cap is reached sooner, so taking the globally oldest entry would
 /// have made displacing someone else's pairing cheaper than it was before the
-/// cap came down. Instead the entry comes from whichever address holds the most
+/// cap came down. Instead the entry comes from whichever network holds the most
 /// of the table, oldest of those first: a flood displaces its own handshakes,
-/// and a pairing from somewhere else survives it. When every address holds one
+/// and a pairing from somewhere else survives it. When every network holds one
 /// entry there is nothing to choose between them and this is the age-ordered
 /// eviction it replaced.
 fn admit_pair(pending: &mut HashMap<Uuid, PendingPair>) {
@@ -1320,18 +1320,18 @@ fn admit_pair(pending: &mut HashMap<Uuid, PendingPair>) {
     while pending.len() >= MAX_PENDING_PAIRS {
         let mut held: HashMap<IpAddr, usize> = HashMap::new();
         for entry in pending.values() {
-            *held.entry(entry.source).or_default() += 1;
+            *held.entry(network(entry.source)).or_default() += 1;
         }
         let Some(busiest) = held
             .into_iter()
             .max_by_key(|(_, count)| *count)
-            .map(|(ip, _)| ip)
+            .map(|(network, _)| network)
         else {
             break;
         };
         let Some(oldest) = pending
             .iter()
-            .filter(|(_, entry)| entry.source == busiest)
+            .filter(|(_, entry)| network(entry.source) == busiest)
             .min_by_key(|(_, entry)| entry.created)
             .map(|(key, _)| *key)
         else {
@@ -1598,6 +1598,33 @@ mod tests {
         admit_pair(&mut pending);
         assert!(
             pending.contains_key(&victim),
+            "a flood took someone else's pairing"
+        );
+        assert!(pending.len() < MAX_PENDING_PAIRS);
+    }
+
+    /// One network is routinely given a whole IPv6 /48, so a flood that takes a
+    /// new address for each pairing still counts as one source.
+    #[test]
+    fn a_flood_across_one_ipv6_network_displaces_only_itself() {
+        let household: IpAddr = "2001:db8:2::1".parse().unwrap();
+        let mut pending: HashMap<Uuid, PendingPair> = HashMap::new();
+        // Two, so that by address alone this household holds the most.
+        let victims = [Uuid::new_v4(), Uuid::new_v4()];
+        for victim in victims {
+            pending.insert(victim, pending_pair(household, Duration::from_secs(120)));
+        }
+        for index in 0..MAX_PENDING_PAIRS {
+            let source = format!("2001:db8:1:{index:x}::1").parse().unwrap();
+            pending.insert(
+                Uuid::new_v4(),
+                pending_pair(source, Duration::from_secs(index as u64 % 60)),
+            );
+        }
+
+        admit_pair(&mut pending);
+        assert!(
+            victims.iter().all(|victim| pending.contains_key(victim)),
             "a flood took someone else's pairing"
         );
         assert!(pending.len() < MAX_PENDING_PAIRS);

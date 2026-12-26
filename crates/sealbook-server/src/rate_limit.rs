@@ -386,16 +386,24 @@ impl RateLimiter {
         {
             return false;
         }
-        let IpAddr::V6(ip) = ip else {
+        if ip.is_ipv4() {
             return true;
-        };
-        let slash_48 = Ipv6Addr::from(u128::from(ip) & (!0u128 << 80));
+        }
+        let slash_48 = network(ip);
         self.allow(
             &format!("ip48:{endpoint}:{slash_48}"),
             limit * IPV6_SLASH_48_ALLOWANCE,
             window,
         )
         .await
+    }
+}
+
+/// The most one customer is routinely given: an IPv4 address or an IPv6 /48.
+pub(crate) fn network(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(ip) => IpAddr::V4(ip),
+        IpAddr::V6(ip) => IpAddr::V6(Ipv6Addr::from(u128::from(ip) & (!0u128 << 80))),
     }
 }
 
