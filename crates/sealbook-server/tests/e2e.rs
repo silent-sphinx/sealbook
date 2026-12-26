@@ -1973,13 +1973,19 @@ async fn a_client_tells_a_sealbook_server_from_anything_else() {
             get(|| async { r#"{"protocol":"h2"}"# }),
         )
         .route(
+            "/moved/health/crypto",
+            get(move || async move {
+                axum::response::Redirect::temporary(&format!("{base}/health/crypto"))
+            }),
+        )
+        .route(
             "/down/health/crypto",
             get(|| async { StatusCode::BAD_GATEWAY }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let other = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    for path in ["page", "json", "other", "missing"] {
+    for path in ["page", "json", "other", "moved", "missing"] {
         let error = client
             .server_profile(&format!("{other}/{path}"))
             .await

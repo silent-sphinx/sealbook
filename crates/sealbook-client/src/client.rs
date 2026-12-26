@@ -7,7 +7,7 @@ use sealbook_crypto::CollectionKey;
 use sealbook_protocol::profile::CryptoProfile;
 use sealbook_protocol::{speaks_protocol, ProtocolReport};
 
-use crate::tls::https_client;
+use crate::tls::{https_client, plaintext_client};
 use crate::{ClientError, LocalState};
 
 pub struct SealbookClient {
@@ -70,7 +70,7 @@ impl SealbookClient {
 
     pub fn plaintext_http() -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: plaintext_client(),
             state: None,
             collection_key: None,
             key_epoch: 0,
@@ -96,7 +96,7 @@ impl SealbookClient {
             http: if https {
                 https_client(pinned, true)?
             } else {
-                reqwest::Client::new()
+                plaintext_client()
             },
             state: Some(state),
             collection_key: None,
@@ -166,9 +166,10 @@ impl SealbookClient {
             .send()
             .await?;
         let status = resp.status();
-        // A Sealbook server always serves this route, so a refusal is another
-        // service's. A 5xx may be a proxy whose Sealbook server is down.
-        if status.is_client_error() {
+        // A Sealbook server always serves this route, so a refusal or a redirect
+        // is another service's. A 5xx may be a proxy whose Sealbook server is
+        // down.
+        if status.is_client_error() || status.is_redirection() {
             return Err(ClientError::NotSealbook);
         }
         let bytes = resp.bytes().await?;
@@ -401,6 +402,13 @@ impl Default for SealbookClient {
 }
 
 fn status_error(status: reqwest::StatusCode, body: &[u8]) -> ClientError {
+    if status.is_redirection() {
+        return ClientError::Status {
+            status: status.as_u16(),
+            message: "the server redirected the request to another address, which is not followed"
+                .into(),
+        };
+    }
     let message = serde_json::from_slice::<sealbook_protocol::ErrorBody>(body)
         .map(|body| body.error)
         .unwrap_or_else(|_| String::from_utf8_lossy(body).into_owned());

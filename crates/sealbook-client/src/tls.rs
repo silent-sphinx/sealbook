@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
+use reqwest::redirect::Policy;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
 use rustls::crypto::CryptoProvider;
@@ -235,6 +236,8 @@ pub fn pq_tls_config(trust: TrustAnchors) -> Result<ClientConfig, ClientError> {
     )
 }
 
+/// The API never redirects, and following one would send the request to a
+/// server the person did not name.
 pub(crate) fn https_client(
     pinned: Option<CertificateDer<'static>>,
     https_only: bool,
@@ -247,11 +250,21 @@ pub(crate) fn https_client(
         Some(cert) => TrustAnchors::Pinned(cert),
         None => TrustAnchors::WebPki,
     })?;
-    let mut builder = reqwest::Client::builder().use_preconfigured_tls(config);
+    let mut builder = reqwest::Client::builder()
+        .use_preconfigured_tls(config)
+        .redirect(Policy::none());
     if https_only {
         builder = builder.https_only(true);
     }
     builder.build().map_err(ClientError::Http)
+}
+
+/// A client for a server a person agreed to reach without TLS.
+pub(crate) fn plaintext_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(Policy::none())
+        .build()
+        .expect("http client")
 }
 
 /// A rustls provider that offers only `X25519MLKEM768`.
@@ -356,6 +369,9 @@ pub async fn fetch_server_certificate(server: &str) -> Result<PresentedCertifica
     let client = reqwest::Client::builder()
         .use_preconfigured_tls(config)
         .https_only(true)
+        // The verifier keeps the last certificate it saw, which after a
+        // redirect would be another server's.
+        .redirect(Policy::none())
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(ClientError::Http)?;
@@ -554,5 +570,100 @@ mod tests {
             assert_eq!(seen.certificate, leaf);
             assert_eq!(seen.publicly_trusted, expected);
         }
+    }
+
+    /// A loopback server on its own self-signed certificate, answering every
+    /// request with `answer` and keeping what it was sent.
+    struct Server {
+        url: String,
+        cert: CertificateDer<'static>,
+        asked: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Server {
+        fn start(answer: String) -> Self {
+            use std::io::{Read, Write};
+
+            let rcgen::CertifiedKey { cert, signing_key } =
+                rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).expect("cert");
+            let cert = cert.der().clone();
+            let key = rustls::pki_types::PrivateKeyDer::try_from(signing_key.serialize_der())
+                .expect("key");
+            let config = Arc::new(
+                rustls::ServerConfig::builder_with_provider(Arc::new(
+                    pq_only_provider().expect("provider"),
+                ))
+                .with_protocol_versions(&[&TLS13])
+                .expect("versions")
+                .with_no_client_auth()
+                .with_single_cert(vec![cert.clone()], key)
+                .expect("server config"),
+            );
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            let url = format!("https://{}", listener.local_addr().expect("address"));
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let log = asked.clone();
+            std::thread::spawn(move || {
+                for tcp in listener.incoming() {
+                    let connection = rustls::ServerConnection::new(config.clone()).expect("tls");
+                    let mut tls = rustls::StreamOwned::new(connection, tcp.expect("connection"));
+                    let mut request = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !request.ends_with(b"\r\n\r\n") && matches!(tls.read(&mut byte), Ok(1)) {
+                        request.push(byte[0]);
+                    }
+                    log.lock()
+                        .expect("log")
+                        .push(String::from_utf8_lossy(&request).into_owned());
+                    let _ = tls.write_all(answer.as_bytes());
+                    tls.conn.send_close_notify();
+                    let _ = tls.flush();
+                }
+            });
+            Self { url, cert, asked }
+        }
+
+        fn redirecting_to(other: &Self) -> Self {
+            Self::start(format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nlocation: {}/\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                other.url
+            ))
+        }
+
+        fn asked(&self) -> Vec<String> {
+            self.asked.lock().expect("log").clone()
+        }
+    }
+
+    const OK: &str = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
+
+    /// Otherwise whoever answers for a server could have another one's
+    /// certificate shown, and its pin dropped for a publicly trusted one.
+    #[tokio::test]
+    async fn the_probe_reports_the_server_asked_and_not_one_it_redirects_to() {
+        let elsewhere = Server::start(OK.into());
+        let server = Server::redirecting_to(&elsewhere);
+
+        let presented = fetch_server_certificate(&server.url).await.expect("probe");
+
+        assert_eq!(presented.certificate, server.cert);
+        assert!(!presented.publicly_trusted);
+        assert!(elsewhere.asked().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_client_hands_a_redirect_back_and_does_not_follow_it() {
+        // The same server at both ends, so its pin cannot be what stops the
+        // second request.
+        let server = Server::start(
+            "HTTP/1.1 307 Temporary Redirect\r\nlocation: /elsewhere\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                .into(),
+        );
+        let client = https_client(Some(server.cert.clone()), true).expect("client");
+
+        let reply = client.get(&server.url).send().await.expect("reply");
+
+        assert_eq!(reply.status(), 307);
+        assert_eq!(server.asked().len(), 1);
     }
 }
