@@ -270,8 +270,29 @@ struct Live {
 
 struct Job {
     info: TransferInfo,
+    /// Set from the start until the result is handled, which is a little after
+    /// the task itself ends.
     abort: Option<AbortHandle>,
     last_emit: Instant,
+}
+
+/// Reports a transfer that panicked, which would otherwise hold its place for
+/// good. A cancelled one is not reported: after a lock and unlock its id can
+/// belong to a transfer that has started again.
+struct ReportPanic {
+    id: Uuid,
+    internal: mpsc::UnboundedSender<Internal>,
+}
+
+impl Drop for ReportPanic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = self.internal.send(Internal::Finished {
+                id: self.id,
+                result: Err(VaultError::File("the transfer stopped unexpectedly".into())),
+            });
+        }
+    }
 }
 
 struct DownloadWork {
@@ -306,20 +327,7 @@ pub(crate) async fn run(
     unwiped: Vec<PathBuf>,
 ) {
     let (internal, mut inbox) = mpsc::unbounded_channel();
-    let mut worker = Worker {
-        sink,
-        vault,
-        internal,
-        live: None,
-        uploads: VecDeque::new(),
-        jobs: Vec::new(),
-        tasks: Vec::new(),
-        unwiped,
-        queued_downloads: VecDeque::new(),
-        imports: VecDeque::new(),
-        transcripts: Transcripts::default(),
-        thumbnailer: None,
-    };
+    let mut worker = Worker::new(sink, vault, internal, unwiped);
     let mut next_wipe = tokio::time::Instant::now() + WIPE_EVERY;
     loop {
         tokio::select! {
@@ -338,6 +346,28 @@ pub(crate) async fn run(
 }
 
 impl Worker {
+    fn new(
+        sink: EventSink,
+        vault: mpsc::WeakUnboundedSender<Command>,
+        internal: mpsc::UnboundedSender<Internal>,
+        unwiped: Vec<PathBuf>,
+    ) -> Self {
+        Self {
+            sink,
+            vault,
+            internal,
+            live: None,
+            uploads: VecDeque::new(),
+            jobs: Vec::new(),
+            tasks: Vec::new(),
+            unwiped,
+            queued_downloads: VecDeque::new(),
+            imports: VecDeque::new(),
+            transcripts: Transcripts::default(),
+            thumbnailer: None,
+        }
+    }
+
     fn emit(&self, info: &TransferInfo) {
         (self.sink)(VaultEvent::Transfer(info.clone()));
     }
@@ -476,6 +506,21 @@ impl Worker {
             .push(tokio::task::spawn_local(work).abort_handle());
     }
 
+    /// Runs a transfer and reports how it ended.
+    fn spawn_transfer(
+        &self,
+        id: Uuid,
+        work: impl Future<Output = Result<TransferState, VaultError>> + 'static,
+    ) -> AbortHandle {
+        let internal = self.internal.clone();
+        tokio::task::spawn_local(async move {
+            let report = ReportPanic { id, internal };
+            let result = work.await;
+            let _ = report.internal.send(Internal::Finished { id, result });
+        })
+        .abort_handle()
+    }
+
     fn reader(&self) -> Option<Reader> {
         let live = self.live.as_ref()?;
         Some(Reader {
@@ -588,14 +633,10 @@ impl Worker {
             reader,
             thumbnailer: self.thumbnailer.clone(),
         };
-        let internal = self.internal.clone();
         let id = record.id;
-        let task = tokio::task::spawn_local(async move {
-            let result = import::run(context, record).await;
-            let _ = internal.send(Internal::Finished { id, result });
-        });
+        let abort = self.spawn_transfer(id, import::run(context, record));
         if let Some(job) = self.jobs.iter_mut().find(|job| job.info.id == id) {
-            job.abort = Some(task.abort_handle());
+            job.abort = Some(abort);
             job.info.state = TransferState::Running;
             let info = job.info.clone();
             self.emit(&info);
@@ -711,10 +752,9 @@ impl Worker {
     }
 
     fn running(&self, direction: Direction) -> bool {
-        self.jobs.iter().any(|job| {
-            job.info.direction == direction
-                && job.abort.as_ref().is_some_and(|abort| !abort.is_finished())
-        })
+        self.jobs
+            .iter()
+            .any(|job| job.info.direction == direction && job.abort.is_some())
     }
 
     /// The first waiting upload that can run beside those running now.
@@ -722,7 +762,7 @@ impl Worker {
         let running: Vec<&UploadRecord> = self
             .jobs
             .iter()
-            .filter(|job| job.abort.as_ref().is_some_and(|abort| !abort.is_finished()))
+            .filter(|job| job.abort.is_some())
             .filter_map(|job| self.uploads.iter().find(|record| record.id == job.info.id))
             .collect();
         if running.len() >= UPLOADS_AT_ONCE {
@@ -784,12 +824,11 @@ impl Worker {
         let Some(live) = &self.live else { return };
         let (state, pinned) = (live.state.clone(), live.pinned.clone());
         let (vault, internal, id) = (self.vault.clone(), self.internal.clone(), record.id);
-        let handle = tokio::task::spawn_local(async move {
-            let result = upload(state, pinned, record, &vault, &internal).await;
-            let _ = internal.send(Internal::Finished { id, result });
+        let abort = self.spawn_transfer(id, async move {
+            upload(state, pinned, record, &vault, &internal).await
         });
         if let Some(job) = self.jobs.iter_mut().find(|job| job.info.id == id) {
-            job.abort = Some(handle.abort_handle());
+            job.abort = Some(abort);
             job.info.state = TransferState::Running;
             let info = job.info.clone();
             self.emit(&info);
@@ -811,12 +850,12 @@ impl Worker {
             target,
             reply,
         } = work;
-        let handle = tokio::task::spawn_local(async move {
+        let abort = self.spawn_transfer(id, async move {
             let result = download(
                 state, pinned, cache, open_dir, id, &reference, &name, target, &internal,
             )
             .await;
-            let outcome = match result {
+            match result {
                 Ok(path) => {
                     let _ = reply.send(Ok(path));
                     Ok(TransferState::Done)
@@ -826,14 +865,10 @@ impl Worker {
                     let _ = reply.send(Err(error));
                     Err(VaultError::File(message))
                 }
-            };
-            let _ = internal.send(Internal::Finished {
-                id,
-                result: outcome,
-            });
+            }
         });
         if let Some(job) = self.jobs.iter_mut().find(|job| job.info.id == id) {
-            job.abort = Some(handle.abort_handle());
+            job.abort = Some(abort);
             job.info.state = TransferState::Running;
             let info = job.info.clone();
             self.emit(&info);
@@ -1685,5 +1720,92 @@ mod tests {
         assert_eq!(free_name(dir.path(), "a.txt"), dir.path().join("a (2).txt"));
         fs::write(dir.path().join("a (2).txt"), b"2").unwrap();
         assert_eq!(free_name(dir.path(), "a.txt"), dir.path().join("a (3).txt"));
+    }
+
+    fn worker() -> (Worker, mpsc::UnboundedReceiver<Internal>) {
+        let (vault, _) = mpsc::unbounded_channel();
+        let (internal, inbox) = mpsc::unbounded_channel();
+        let worker = Worker::new(Arc::new(|_| {}), vault.downgrade(), internal, Vec::new());
+        (worker, inbox)
+    }
+
+    fn queue_upload(worker: &mut Worker, name: &str) -> Uuid {
+        let size = 9 * 1024 * 1024;
+        let record = UploadRecord {
+            id: Uuid::new_v4(),
+            file_id: Uuid::new_v4().to_string(),
+            path: PathBuf::from(name),
+            folder_id: "folder".into(),
+            name: name.into(),
+            mime_type: "application/octet-stream".into(),
+            size,
+            modified: (0, 0),
+            plan: sealbook_core::file_attachment_plan(size).unwrap(),
+            preview: None,
+            stored: None,
+        };
+        let id = record.id;
+        worker.track(&record, TransferState::Queued);
+        worker.uploads.push_back(record);
+        id
+    }
+
+    #[tokio::test]
+    async fn an_upload_holds_its_place_until_its_result_is_handled() {
+        let (mut worker, _inbox) = worker();
+        let first = queue_upload(&mut worker, "a.bin");
+        let second = queue_upload(&mut worker, "b.bin");
+        let task = tokio::spawn(async {});
+        let abort = task.abort_handle();
+        task.await.unwrap();
+        worker.jobs[0].abort = Some(abort);
+        worker.jobs[0].info.state = TransferState::Running;
+        assert!(
+            worker.next_upload().is_none(),
+            "started beside an upload still shown as running"
+        );
+
+        worker.message(Internal::Finished {
+            id: first,
+            result: Ok(TransferState::Done),
+        });
+        assert_eq!(worker.next_upload().map(|record| record.id), Some(second));
+    }
+
+    #[tokio::test]
+    async fn a_transfer_that_panics_is_reported_and_frees_its_place() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (mut worker, mut inbox) = worker();
+                let first = queue_upload(&mut worker, "a.bin");
+                let second = queue_upload(&mut worker, "b.bin");
+                worker.jobs[0].abort =
+                    Some(worker.spawn_transfer(first, async { panic!("a bug in a transfer") }));
+
+                let message = inbox.recv().await.unwrap();
+                worker.message(message);
+                assert!(matches!(
+                    worker.jobs[0].info.state,
+                    TransferState::Failed(_)
+                ));
+                assert_eq!(worker.next_upload().map(|record| record.id), Some(second));
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_transfer_reports_nothing() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (worker, mut inbox) = worker();
+                let abort = worker.spawn_transfer(Uuid::new_v4(), std::future::pending());
+                tokio::task::yield_now().await;
+                abort.abort();
+                while !abort.is_finished() {
+                    tokio::task::yield_now().await;
+                }
+                assert!(inbox.try_recv().is_err());
+            })
+            .await;
     }
 }
