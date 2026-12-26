@@ -1060,6 +1060,90 @@
       "opens_as_program": true
     },
     {
+      "name": "wifi.mobileconfig",
+      "kind": "File",
+      "runs": true,
+      "opens_as_program": true
+    },
+    {
+      "name": "disk.ISO",
+      "kind": "Archive",
+      "runs": true,
+      "opens_as_program": true
+    },
+    {
+      "name": "disk.img",
+      "kind": "File",
+      "runs": true,
+      "opens_as_program": true
+    },
+    {
+      "name": "disk.sparseimage",
+      "kind": "File",
+      "runs": true,
+      "opens_as_program": true
+    },
+    {
+      "name": "server.afploc",
+      "kind": "File",
+      "runs": true,
+      "opens_as_program": true
+    },
+    {
+      "name": "server.vncloc",
+      "kind": "File",
+      "runs": true,
+      "opens_as_program": true
+    },
+    {
+      "name": "a.scpt",
+      "kind": "File",
+      "runs": true,
+      "opens_as_program": true
+    },
+    {
+      "name": "a.applescript",
+      "kind": "File",
+      "runs": true,
+      "opens_as_program": true
+    },
+    {
+      "name": "a.shortcut",
+      "kind": "File",
+      "runs": true,
+      "opens_as_program": true
+    },
+    {
+      "name": "a.pyw",
+      "kind": "File",
+      "runs": true,
+      "opens_as_program": true
+    },
+    {
+      "name": "a.xip",
+      "kind": "File",
+      "runs": true,
+      "opens_as_program": true
+    },
+    {
+      "name": "a.saver",
+      "kind": "File",
+      "runs": true,
+      "opens_as_program": true
+    },
+    {
+      "name": "page.html",
+      "kind": "Text",
+      "runs": false,
+      "opens_as_program": false
+    },
+    {
+      "name": "page.webarchive",
+      "kind": "File",
+      "runs": false,
+      "opens_as_program": false
+    },
+    {
       "name": "photo.png.command",
       "kind": "File",
       "runs": true,

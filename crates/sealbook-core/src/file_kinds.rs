@@ -29,8 +29,10 @@ pub fn file_kind_label(name: &str) -> &'static str {
     }
 }
 
-/// Whether opening the file would run a program, which the person is asked
-/// about first. Chosen by extension, never by the stored mime type.
+/// Whether opening the file would run a program, or hand the system something
+/// that acts on it: a settings profile, a disk image, a remote server or a
+/// script. The person is asked first. Chosen by extension, never by the stored
+/// mime type. Web pages are left out, as a browser keeps them contained.
 pub fn file_runs_programs(name: &str) -> bool {
     matches!(
         extension(name).as_str(),
@@ -83,6 +85,38 @@ pub fn file_runs_programs(name: &str) -> bool {
             | "scf"
             | "jnlp"
             | "psm1"
+            | "mobileconfig"
+            | "configprofile"
+            | "provisionprofile"
+            | "iso"
+            | "img"
+            | "cdr"
+            | "toast"
+            | "udif"
+            | "sparseimage"
+            | "sparsebundle"
+            | "dmgpart"
+            | "vhd"
+            | "vhdx"
+            | "ftploc"
+            | "afploc"
+            | "vncloc"
+            | "atloc"
+            | "rdp"
+            | "scpt"
+            | "scptd"
+            | "applescript"
+            | "osax"
+            | "shortcut"
+            | "wflow"
+            | "pyw"
+            | "pyc"
+            | "pyz"
+            | "pyzw"
+            | "xip"
+            | "saver"
+            | "chm"
+            | "msc"
     )
 }
 
