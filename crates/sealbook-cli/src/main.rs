@@ -950,7 +950,7 @@ async fn main() -> Result<()> {
             // one is the rotation the user asked for.
             sign_in_quietly(&mut client, &password).await?;
             let new_phrase = client
-                .rotate_confirmed(&[], &mut confirm_phrase)
+                .rotate_confirmed(&[], Some(&password), &mut confirm_phrase)
                 .await
                 .context("phrase")?;
             save_state(&cli.state, client.state.as_ref().unwrap())?;
@@ -1701,7 +1701,7 @@ async fn main() -> Result<()> {
                          one will be issued."
                     );
                     let phrase = client
-                        .revoke_devices(&device_ids, &mut confirm_phrase)
+                        .revoke_devices(&device_ids, Some(&password), &mut confirm_phrase)
                         .await?;
                     save_state(&cli.state, client.state.as_ref().unwrap())?;
                     println!("\ndevice {name} revoked and the vault key rotated");

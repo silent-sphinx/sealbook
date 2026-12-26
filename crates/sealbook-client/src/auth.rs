@@ -89,7 +89,7 @@ impl SealbookClient {
         confirm: &mut dyn FnMut(&str) -> Result<(), ClientError>,
     ) -> Result<Zeroizing<String>, ClientError> {
         self.login_inner(password, true).await?;
-        self.rotate_confirmed(revoke, confirm).await
+        self.rotate_confirmed(revoke, Some(password), confirm).await
     }
 
     pub(crate) async fn login_inner(

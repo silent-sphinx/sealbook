@@ -86,19 +86,22 @@ impl SealbookClient {
         &mut self,
         device_id: Uuid,
     ) -> Result<Zeroizing<String>, ClientError> {
-        self.revoke_devices(&[device_id], &mut |_| Ok(())).await
+        self.revoke_devices(&[device_id], None, &mut |_| Ok(()))
+            .await
     }
 
     /// Revokes several devices in one rotation. The ids may come in any order.
+    /// `password` and `confirm` are as for [`Self::rotate_gated`].
     pub async fn revoke_devices(
         &mut self,
         device_ids: &[Uuid],
+        password: Option<&str>,
         confirm: &mut dyn FnMut(&str) -> Result<(), ClientError>,
     ) -> Result<Zeroizing<String>, ClientError> {
         let mut sorted = device_ids.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
-        let phrase = self.rotate_confirmed(&sorted, confirm).await?;
+        let phrase = self.rotate_confirmed(&sorted, password, confirm).await?;
         // The revoke has landed; a label left behind is only clutter.
         let _ = self.remove_stale_device_labels().await;
         Ok(phrase)
@@ -126,20 +129,22 @@ impl SealbookClient {
         &mut self,
         revoke_device_ids: &[Uuid],
     ) -> Result<Zeroizing<String>, ClientError> {
-        self.rotate_confirmed(revoke_device_ids, &mut |_| Ok(()))
+        self.rotate_confirmed(revoke_device_ids, None, &mut |_| Ok(()))
             .await
     }
 
     /// As [`Self::rotate`], showing the new recovery phrase to `confirm` before
     /// anything is posted. The rotation retires the old phrase, so a caller that
     /// makes the user prove they wrote the new one down does it here, while an
-    /// abort still leaves the account as it was.
+    /// abort still leaves the account as it was. A `confirm` that waits for the
+    /// user needs the `password`, as [`Self::rotate_gated`] explains.
     pub async fn rotate_confirmed(
         &mut self,
         revoke_device_ids: &[Uuid],
+        password: Option<&str>,
         confirm: &mut dyn FnMut(&str) -> Result<(), ClientError>,
     ) -> Result<Zeroizing<String>, ClientError> {
-        self.rotate_gated(revoke_device_ids, None, async |phrase: &str| {
+        self.rotate_gated(revoke_device_ids, password, async |phrase: &str| {
             confirm(phrase)
         })
         .await

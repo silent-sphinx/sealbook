@@ -425,6 +425,83 @@ async fn each_pairing_step_happens_once_and_only_from_the_answering_device() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Puts every session past the server's recent-login window. Blocking, so that a
+/// phrase check, which is not async, can call it.
+fn age_sessions(db: &std::path::Path) {
+    let url = format!("sqlite://{}", db.display());
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
+                sqlx::query("UPDATE sessions SET created_at = created_at - 301")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                pool.close().await;
+            });
+    })
+    .join()
+    .unwrap();
+}
+
+/// The CLI signs in and then waits at its prompt for the new phrase, for as long
+/// as writing it down takes.
+#[tokio::test]
+async fn a_slow_phrase_check_does_not_fail_a_rotation() {
+    let dir = std::env::temp_dir().join(format!("sealbook-slow-phrase-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+    let password = "correct horse battery";
+    let mut slow_check = |_: &str| {
+        age_sessions(&db);
+        Ok(())
+    };
+
+    let mut outcomes = Vec::new();
+    for path in ["phrase", "revoke", "owed"] {
+        let username = format!("slow{path}alice");
+        let mut owner = SealbookClient::plaintext_http();
+        owner.register(&base, &username, password).await.unwrap();
+        let epoch = owner.server_key_epoch().await.unwrap();
+        let result = match path {
+            "phrase" => {
+                owner
+                    .rotate_confirmed(&[], Some(password), &mut slow_check)
+                    .await
+            }
+            "revoke" => {
+                let mut joiner = SealbookClient::plaintext_http();
+                let pairing = joiner.pair_join(&base, &username).await.unwrap();
+                let response = owner.pair_respond(&pairing.code).await.unwrap();
+                joiner.pair_join_step(&pairing, "test").await.unwrap();
+                let preview = owner.pair_preview_step(&response).await.unwrap().unwrap();
+                owner.pair_approve(&response, &preview).await.unwrap();
+                owner
+                    .revoke_devices(&[preview.device.device_id], Some(password), &mut slow_check)
+                    .await
+            }
+            _ => {
+                owner
+                    .complete_rotation(password, &[], &mut slow_check)
+                    .await
+            }
+        };
+        let rotated = owner.server_key_epoch().await.unwrap() == epoch + 1;
+        outcomes.push((path, rotated, result.map(|_| ()).map_err(|e| e.to_string())));
+    }
+    assert!(
+        outcomes
+            .iter()
+            .all(|(_, rotated, result)| *rotated && result.is_ok()),
+        "{outcomes:#?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Approving hands over the vault key, so a stolen device that is still signed
 /// in must not be able to do it without the password.
 #[tokio::test]
@@ -9649,7 +9726,6 @@ async fn an_unmigrated_account_reads_and_owes_one_rotation() {
         .put_contact(Uuid::new_v4(), r#"{"@type":"Card","name":{"full":"Ada"}}"#)
         .await
         .unwrap();
-    client.login(password).await.unwrap();
     assert_eq!(client.rotation_owed(), None);
 
     let state = client.state.clone().unwrap();
@@ -10183,7 +10259,7 @@ async fn a_rotation_revokes_several_devices_and_refuses_a_malformed_list() {
     assert_eq!(owner.server_key_epoch().await.unwrap(), epoch_before);
 
     owner
-        .revoke_devices(&[low, high], &mut |_| Ok(()))
+        .revoke_devices(&[low, high], None, &mut |_| Ok(()))
         .await
         .expect("a two-device revoke");
 
