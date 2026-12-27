@@ -3,6 +3,7 @@
 //! on the network, so an edit is queued, saved and shown before the server hears
 //! of it.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -15,13 +16,14 @@ use sealbook_core::{
     FlushDrop, LocalVault, Outbox, PendingWrite, DEVICE_LABEL_CONTENT_TYPE,
 };
 use sealbook_protocol::{
-    DEFAULT_ADDRESS_BOOK_ID, DEFAULT_ADDRESS_BOOK_NAME, DEFAULT_BOOKMARK_COLLECTION_ID,
+    SessionRef, DEFAULT_ADDRESS_BOOK_ID, DEFAULT_ADDRESS_BOOK_NAME, DEFAULT_BOOKMARK_COLLECTION_ID,
     DEFAULT_BOOKMARK_COLLECTION_NAME, DEFAULT_CALENDAR_COLOR, DEFAULT_CALENDAR_ID,
     DEFAULT_CALENDAR_NAME, DEFAULT_CHAT_COLLECTION_ID, DEFAULT_CHAT_COLLECTION_NAME,
     DEFAULT_DRIVE_FOLDER_ID, DEFAULT_DRIVE_FOLDER_NAME, DEFAULT_NOTEBOOK_ID, DEFAULT_NOTEBOOK_NAME,
     DEFAULT_TASK_LIST_ID, DEFAULT_TASK_LIST_NAME,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Notify};
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::attachment_sweep;
@@ -29,16 +31,27 @@ use crate::attachments::{AttachmentCache, AttachmentCommand, DEFAULT_BUDGET};
 use crate::edits::{now_rfc3339, Editor, NotebookEdit};
 use crate::model::{ChangeSet, VaultModel};
 use crate::net::{NetCommand, NetWorker};
+use crate::sessions;
 use crate::store::{
-    self, AccountEntry, Identity, Store, StoreError, DEVICE_RECORD, DRAFTS_RECORD, OUTBOX_RECORD,
-    PIN_RECORD, VAULT_RECORD,
+    self, AccountEntry, Identity, Store, StoreError, DEVICE_RECORD, DEVICE_SETTINGS_RECORD,
+    DRAFTS_RECORD, OUTBOX_RECORD, PIN_RECORD, VAULT_RECORD,
 };
-use crate::transfers::TransferCommand;
+use crate::transfers::{TransferCommand, IMPORT_RECORD, QUEUE_RECORD};
 use crate::trash;
+
 use crate::{
     AccountRequest, Command, EditContext, EventSink, KeyChange, KeyChanged, SyncStatus,
     VaultConfig, VaultError, VaultEvent,
 };
+
+/// Everything a new storage key has to carry over, besides the device record.
+const SEALED_RECORDS: [&str; 5] = [
+    VAULT_RECORD,
+    OUTBOX_RECORD,
+    DRAFTS_RECORD,
+    PIN_RECORD,
+    DEVICE_SETTINGS_RECORD,
+];
 
 /// The copies the NetWorker plans a round from.
 pub(crate) struct Input {
@@ -73,6 +86,12 @@ pub(crate) enum NetReport {
     },
     /// The device record changed (a new session token, a pinned roster).
     Device(Box<LocalState>),
+    /// A session is live at the server. It can arrive after a lock.
+    Session {
+        account_id: Uuid,
+        server: String,
+        session: SessionRef,
+    },
     Status(SyncStatus),
     /// The first sign-in of an unlock finished. `offline` is why it did not
     /// reach the server, for an unlock with nothing saved to open meanwhile.
@@ -128,6 +147,11 @@ struct Actor {
     attachments: mpsc::UnboundedSender<AttachmentCommand>,
     transfers: mpsc::UnboundedSender<TransferCommand>,
     session: Option<Session>,
+    /// Accounts signed out of since the vault started. A sign-in still under way
+    /// then leaves a session that has to be ended too.
+    signed_out: HashSet<Uuid>,
+    /// Tells [`sessions::run`] there are more sessions to end.
+    ended: Arc<Notify>,
 }
 
 /// Runs the StateActor and the NetWorker until a [`Command::Shutdown`].
@@ -144,12 +168,19 @@ pub(crate) async fn run(
     let (attachment_tx, attachment_rx) = mpsc::unbounded_channel::<AttachmentCommand>();
     let attachment_task = tokio::task::spawn_local(crate::attachments::run(attachment_rx));
     let (transfer_tx, transfer_rx) = mpsc::unbounded_channel::<TransferCommand>();
-    let unwiped = crate::transfers::wipe_opened(&config.data_root);
+    let unwiped = crate::transfers::clear_leftovers(&config.data_root);
     let transfer_task = tokio::task::spawn_local(crate::transfers::run(
         sink.clone(),
         own,
         transfer_rx,
         unwiped,
+    ));
+
+    let ended = Arc::new(Notify::new());
+    let ended_task = tokio::task::spawn_local(sessions::run(
+        config.data_root.clone(),
+        ended.clone(),
+        config.timing.pending_poll,
     ));
 
     let forward = {
@@ -170,6 +201,8 @@ pub(crate) async fn run(
         attachments: attachment_tx,
         transfers: transfer_tx,
         session: None,
+        signed_out: HashSet::new(),
+        ended,
     };
     while let Some(message) = inbox.recv().await {
         match message {
@@ -194,6 +227,7 @@ pub(crate) async fn run(
     forward.abort();
     attachment_task.abort();
     transfer_task.abort();
+    ended_task.abort();
 }
 
 impl Actor {
@@ -250,6 +284,7 @@ impl Actor {
                     return;
                 }
                 self.config.pinned_certificate.set(pinned.clone());
+                self.note_session(session, None);
                 let _ = self.attachments.send(AttachmentCommand::Trust {
                     pinned: pinned.clone(),
                 });
@@ -319,6 +354,12 @@ impl Actor {
             Command::TakeDrafts { reply } => {
                 let _ = reply.send(self.take_drafts());
             }
+            Command::SaveDeviceSettings { bytes, reply } => {
+                let _ = reply.send(self.save_device_settings(&bytes));
+            }
+            Command::EndSavedSessions { account_id, reply } => {
+                let _ = reply.send(self.end_saved_sessions(account_id));
+            }
             Command::Lock { reply } => {
                 self.lock();
                 let _ = reply.send(());
@@ -340,17 +381,25 @@ impl Actor {
         let root = self.config.data_root.clone();
         let entry = account.clone();
         let pass = password.clone();
+        let hardware = self.config.hardware.clone();
         // Stretching the password takes a moment: not on the runtime's thread.
         let opened = tokio::task::spawn_blocking(move || {
-            let (store, device) = Store::open(&root, &entry, &pass)?;
+            let (mut store, device) = Store::open(&root, &entry, &pass, hardware)?;
             let device: LocalState = serde_json::from_slice(&device)
                 .map_err(|_| StoreError::Corrupt(DEVICE_RECORD.to_string()))?;
             let vault = read_vault(&store)?;
             let outbox = read_outbox(&store)?;
-            Ok::<_, StoreError>((store, device, vault, outbox))
+            let unprotected = if store.can_protect() {
+                store
+                    .protect(&pass, &SEALED_RECORDS, &[QUEUE_RECORD, IMPORT_RECORD])
+                    .err()
+            } else {
+                None
+            };
+            Ok::<_, StoreError>((store, device, vault, outbox, unprotected))
         })
         .await;
-        let (store, device, vault, outbox) = match opened {
+        let (store, device, vault, outbox, unprotected) = match opened {
             Ok(Ok(opened)) => opened,
             Ok(Err(error)) => {
                 let _ = reply.send(Err(error.into()));
@@ -361,6 +410,11 @@ impl Actor {
                 return;
             }
         };
+        if let Some(error) = unprotected {
+            self.emit(VaultEvent::Notice(format!(
+                "Only your password protects the copy saved on this device. Tying it to the device failed and will be tried again at the next unlock: {error}"
+            )));
+        }
         if let Err(error) = self.apply_pin(&store) {
             let _ = reply.send(Err(error.into()));
             return;
@@ -412,10 +466,12 @@ impl Actor {
         let device_bytes = Zeroizing::new(serde_json::to_vec(&state).expect("state serialises"));
         let pass = password.clone();
         let accepted = self.config.pinned_certificate.accepted().flatten();
+        let hardware = self.config.hardware.clone();
         let created = tokio::task::spawn_blocking(move || {
-            let store = Store::create(&root, identity, &pass, &device_bytes)?;
-            // Also clears a pin left by an earlier sign-in to this account.
+            let store = Store::create(&root, identity, &pass, &device_bytes, hardware)?;
+            // These also clear a pin and settings left by an earlier sign-in to this account.
             save_pin(&store, accepted.as_ref())?;
+            store.remove(DEVICE_SETTINGS_RECORD)?;
             store::remember_account(
                 &root,
                 AccountEntry {
@@ -483,6 +539,21 @@ impl Actor {
         Ok(())
     }
 
+    fn read_device_settings(&self, store: &Store) -> Option<Vec<u8>> {
+        store.read(DEVICE_SETTINGS_RECORD).unwrap_or_else(|error| {
+            self.emit(VaultEvent::Notice(format!(
+                "The settings saved on this device could not be read: {error}"
+            )));
+            // Dropped, so that it cannot fail a password change later.
+            if let Err(error) = store.remove(DEVICE_SETTINGS_RECORD) {
+                self.emit(VaultEvent::Notice(format!(
+                    "The damaged settings could not be removed: {error}"
+                )));
+            }
+            None
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn begin(
         &mut self,
@@ -495,6 +566,9 @@ impl Actor {
         reply: Option<oneshot::Sender<Result<AccountEntry, VaultError>>>,
         wait_if_empty: bool,
     ) {
+        self.emit(VaultEvent::DeviceSettings(
+            self.read_device_settings(&store),
+        ));
         let model = Arc::new(VaultModel::rebuild(&vault, &outbox));
         let empty = vault.objects.is_empty() && outbox.writes.is_empty();
         let mut session = Session {
@@ -518,6 +592,8 @@ impl Actor {
             None => {}
         }
         self.tell_attachments(&session);
+        self.signed_out.remove(&session.account.account_id);
+        self.note_session(&session, session.device.session_ref());
         self.session = Some(session);
         self.snapshot(ChangeSet {
             changes: Vec::new(),
@@ -568,6 +644,41 @@ impl Actor {
         self.emit(VaultEvent::Locked);
     }
 
+    /// Keeps what a later sign-out needs to end `session`, with the certificate
+    /// now trusted for its server.
+    fn note_session(&self, open: &Session, session: Option<SessionRef>) {
+        let noted = sessions::record(
+            open.store.path(),
+            &open.account.server,
+            self.config.pinned_certificate.get(),
+            session,
+        );
+        self.warn_unnoted(noted);
+    }
+
+    fn warn_unnoted(&self, noted: Result<(), StoreError>) {
+        if let Err(error) = noted {
+            self.emit(VaultEvent::Notice(format!(
+                "Signing out of this device may not end this sign-in at the server, where it lasts up to a day: {error}"
+            )));
+        }
+    }
+
+    fn end_saved_sessions(&mut self, account_id: Uuid) -> Result<(), VaultError> {
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.account.account_id == account_id)
+        {
+            return Err(VaultError::AlreadyUnlocked);
+        }
+        self.signed_out.insert(account_id);
+        let root = &self.config.data_root;
+        sessions::end_all(root, &Store::account_dir(root, account_id))?;
+        self.ended.notify_one();
+        Ok(())
+    }
+
     /// Keeps `bytes`, sealed with the account's records, until the next unlock
     /// takes them. Empty bytes clear what was kept.
     fn save_drafts(&mut self, bytes: &[u8]) -> Result<(), VaultError> {
@@ -587,6 +698,12 @@ impl Actor {
         let kept = session.store.read(DRAFTS_RECORD).unwrap_or(None);
         session.store.remove(DRAFTS_RECORD)?;
         Ok(kept)
+    }
+
+    fn save_device_settings(&mut self, bytes: &[u8]) -> Result<(), VaultError> {
+        let session = self.session.as_ref().ok_or(VaultError::NotUnlocked)?;
+        session.store.write(DEVICE_SETTINGS_RECORD, bytes)?;
+        Ok(())
     }
 
     fn edit(&mut self, build: crate::EditFn) -> Result<ChangeSet, VaultError> {
@@ -692,6 +809,23 @@ impl Actor {
                     )));
                 }
             }
+            NetReport::Session {
+                account_id,
+                server,
+                session,
+            } => {
+                let root = &self.config.data_root;
+                let pinned = self.config.pinned_certificate.get();
+                let noted = if self.signed_out.contains(&account_id) {
+                    let ended = sessions::end_one(root, &server, pinned, session);
+                    self.ended.notify_one();
+                    ended
+                } else {
+                    let dir = Store::account_dir(root, account_id);
+                    sessions::record(&dir, &server, pinned, Some(session))
+                };
+                self.warn_unnoted(noted);
+            }
             NetReport::Status(status) => self.emit(VaultEvent::Sync(status)),
             NetReport::Connected { offline } => {
                 if let Some(session) = self.session.as_mut() {
@@ -753,14 +887,13 @@ impl Actor {
         let Some(session) = self.session.as_mut() else {
             return Err(StoreError::Corrupt("no open account".into()));
         };
-        let names = [VAULT_RECORD, OUTBOX_RECORD, DRAFTS_RECORD, PIN_RECORD];
         match username {
             Some(username) => {
-                session.store.rename(password, &username, &names)?;
+                session.store.rename(password, &username, &SEALED_RECORDS)?;
                 session.account.username = username;
                 store::remember_account(root, session.account.clone())?;
             }
-            None => session.store.rekey(password, &names)?,
+            None => session.store.rekey(password, &SEALED_RECORDS)?,
         }
         // The attachment cache is sealed under the key that just changed.
         if let Some(session) = self.session.as_ref() {

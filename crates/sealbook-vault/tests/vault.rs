@@ -115,6 +115,25 @@ impl Events {
                 _ => None,
             })
     }
+
+    /// The settings each session started with, checking that they came before
+    /// anything that session showed.
+    fn settings(&self) -> Vec<Option<Vec<u8>>> {
+        let mut started = false;
+        let mut found = Vec::new();
+        for event in self.0.lock().unwrap().iter() {
+            match event {
+                VaultEvent::DeviceSettings(bytes) => {
+                    started = true;
+                    found.push(bytes.clone());
+                }
+                VaultEvent::Snapshot { .. } => assert!(started),
+                VaultEvent::Locked => started = false,
+                _ => {}
+            }
+        }
+        found
+    }
 }
 
 async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
@@ -154,6 +173,7 @@ fn spawn_timed_vault(root: &Path, events: &Events, timing: Timing) -> VaultHandl
             pinned_certificate: sealbook_vault::ServerTrust::default(),
             device_kind: CoreDeviceKind::Unknown,
             device_platform: "test".into(),
+            hardware: None,
             timing,
         },
         events.sink(),
@@ -419,6 +439,7 @@ async fn an_offline_unlock_is_refused_when_nothing_is_saved() {
             identity,
             PASSWORD,
             &serde_json::to_vec(&state).unwrap(),
+            None,
         )
         .unwrap();
         drop(store);
@@ -664,6 +685,70 @@ async fn kept_drafts_survive_a_lock_and_come_back_once() {
     assert_eq!(device.handle.take_drafts().await.unwrap().unwrap(), None);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn device_settings_come_back_with_every_unlock() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "setty").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    let save = |bytes: &[u8]| device.handle.save_device_settings(bytes.to_vec());
+    let unlock = || {
+        device
+            .handle
+            .unlock(device.account.clone(), PASSWORD.into())
+    };
+
+    save(b"first").await.unwrap().unwrap();
+    device.handle.lock().await.unwrap();
+    assert!(matches!(
+        save(b"while locked").await.unwrap(),
+        Err(VaultError::NotUnlocked)
+    ));
+    unlock().await.unwrap().unwrap();
+    device.handle.lock().await.unwrap();
+    unlock().await.unwrap().unwrap();
+    let first = Some(b"first".to_vec());
+    assert_eq!(device.events.settings(), [None, first.clone(), first]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn damaged_device_settings_are_dropped_and_do_not_stop_an_unlock() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "dent").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    device
+        .handle
+        .save_device_settings(b"kept".to_vec())
+        .await
+        .unwrap()
+        .unwrap();
+    device.handle.lock().await.unwrap();
+    let record = device
+        .root
+        .path()
+        .join(device.account.account_id.to_string())
+        .join("g0")
+        .join(sealbook_vault::store::DEVICE_SETTINGS_RECORD);
+    let mut sealed = std::fs::read(&record).unwrap();
+    assert!(!sealed.windows(4).any(|part| part == b"kept"));
+    *sealed.last_mut().unwrap() ^= 1;
+    std::fs::write(&record, sealed).unwrap();
+
+    device
+        .handle
+        .unlock(device.account.clone(), PASSWORD.into())
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(device.events.settings().last(), Some(&None));
+    assert!(device
+        .events
+        .any(|event| matches!(event, VaultEvent::Notice(text) if text.contains("settings"))));
+    assert!(!record.exists());
+}
+
 fn gate(
     shown: std::sync::mpsc::Sender<String>,
 ) -> (
@@ -693,6 +778,7 @@ async fn a_new_phrase_is_shown_and_waits_for_the_verdict_before_anything_is_post
         .handle
         .key_change(sealbook_vault::KeyChange::Confirmed {
             revoke: Vec::new(),
+            password: Zeroizing::new(PASSWORD.into()),
             gate,
         });
     // The phrase arrives while the rotation waits, so it cannot have landed.
@@ -720,6 +806,7 @@ async fn declining_the_phrase_leaves_the_account_as_it_was() {
             .handle
             .key_change(sealbook_vault::KeyChange::Confirmed {
                 revoke: Vec::new(),
+                password: Zeroizing::new(PASSWORD.into()),
                 gate,
             });
         tokio::task::spawn_blocking(move || seen.recv_timeout(Duration::from_secs(30)))
@@ -748,6 +835,199 @@ async fn declining_the_phrase_leaves_the_account_as_it_was() {
         .unwrap();
     device.settled().await;
     assert_eq!(names(&*device.model().await), vec!["After"]);
+}
+
+/// Makes every session too old for what the server only takes from a recent login.
+async fn age_sessions(server: &Server) {
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", server.db.display()))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sessions SET created_at = created_at - 301")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_open_vault_revokes_a_device() {
+    let server = Server::start().await;
+    let (mut owner, state) = register(&server, "longrevoke").await;
+    let lost = pair(&server, &mut owner, "longrevoke").await;
+    let lost = lost.state.as_ref().unwrap().device_id;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    age_sessions(&server).await;
+
+    let (shown, _seen) = std::sync::mpsc::channel();
+    let (gate, verdict) = gate(shown);
+    verdict.send(true).unwrap();
+    device
+        .handle
+        .key_change(sealbook_vault::KeyChange::Confirmed {
+            revoke: vec![lost],
+            password: Zeroizing::new(PASSWORD.into()),
+            gate,
+        })
+        .await
+        .unwrap()
+        .expect("revoke");
+    let roster = device.handle.devices().await.unwrap().unwrap();
+    assert_eq!(roster.devices, vec![roster.current]);
+    device.handle.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn writing_the_phrase_down_may_outlast_the_recent_login() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "slowwriter").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+
+    let (shown, seen) = std::sync::mpsc::channel();
+    let (gate, verdict) = gate(shown);
+    let change = device
+        .handle
+        .key_change(sealbook_vault::KeyChange::Confirmed {
+            revoke: Vec::new(),
+            password: Zeroizing::new(PASSWORD.into()),
+            gate,
+        });
+    tokio::task::spawn_blocking(move || seen.recv_timeout(Duration::from_secs(30)))
+        .await
+        .unwrap()
+        .expect("the phrase is shown");
+    age_sessions(&server).await;
+    verdict.send(true).unwrap();
+    change
+        .await
+        .unwrap()
+        .expect("rotation after a slow verdict");
+    device.handle.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rate_limited_sign_in_does_not_waste_a_confirmed_phrase() {
+    let server = Server::start().await;
+    let (mut other, state) = register(&server, "limited").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+
+    let (shown, seen) = std::sync::mpsc::channel();
+    let (gate, verdict) = gate(shown);
+    let change = device
+        .handle
+        .key_change(sealbook_vault::KeyChange::Confirmed {
+            revoke: Vec::new(),
+            password: Zeroizing::new(PASSWORD.into()),
+            gate,
+        });
+    tokio::task::spawn_blocking(move || seen.recv_timeout(Duration::from_secs(30)))
+        .await
+        .unwrap()
+        .expect("the phrase is shown");
+    let mut limited = false;
+    for _ in 0..10 {
+        if let Err(error) = other.login(PASSWORD).await {
+            assert_eq!(error.http_status(), Some(429), "{error:?}");
+            limited = true;
+            break;
+        }
+    }
+    assert!(limited, "sign-ins run out");
+    verdict.send(true).unwrap();
+    change
+        .await
+        .unwrap()
+        .expect("the session from before the phrase is recent enough");
+    device.handle.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wrong_password_is_refused_before_a_new_phrase_is_shown() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "wrongrotate").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+
+    let (shown, seen) = std::sync::mpsc::channel();
+    let (gate, _verdict) = gate(shown);
+    let error = device
+        .handle
+        .key_change(sealbook_vault::KeyChange::Confirmed {
+            revoke: Vec::new(),
+            password: Zeroizing::new("not the password".into()),
+            gate,
+        })
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        matches!(&error, VaultError::Client(client) if client.is_wrong_password()),
+        "{error:?}"
+    );
+    assert!(seen.try_recv().is_err(), "no phrase was shown");
+    assert!(!device
+        .events
+        .any(|event| matches!(event, VaultEvent::SignInNeeded)));
+    device.handle.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_open_vault_finishes_an_owed_rotation_and_syncs_again() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "owedopen").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", server.db.display()))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE accounts SET rotation_owed = 'recovery'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    device
+        .handle
+        .reconnect(PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("sign in");
+    let events = device.events.clone();
+    eventually("the owed rotation to be reported", || {
+        events.any(|event| matches!(event, VaultEvent::RotationOwed { .. }))
+    })
+    .await;
+    age_sessions(&server).await;
+
+    let (shown, _seen) = std::sync::mpsc::channel();
+    let (gate, verdict) = gate(shown);
+    verdict.send(true).unwrap();
+    device
+        .handle
+        .key_change(sealbook_vault::KeyChange::Confirmed {
+            revoke: Vec::new(),
+            password: Zeroizing::new(PASSWORD.into()),
+            gate,
+        })
+        .await
+        .unwrap()
+        .expect("the owed rotation");
+
+    let id = new_id();
+    device
+        .handle
+        .edit(move |cx| Ok(vec![cx.editor.contact(&id, &contact("After"))?]))
+        .await
+        .unwrap()
+        .unwrap();
+    eventually("the edit to be sent", || {
+        events
+            .latest_snapshot()
+            .is_some_and(|(model, pending, _)| pending == 0 && names(&model) == ["After"])
+    })
+    .await;
+    device.handle.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -792,6 +1072,12 @@ async fn a_change_of_password_reseals_the_saved_data() {
         .unwrap();
     device
         .handle
+        .save_device_settings(b"settings".to_vec())
+        .await
+        .unwrap()
+        .unwrap();
+    device
+        .handle
         .key_change(sealbook_vault::KeyChange::ChangePassword {
             current: Zeroizing::new(PASSWORD.into()),
             new: Zeroizing::new("a different phrase entirely".into()),
@@ -819,6 +1105,7 @@ async fn a_change_of_password_reseals_the_saved_data() {
         vec!["Before"]
     );
     assert!(reopened.certificate_pinned().await.unwrap());
+    assert_eq!(events.settings(), [Some(b"settings".to_vec())]);
     reopened.shutdown();
 }
 
@@ -913,6 +1200,139 @@ async fn ending_a_session_offline_fails_without_holding_up_the_lock() {
         Err(VaultError::NotUnlocked)
     ));
     device.handle.shutdown();
+}
+
+async fn eventually_sessions(server: &Server, device_id: Uuid, expected: i64) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while sessions(server, device_id).await != expected {
+        assert!(Instant::now() < deadline, "expected {expected} sessions");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_while_locked_ends_every_session_of_the_device() {
+    let server = Server::start().await;
+    let (mut owner, state) = register(&server, "lender").await;
+    let other = pair(&server, &mut owner, "lender").await;
+    let other_id = other.state.as_ref().unwrap().device_id;
+    let device_id = state.device_id;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    device.handle.lock().await.unwrap();
+    device
+        .handle
+        .unlock(device.account.clone(), PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("unlock");
+    eventually_sessions(&server, device_id, 3).await;
+    assert!(matches!(
+        device
+            .handle
+            .end_saved_sessions(device.account.account_id)
+            .await
+            .unwrap(),
+        Err(VaultError::AlreadyUnlocked)
+    ));
+    device.handle.lock().await.unwrap();
+
+    device
+        .handle
+        .end_saved_sessions(device.account.account_id)
+        .await
+        .unwrap()
+        .expect("note the sessions to end");
+
+    eventually_sessions(&server, device_id, 0).await;
+    assert_eq!(sessions(&server, other_id).await, 1);
+    device.handle.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_offline_ends_the_sessions_once_the_server_is_back() {
+    let mut server = Server::start().await;
+    let (_owner, state) = register(&server, "traveller").await;
+    let device_id = state.device_id;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    device.handle.lock().await.unwrap();
+    server.stop();
+    assert_eq!(sessions(&server, device_id).await, 2);
+
+    device
+        .handle
+        .end_saved_sessions(device.account.account_id)
+        .await
+        .unwrap()
+        .expect("note the sessions to end");
+    std::fs::remove_dir_all(sealbook_vault::store::Store::account_dir(
+        device.root.path(),
+        device.account.account_id,
+    ))
+    .unwrap();
+    // Long enough for the first try to have failed.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(sessions(&server, device_id).await, 2);
+
+    server.restart().await;
+    eventually_sessions(&server, device_id, 0).await;
+    let list = device.root.path().join("ended-sessions.json");
+    eventually("the list to be cleared", || !list.exists()).await;
+    device.handle.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_overtaken_by_signing_out_is_ended_too() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "hasty").await;
+    let device_id = state.device_id;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    device.handle.lock().await.unwrap();
+
+    // Opens on what is saved, with its sign-in still on the way to the server.
+    device
+        .handle
+        .unlock(device.account.clone(), PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("unlock");
+    device.handle.lock().await.unwrap();
+    device
+        .handle
+        .end_saved_sessions(device.account.account_id)
+        .await
+        .unwrap()
+        .expect("note the sessions to end");
+
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    eventually_sessions(&server, device_id, 0).await;
+    device.handle.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_still_to_end_are_ended_after_a_restart() {
+    let mut server = Server::start().await;
+    let (_owner, state) = register(&server, "quitter").await;
+    let device_id = state.device_id;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    device.handle.lock().await.unwrap();
+    server.stop();
+    device
+        .handle
+        .end_saved_sessions(device.account.account_id)
+        .await
+        .unwrap()
+        .expect("note the sessions to end");
+    device.handle.shutdown();
+
+    server.restart().await;
+    assert_eq!(sessions(&server, device_id).await, 2);
+    let reopened = spawn_vault(device.root.path(), &Events::default());
+    eventually_sessions(&server, device_id, 0).await;
+    reopened.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1460,6 +1880,38 @@ async fn the_vault_adds_a_device() {
     device.handle.shutdown();
 }
 
+/// What a window does with the password it asks for before approving.
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_in_again_lets_a_long_open_vault_add_a_device() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "longopen").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    age_sessions(&server).await;
+
+    let (mut joiner, pairing) = ask_to_join(&server, "longopen").await;
+    let pair_id = answer(&device, &mut joiner, &pairing).await;
+    let refused = device.handle.pair_approve(pair_id).await.unwrap();
+    assert!(
+        matches!(&refused, Err(VaultError::Client(error)) if error.http_status() == Some(401)),
+        "{refused:?}"
+    );
+    device
+        .handle
+        .reconnect(PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("sign in again");
+    device
+        .handle
+        .pair_approve(pair_id)
+        .await
+        .unwrap()
+        .expect("approve");
+    assert_eq!(join_step(&mut joiner, &pairing).await, PairJoinPoll::Ready);
+    device.handle.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_mistyped_pairing_code_is_refused_and_a_fresh_one_works() {
     let server = Server::start().await;
@@ -1656,6 +2108,7 @@ async fn a_changed_certificate_stops_sync_until_it_is_trusted_then_the_session_c
             pinned_certificate: trust.clone(),
             device_kind: CoreDeviceKind::Unknown,
             device_platform: "test".into(),
+            hardware: None,
             timing: quick(),
         },
         events.sink(),
@@ -2132,6 +2585,15 @@ async fn an_opened_copy_is_private_and_gone_after_a_lock() {
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&opened), 0o600);
         assert_eq!(mode(opened.parent().unwrap()), 0o700);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let marked = std::process::Command::new("/usr/bin/xattr")
+            .args(["-p", "com.apple.metadata:com_apple_backup_excludeItem"])
+            .arg(account_dir.join("open"))
+            .status()
+            .unwrap();
+        assert!(marked.success(), "the open folder goes into backups");
     }
     device.handle.lock().await.unwrap();
     // The worker wipes on its own thread: wait for it.
@@ -2748,6 +3210,16 @@ async fn an_imported_chat_syncs_reads_and_takes_only_new_messages_later() {
         std::fs::read(folder.join("media/IMG-1.jpg")).unwrap(),
         picture
     );
+    assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 1);
+    #[cfg(target_os = "macos")]
+    for path in ["", "messages.csv", "media/IMG-1.jpg"] {
+        let mark = std::process::Command::new("/usr/bin/xattr")
+            .args(["-p", "com.apple.quarantine"])
+            .arg(folder.join(path))
+            .output()
+            .unwrap();
+        assert!(mark.status.success(), "{path:?} is not marked");
+    }
 
     // The plaintext of a message is nowhere in either device's files.
     for device in [&a, &b] {
@@ -2987,18 +3459,49 @@ async fn a_lock_stops_a_chat_export_and_takes_back_what_it_wrote() {
     let exported = device
         .handle
         .chat_export(chat.id, out.path().into(), ExportFormat::Text);
-    let folder = out.path().join("Anna");
+    let written = || std::fs::read_dir(out.path()).unwrap().flatten();
     eventually("the first file to be under way", || {
-        folder.join("media").exists()
+        written().any(|entry| entry.path().join("media").exists())
     })
     .await;
+    assert!(
+        !out.path().join("Anna").exists(),
+        "named before it was whole"
+    );
     device.handle.lock().await.unwrap();
 
     assert!(
         !matches!(exported.await, Ok(Ok(_))),
         "the export finished after the lock"
     );
-    eventually("the part-written export to go", || !folder.exists()).await;
+    eventually("the part-written export to go", || {
+        written().next().is_none()
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_export_cut_off_by_a_crash_is_removed_at_the_next_start() {
+    let server = Server::start().await;
+    let (_owner, state) = register(&server, "chatexportcrash").await;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    device.handle.shutdown();
+
+    // What a crash leaves: the folder, and the note of it.
+    let out = tempfile::tempdir().unwrap();
+    let folder = out.path().join(format!(".{}.part", Uuid::new_v4()));
+    std::fs::create_dir_all(folder.join("media")).unwrap();
+    std::fs::write(folder.join("media/a.jpg"), b"half").unwrap();
+    let account =
+        sealbook_vault::store::Store::account_dir(device.root.path(), device.account.account_id);
+    let notes = serde_json::to_vec(&[&folder]).unwrap();
+    std::fs::write(account.join("unfinished.json"), notes).unwrap();
+
+    // Without a password: the person may never unlock it again.
+    let reopened = spawn_vault(device.root.path(), &Events::default());
+    eventually("the export to go", || !folder.exists()).await;
+    reopened.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -23,6 +23,7 @@ use keyring::Entry;
 use rand::RngCore;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::CertificateDer;
+use sealbook_client::memory::WipeOnFree;
 use sealbook_client::{
     account_export_parse, account_export_write, alert_label, calendar_parse, contact_parse,
     contact_write, event_parse, ics_parse, ics_write, note_parse, note_write, notes_import,
@@ -38,6 +39,9 @@ use sealbook_client::{
 use sha2::{Digest, Sha256};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use uuid::Uuid;
+
+#[global_allocator]
+static ALLOCATOR: WipeOnFree = WipeOnFree(std::alloc::System);
 
 const STATE_VERSION: u8 = 1;
 const STATE_KEY_SERVICE: &str = "sealbook-cli";
@@ -950,7 +954,7 @@ async fn main() -> Result<()> {
             // one is the rotation the user asked for.
             sign_in_quietly(&mut client, &password).await?;
             let new_phrase = client
-                .rotate_confirmed(&[], &mut confirm_phrase)
+                .rotate_confirmed(&[], Some(&password), &mut confirm_phrase)
                 .await
                 .context("phrase")?;
             save_state(&cli.state, client.state.as_ref().unwrap())?;
@@ -1701,7 +1705,7 @@ async fn main() -> Result<()> {
                          one will be issued."
                     );
                     let phrase = client
-                        .revoke_devices(&device_ids, &mut confirm_phrase)
+                        .revoke_devices(&device_ids, Some(&password), &mut confirm_phrase)
                         .await?;
                     save_state(&cli.state, client.state.as_ref().unwrap())?;
                     println!("\ndevice {name} revoked and the vault key rotated");

@@ -1,7 +1,6 @@
-/target
+# Session
 **/*.rs.bk
 .idea/
-.vscode/
 *.db
 *.db-*
 *.db.*
@@ -10,13 +9,18 @@
 /data
 .sealbook-state.json
 .env
-.DS_Store
 cert.pem
 key.pem
 /tls
 /secrets/
+
+# Development
+.DS_Store
+.vscode/
+/docs/
+/target/
+
 # Created beside the database when the server runs from a checkout.
 /blobs/
 /keys/
 /snapshot/
-/todo/

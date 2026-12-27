@@ -29,7 +29,7 @@ use crate::{
 pub(crate) const MAX_LOST_RACES: u32 = 8;
 
 /// How long ending a session may take. The next sign-in waits behind it.
-const END_SESSION_LIMIT: Duration = Duration::from_secs(5);
+pub(crate) const END_SESSION_LIMIT: Duration = Duration::from_secs(5);
 
 pub(crate) enum NetCommand {
     Connect {
@@ -212,6 +212,20 @@ impl NetWorker {
         if print != self.last_print {
             self.last_print = print;
             self.report(NetReport::Device(Box::new(state.clone())));
+            self.note_session();
+        }
+    }
+
+    fn note_session(&self) {
+        let Some(state) = self.client.as_ref().and_then(|c| c.state.as_ref()) else {
+            return;
+        };
+        if let Some(session) = state.session_ref() {
+            self.report(NetReport::Session {
+                account_id: state.account_id,
+                server: state.server.clone(),
+                session,
+            });
         }
     }
 
@@ -272,6 +286,9 @@ impl NetWorker {
                 let upgrade = matches!(error, ClientError::UpgradeRotationPending);
                 self.rotation_owed = true;
                 self.ready = false;
+                // The device is not saved until the rotation is done, but its
+                // session is already live.
+                self.note_session();
                 self.report(NetReport::RotationOwed { upgrade });
                 if first {
                     self.report(NetReport::Connected { offline: None });
@@ -523,6 +540,8 @@ impl NetWorker {
         }
         self.report(NetReport::Block(true));
         let outcome = self.key_change_blocked(change).await;
+        // A change that failed may still have signed in again.
+        self.save_device_if_changed();
         self.report(NetReport::Block(false));
         outcome
     }
@@ -793,7 +812,31 @@ impl NetWorker {
         Ok(())
     }
 
+    /// Signs in for a rotation. A failure leaves the session as it was: unlike
+    /// [`Self::reconnect`], nothing is wrong with it if the password is.
+    async fn sign_in_to_rotate(&mut self, password: &str) -> Result<(), VaultError> {
+        let client = self.client.as_mut().ok_or(VaultError::NotUnlocked)?;
+        let outcome = client.login(password).await;
+        match outcome {
+            Ok(())
+            | Err(ClientError::RecoveryRotationPending | ClientError::UpgradeRotationPending) => {
+                self.sign_in_reported = false;
+                self.after_sign_in(outcome, false);
+                Ok(())
+            }
+            Err(error) if error.is_untrusted_certificate() => {
+                self.halt_untrusted();
+                Err(error.into())
+            }
+            Err(error) if error.http_status() == Some(0) => Err(VaultError::NotSynced),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     async fn key_change_blocked(&mut self, change: KeyChange) -> Result<KeyChanged, VaultError> {
+        if let KeyChange::Confirmed { password, .. } = &change {
+            self.sign_in_to_rotate(password).await?;
+        }
         self.flush().await?;
         self.ready = false;
         let client = self.client.as_mut().ok_or(VaultError::NotUnlocked)?;
@@ -809,12 +852,16 @@ impl NetWorker {
                 revoke.dedup();
                 done.recovery_phrase = Some(client.rotate(&revoke).await?);
             }
-            KeyChange::Confirmed { mut revoke, gate } => {
+            KeyChange::Confirmed {
+                mut revoke,
+                password,
+                gate,
+            } => {
                 revoke.sort_unstable();
                 revoke.dedup();
                 let PhraseGate { show, verdict } = gate;
                 let rotated = client
-                    .rotate_gated(&revoke, async |phrase: &str| {
+                    .rotate_gated(&revoke, Some(&password), async |phrase: &str| {
                         show(Zeroizing::new(phrase.to_string()));
                         match verdict.await {
                             Ok(true) => Ok(()),
@@ -853,6 +900,10 @@ impl NetWorker {
             }
         }
         self.ready = true;
+        if done.recovery_phrase.is_some() {
+            // Any rotation settles one that was owed.
+            self.rotation_owed = false;
+        }
         self.save_device_if_changed();
         if let Some(password) = new_password {
             let (reply, receiver) = oneshot::channel();

@@ -1,4 +1,4 @@
-//! The way out for attachment chunks.
+//! The way out for large replies: attachment chunks and vault reads.
 //!
 //! A reply stays in memory until the caller reads it, and a time limit on the
 //! handler ends when the reply starts. So each one holds a slot until it has
@@ -10,18 +10,24 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes, HttpBody};
+use axum::http::{header, StatusCode};
+use axum::response::Response;
+use axum::Json;
 use http_body::{Frame, SizeHint};
+use sealbook_protocol::ErrorBody;
+use serde::Serialize;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::AbortHandle;
 
+use crate::err;
 use crate::large_body::{transfer_time, AccountSlots, BODY_GRACE};
 
-/// Chunks the whole server holds for download, which bounds their memory.
+/// Replies the whole server holds in one pool, which bounds their memory.
 const SLOTS: usize = 16;
 const SLOTS_PER_ACCOUNT: usize = 4;
 
-/// The most of a chunk the connection takes at once. It is copied, so that
-/// what a connection still buffers does not keep the whole chunk alive.
+/// The most of a reply the connection takes at once. It is copied, so that
+/// what a connection still buffers does not keep the whole reply alive.
 const PIECE: usize = 64 * 1024;
 
 pub(crate) struct Downloads {
@@ -37,7 +43,8 @@ impl Downloads {
         }
     }
 
-    /// Waits for room to hold one more chunk. Taken before the chunk is read.
+    /// Waits for room to hold one more reply. Taken before the reply is read
+    /// from storage.
     pub(crate) async fn slot(&self, account_id: &str) -> Option<Slot> {
         // The account's own first, so that it waits behind itself.
         let account = self.accounts.get(account_id).acquire_owned().await.ok()?;
@@ -59,6 +66,19 @@ pub(crate) struct Slot {
 pub(crate) fn body(chunk: Vec<u8>, slot: Slot) -> Body {
     let time_limit = BODY_GRACE + transfer_time(chunk.len());
     Body::new(Chunk::new(chunk.into(), slot, time_limit))
+}
+
+/// A JSON reply held the same way.
+pub(crate) fn json<T: Serialize>(
+    value: T,
+    slot: Slot,
+) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
+    let encoded = serde_json::to_vec(&value)
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "response"))?;
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(body(encoded, slot))
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "response"))
 }
 
 struct Held {

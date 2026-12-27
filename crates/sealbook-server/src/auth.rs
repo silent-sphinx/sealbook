@@ -16,9 +16,8 @@ use sealbook_crypto::opaque::{
     server_login_finish, server_login_start, server_register_finish, server_register_start,
 };
 use sealbook_crypto::{
-    ct_eq, enrollment_transcript, generate_login_challenge, hybrid_session_key,
-    login_start_transcript, login_transcript, seal_login_challenge, validate_device_hpke_public,
-    verify, DeviceHpkePublic, DeviceSigningPublic, DualSignature,
+    ct_eq, generate_login_challenge, hybrid_session_key, login_start_transcript, login_transcript,
+    seal_login_challenge, verify, DeviceHpkePublic, DeviceSigningPublic, DualSignature,
 };
 use sealbook_protocol::{
     valid_username, ErrorBody, KeyWrapBody, LoginChallengeRequest, LoginChallengeResponse,
@@ -27,6 +26,7 @@ use sealbook_protocol::{
 };
 
 use crate::manifest;
+use crate::pairing::verify_enroll;
 use crate::roster;
 use crate::validate::{validate_phrase_recovery, validate_wraps};
 use crate::*;
@@ -104,24 +104,7 @@ pub(crate) async fn register_finish(
     }
     let record = server_register_finish(&body.upload)
         .map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
-    let enroll = enrollment_transcript(
-        body.device.device_id,
-        &body.device.mldsa_pk,
-        &body.device.ed25519_pk,
-        &body.device.xwing_hpke_pk,
-    );
-    let public = DeviceSigningPublic {
-        mldsa_pk: body.device.mldsa_pk.clone(),
-        ed25519_pk: body.device.ed25519_pk.clone(),
-    };
-    validate_device_hpke_public(&DeviceHpkePublic(body.device.xwing_hpke_pk.clone()))
-        .map_err(|_| err(StatusCode::BAD_REQUEST, "xwing public key"))?;
-    let sig = DualSignature {
-        mldsa: body.enrollment_signature.mldsa.clone(),
-        ed25519: body.enrollment_signature.ed25519.clone(),
-    };
-    verify(&public, &enroll, &sig)
-        .map_err(|_| err(StatusCode::BAD_REQUEST, "enrollment signature"))?;
+    verify_enroll(&body.device, &body.enrollment_signature)?;
     validate_phrase_recovery(&body.phrase_recovery)?;
     validate_wraps(
         &body.device.device_id.to_string(),
@@ -386,7 +369,11 @@ pub(crate) async fn login_start(
     };
     verify(&public, &transcript, &signature)
         .map_err(|_| err(StatusCode::UNAUTHORIZED, "invalid credentials"))?;
-    if !state.limiter.allow_proven_login(&body.username).await {
+    if !state
+        .limiter
+        .allow_proven_login(&body.username, body.device_id)
+        .await
+    {
         return Err(err(StatusCode::TOO_MANY_REQUESTS, "rate limited"));
     }
 
@@ -415,6 +402,7 @@ pub(crate) async fn login_start(
         login_id,
         PendingLogin {
             state: login_state,
+            opaque_record: record,
             created: Instant::now(),
             username: body.username,
             device_id: body.device_id,
@@ -518,17 +506,26 @@ pub(crate) async fn login_finish(
     challenge.zeroize();
     let token_hash = Sha256::digest(token.as_bytes()).to_vec();
     let expires = now() + 86400;
-    sqlx::query(
-        "INSERT INTO sessions (token_hash, account_id, device_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
+    // One statement, so a password change, recovery or revocation either lands
+    // first and is seen here, or lands after and deletes this session.
+    let inserted = sqlx::query(
+        "INSERT INTO sessions (token_hash, account_id, device_id, expires_at, created_at)
+         SELECT ?, a.id, d.id, ?, ?
+         FROM accounts a JOIN devices d ON d.account_id = a.id
+         WHERE a.id = ? AND a.opaque_record = ? AND d.id = ? AND d.revoked_at IS NULL",
     )
     .bind(&token_hash)
-    .bind(&account_id)
-    .bind(&device_id)
     .bind(expires)
     .bind(now())
+    .bind(&account_id)
+    .bind(&pending.opaque_record)
+    .bind(&device_id)
     .execute(&state.db)
     .await
     .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    if inserted.rows_affected() == 0 {
+        return Err(err(StatusCode::UNAUTHORIZED, "invalid credentials"));
+    }
 
     let rotation_owed = crate::recovery::rotation_owed(&state.db, &account_id).await?;
 

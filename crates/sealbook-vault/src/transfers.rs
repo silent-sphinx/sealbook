@@ -49,7 +49,9 @@ use crate::chats::read::{self, Reader, Transcripts};
 use crate::chats::{ChatCommand, Thumbnailer};
 use crate::drive_names::keep_apart;
 use crate::model::VaultModel;
-use crate::store::{create_private_dir, write_private, BlobSealer};
+use crate::quarantine;
+use crate::store::{create_private_dir, exclude_from_backups, write_private, BlobSealer};
+use crate::unfinished::{self, Unfinished};
 use crate::{Command, EventSink, VaultError, VaultEvent};
 
 /// The default budget for downloaded chunks kept on this device.
@@ -60,8 +62,8 @@ pub const CACHE_BUDGET: u64 = 1024 * 1024 * 1024;
 /// only one of those runs at a time.
 const UPLOADS_AT_ONCE: usize = 3;
 
-const QUEUE_RECORD: &str = "transfers.sbx";
-const IMPORT_RECORD: &str = "chat-imports.sbx";
+pub(crate) const QUEUE_RECORD: &str = "transfers.sbx";
+pub(crate) const IMPORT_RECORD: &str = "chat-imports.sbx";
 const OPEN_DIR: &str = "open";
 const CACHE_DIR: &str = "drive-cache";
 /// How often a decrypted copy that would not go is tried again.
@@ -270,8 +272,29 @@ struct Live {
 
 struct Job {
     info: TransferInfo,
+    /// Set from the start until the result is handled, which is a little after
+    /// the task itself ends.
     abort: Option<AbortHandle>,
     last_emit: Instant,
+}
+
+/// Reports a transfer that panicked, which would otherwise hold its place for
+/// good. A cancelled one is not reported: after a lock and unlock its id can
+/// belong to a transfer that has started again.
+struct ReportPanic {
+    id: Uuid,
+    internal: mpsc::UnboundedSender<Internal>,
+}
+
+impl Drop for ReportPanic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = self.internal.send(Internal::Finished {
+                id: self.id,
+                result: Err(VaultError::File("the transfer stopped unexpectedly".into())),
+            });
+        }
+    }
 }
 
 struct DownloadWork {
@@ -306,20 +329,7 @@ pub(crate) async fn run(
     unwiped: Vec<PathBuf>,
 ) {
     let (internal, mut inbox) = mpsc::unbounded_channel();
-    let mut worker = Worker {
-        sink,
-        vault,
-        internal,
-        live: None,
-        uploads: VecDeque::new(),
-        jobs: Vec::new(),
-        tasks: Vec::new(),
-        unwiped,
-        queued_downloads: VecDeque::new(),
-        imports: VecDeque::new(),
-        transcripts: Transcripts::default(),
-        thumbnailer: None,
-    };
+    let mut worker = Worker::new(sink, vault, internal, unwiped);
     let mut next_wipe = tokio::time::Instant::now() + WIPE_EVERY;
     loop {
         tokio::select! {
@@ -338,6 +348,28 @@ pub(crate) async fn run(
 }
 
 impl Worker {
+    fn new(
+        sink: EventSink,
+        vault: mpsc::WeakUnboundedSender<Command>,
+        internal: mpsc::UnboundedSender<Internal>,
+        unwiped: Vec<PathBuf>,
+    ) -> Self {
+        Self {
+            sink,
+            vault,
+            internal,
+            live: None,
+            uploads: VecDeque::new(),
+            jobs: Vec::new(),
+            tasks: Vec::new(),
+            unwiped,
+            queued_downloads: VecDeque::new(),
+            imports: VecDeque::new(),
+            transcripts: Transcripts::default(),
+            thumbnailer: None,
+        }
+    }
+
     fn emit(&self, info: &TransferInfo) {
         (self.sink)(VaultEvent::Transfer(info.clone()));
     }
@@ -476,6 +508,21 @@ impl Worker {
             .push(tokio::task::spawn_local(work).abort_handle());
     }
 
+    /// Runs a transfer and reports how it ended.
+    fn spawn_transfer(
+        &self,
+        id: Uuid,
+        work: impl Future<Output = Result<TransferState, VaultError>> + 'static,
+    ) -> AbortHandle {
+        let internal = self.internal.clone();
+        tokio::task::spawn_local(async move {
+            let report = ReportPanic { id, internal };
+            let result = work.await;
+            let _ = report.internal.send(Internal::Finished { id, result });
+        })
+        .abort_handle()
+    }
+
     fn reader(&self) -> Option<Reader> {
         let live = self.live.as_ref()?;
         Some(Reader {
@@ -536,10 +583,16 @@ impl Worker {
                 format,
                 reply,
             } => {
+                let Some(account_dir) = self.live.as_ref().map(|live| live.account_dir.clone())
+                else {
+                    let _ = reply.send(Err(VaultError::NotUnlocked));
+                    return;
+                };
                 self.spawn(async move {
                     let result = async {
                         let model = current_model(&vault).await?;
-                        read::export(&reader, &model, &conversation, &dir, format).await
+                        read::export(&reader, &model, &conversation, &dir, &account_dir, format)
+                            .await
                     }
                     .await;
                     let _ = reply.send(result);
@@ -588,14 +641,10 @@ impl Worker {
             reader,
             thumbnailer: self.thumbnailer.clone(),
         };
-        let internal = self.internal.clone();
         let id = record.id;
-        let task = tokio::task::spawn_local(async move {
-            let result = import::run(context, record).await;
-            let _ = internal.send(Internal::Finished { id, result });
-        });
+        let abort = self.spawn_transfer(id, import::run(context, record));
         if let Some(job) = self.jobs.iter_mut().find(|job| job.info.id == id) {
-            job.abort = Some(task.abort_handle());
+            job.abort = Some(abort);
             job.info.state = TransferState::Running;
             let info = job.info.clone();
             self.emit(&info);
@@ -711,10 +760,9 @@ impl Worker {
     }
 
     fn running(&self, direction: Direction) -> bool {
-        self.jobs.iter().any(|job| {
-            job.info.direction == direction
-                && job.abort.as_ref().is_some_and(|abort| !abort.is_finished())
-        })
+        self.jobs
+            .iter()
+            .any(|job| job.info.direction == direction && job.abort.is_some())
     }
 
     /// The first waiting upload that can run beside those running now.
@@ -722,7 +770,7 @@ impl Worker {
         let running: Vec<&UploadRecord> = self
             .jobs
             .iter()
-            .filter(|job| job.abort.as_ref().is_some_and(|abort| !abort.is_finished()))
+            .filter(|job| job.abort.is_some())
             .filter_map(|job| self.uploads.iter().find(|record| record.id == job.info.id))
             .collect();
         if running.len() >= UPLOADS_AT_ONCE {
@@ -784,12 +832,11 @@ impl Worker {
         let Some(live) = &self.live else { return };
         let (state, pinned) = (live.state.clone(), live.pinned.clone());
         let (vault, internal, id) = (self.vault.clone(), self.internal.clone(), record.id);
-        let handle = tokio::task::spawn_local(async move {
-            let result = upload(state, pinned, record, &vault, &internal).await;
-            let _ = internal.send(Internal::Finished { id, result });
+        let abort = self.spawn_transfer(id, async move {
+            upload(state, pinned, record, &vault, &internal).await
         });
         if let Some(job) = self.jobs.iter_mut().find(|job| job.info.id == id) {
-            job.abort = Some(handle.abort_handle());
+            job.abort = Some(abort);
             job.info.state = TransferState::Running;
             let info = job.info.clone();
             self.emit(&info);
@@ -803,7 +850,7 @@ impl Worker {
         };
         let (state, pinned) = (live.state.clone(), live.pinned.clone());
         let cache = chunk_cache(live);
-        let open_dir = live.account_dir.join(OPEN_DIR);
+        let account_dir = live.account_dir.clone();
         let internal = self.internal.clone();
         let DownloadWork {
             reference,
@@ -811,12 +858,20 @@ impl Worker {
             target,
             reply,
         } = work;
-        let handle = tokio::task::spawn_local(async move {
+        let abort = self.spawn_transfer(id, async move {
             let result = download(
-                state, pinned, cache, open_dir, id, &reference, &name, target, &internal,
+                state,
+                pinned,
+                cache,
+                account_dir,
+                id,
+                &reference,
+                &name,
+                target,
+                &internal,
             )
             .await;
-            let outcome = match result {
+            match result {
                 Ok(path) => {
                     let _ = reply.send(Ok(path));
                     Ok(TransferState::Done)
@@ -826,14 +881,10 @@ impl Worker {
                     let _ = reply.send(Err(error));
                     Err(VaultError::File(message))
                 }
-            };
-            let _ = internal.send(Internal::Finished {
-                id,
-                result: outcome,
-            });
+            }
         });
         if let Some(job) = self.jobs.iter_mut().find(|job| job.info.id == id) {
-            job.abort = Some(handle.abort_handle());
+            job.abort = Some(abort);
             job.info.state = TransferState::Running;
             let info = job.info.clone();
             self.emit(&info);
@@ -1084,9 +1135,10 @@ fn chunk_cache(live: &Live) -> ChunkCache {
     }
 }
 
-/// Wipes the decrypted copies of every account under `root`, which a run that
-/// crashed could not. Answers with what would not go.
-pub(crate) fn wipe_opened(root: &Path) -> Vec<PathBuf> {
+/// Clears up what a run that crashed could not, for every account under `root`:
+/// the decrypted copies, and what it was still writing elsewhere. Answers with the
+/// copies that would not go.
+pub(crate) fn clear_leftovers(root: &Path) -> Vec<PathBuf> {
     let mut left = Vec::new();
     let Ok(entries) = fs::read_dir(root) else {
         return left;
@@ -1098,6 +1150,7 @@ pub(crate) fn wipe_opened(root: &Path) -> Vec<PathBuf> {
             .is_some_and(|name| Uuid::parse_str(name).is_ok());
         if is_account && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             left.extend(wipe(&entry.path().join(OPEN_DIR)));
+            unfinished::clear(&entry.path());
         }
     }
     left
@@ -1583,42 +1636,66 @@ async fn preview(
     Ok(bytes)
 }
 
-/// A file or folder being written, removed unless it is finished. A lock drops
-/// the work where it stands, so this cannot wait for an error.
-pub(crate) struct Unfinished(Option<PathBuf>);
-
-impl Unfinished {
-    pub(crate) fn new(path: &Path) -> Self {
-        Self(Some(path.to_path_buf()))
-    }
-
-    pub(crate) fn finish(mut self) {
-        self.0 = None;
-    }
+/// Where a file's bytes are written, and how.
+pub(crate) struct Writing<'a> {
+    pub path: &'a Path,
+    pub modified_at: Option<&'a str>,
+    /// Closed to other users.
+    pub private: bool,
 }
 
-impl Drop for Unfinished {
-    fn drop(&mut self) {
-        match &self.0 {
-            Some(path) if path.is_dir() => drop(fs::remove_dir_all(path)),
-            Some(path) => drop(fs::remove_file(path)),
-            None => {}
-        }
+/// Fetches a file a chunk at a time, calling `progress` with how many are done,
+/// and checks it against its hash. A failure leaves what it had written.
+pub(crate) async fn write_file(
+    client: &SealbookClient,
+    cache: &ChunkCache,
+    reference: &UploadedAttachment,
+    writing: Writing<'_>,
+    progress: impl Fn(u32),
+) -> Result<(), VaultError> {
+    let io = |error: io::Error| VaultError::File(error.to_string());
+    let mut file = if writing.private {
+        crate::store::create_private_file(writing.path)
+    } else {
+        fs::File::create(writing.path)
     }
+    .map_err(io)?;
+    // Before there is anything in it, so that not even part of one goes unmarked.
+    quarantine(writing.path);
+    let mut digests = Vec::with_capacity(reference.chunk_count as usize);
+    let mut decrypted = 0u64;
+    for index in 0..reference.chunk_count {
+        let plaintext = chunk(client, cache, reference, index).await?;
+        digests.push(sealbook_core::attachment_chunk_digest(&plaintext));
+        decrypted += plaintext.len() as u64;
+        file.write_all(file_part(reference, index, &plaintext))
+            .map_err(io)?;
+        progress(index + 1);
+    }
+    verify_download(reference, &digests, decrypted)?;
+    if let Some(at) = writing
+        .modified_at
+        .and_then(|stamp| stamp.parse::<jiff::Timestamp>().ok())
+    {
+        // Not every disk takes every date, and the file is whole without it.
+        let _ = file.set_modified(at.into());
+    }
+    file.sync_all().map_err(io)
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn download(
+async fn download(
     state: LocalState,
     pinned: Option<rustls_pki_types::CertificateDer<'static>>,
     cache: ChunkCache,
-    open_dir: PathBuf,
+    account_dir: PathBuf,
     id: Uuid,
     reference: &UploadedAttachment,
     name: &str,
     target: DownloadTarget,
     internal: &mpsc::UnboundedSender<Internal>,
 ) -> Result<PathBuf, VaultError> {
+    let open_dir = account_dir.join(OPEN_DIR);
     let (dir, modified_at, private) = match target {
         DownloadTarget::Export { dir, modified_at } => (dir, modified_at, false),
         DownloadTarget::Open => (open_dir.join(Uuid::new_v4().to_string()), None, true),
@@ -1626,44 +1703,30 @@ pub(crate) async fn download(
     let io = |error: io::Error| VaultError::File(error.to_string());
     if private {
         create_private_dir(&open_dir).map_err(io)?;
+        // Before the copy is written. The file still opens on a volume that
+        // cannot hold the mark.
+        let _ = exclude_from_backups(&open_dir);
         create_private_dir(&dir).map_err(io)?;
     } else {
         fs::create_dir_all(&dir).map_err(io)?;
     }
     let client = reading_client(state, pinned)?;
-    let partial = dir.join(format!(".{}.part", Uuid::new_v4()));
-    let unfinished = Unfinished::new(&partial);
-    {
-        let mut file = if private {
-            crate::store::create_private_file(&partial)
-        } else {
-            fs::File::create(&partial)
-        }
-        .map_err(io)?;
-        let mut digests = Vec::with_capacity(reference.chunk_count as usize);
-        let mut decrypted = 0u64;
-        for index in 0..reference.chunk_count {
-            let plaintext = chunk(&client, &cache, reference, index).await?;
-            digests.push(sealbook_core::attachment_chunk_digest(&plaintext));
-            decrypted += plaintext.len() as u64;
-            file.write_all(file_part(reference, index, &plaintext))
-                .map_err(io)?;
-            let _ = internal.send(Internal::Progress {
-                id,
-                done: index + 1,
-                total: reference.chunk_count,
-            });
-        }
-        verify_download(reference, &digests, decrypted)?;
-        if let Some(at) = modified_at.and_then(|stamp| stamp.parse::<jiff::Timestamp>().ok()) {
-            // Not every disk takes every date, and the file is whole without it.
-            let _ = file.set_modified(at.into());
-        }
-        file.sync_all().map_err(io)?;
-    }
+    let unfinished = Unfinished::start(&dir, (!private).then_some(account_dir.as_path()))?;
+    let writing = Writing {
+        path: unfinished.path(),
+        modified_at: modified_at.as_deref(),
+        private,
+    };
+    write_file(&client, &cache, reference, writing, |done| {
+        let _ = internal.send(Internal::Progress {
+            id,
+            done,
+            total: reference.chunk_count,
+        });
+    })
+    .await?;
     let destination = free_name(&dir, &safe_file_name(name));
-    fs::rename(&partial, &destination).map_err(io)?;
-    unfinished.finish();
+    unfinished.finish(&destination).map_err(io)?;
     Ok(destination)
 }
 
@@ -1685,5 +1748,92 @@ mod tests {
         assert_eq!(free_name(dir.path(), "a.txt"), dir.path().join("a (2).txt"));
         fs::write(dir.path().join("a (2).txt"), b"2").unwrap();
         assert_eq!(free_name(dir.path(), "a.txt"), dir.path().join("a (3).txt"));
+    }
+
+    fn worker() -> (Worker, mpsc::UnboundedReceiver<Internal>) {
+        let (vault, _) = mpsc::unbounded_channel();
+        let (internal, inbox) = mpsc::unbounded_channel();
+        let worker = Worker::new(Arc::new(|_| {}), vault.downgrade(), internal, Vec::new());
+        (worker, inbox)
+    }
+
+    fn queue_upload(worker: &mut Worker, name: &str) -> Uuid {
+        let size = 9 * 1024 * 1024;
+        let record = UploadRecord {
+            id: Uuid::new_v4(),
+            file_id: Uuid::new_v4().to_string(),
+            path: PathBuf::from(name),
+            folder_id: "folder".into(),
+            name: name.into(),
+            mime_type: "application/octet-stream".into(),
+            size,
+            modified: (0, 0),
+            plan: sealbook_core::file_attachment_plan(size).unwrap(),
+            preview: None,
+            stored: None,
+        };
+        let id = record.id;
+        worker.track(&record, TransferState::Queued);
+        worker.uploads.push_back(record);
+        id
+    }
+
+    #[tokio::test]
+    async fn an_upload_holds_its_place_until_its_result_is_handled() {
+        let (mut worker, _inbox) = worker();
+        let first = queue_upload(&mut worker, "a.bin");
+        let second = queue_upload(&mut worker, "b.bin");
+        let task = tokio::spawn(async {});
+        let abort = task.abort_handle();
+        task.await.unwrap();
+        worker.jobs[0].abort = Some(abort);
+        worker.jobs[0].info.state = TransferState::Running;
+        assert!(
+            worker.next_upload().is_none(),
+            "started beside an upload still shown as running"
+        );
+
+        worker.message(Internal::Finished {
+            id: first,
+            result: Ok(TransferState::Done),
+        });
+        assert_eq!(worker.next_upload().map(|record| record.id), Some(second));
+    }
+
+    #[tokio::test]
+    async fn a_transfer_that_panics_is_reported_and_frees_its_place() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (mut worker, mut inbox) = worker();
+                let first = queue_upload(&mut worker, "a.bin");
+                let second = queue_upload(&mut worker, "b.bin");
+                worker.jobs[0].abort =
+                    Some(worker.spawn_transfer(first, async { panic!("a bug in a transfer") }));
+
+                let message = inbox.recv().await.unwrap();
+                worker.message(message);
+                assert!(matches!(
+                    worker.jobs[0].info.state,
+                    TransferState::Failed(_)
+                ));
+                assert_eq!(worker.next_upload().map(|record| record.id), Some(second));
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_transfer_reports_nothing() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (worker, mut inbox) = worker();
+                let abort = worker.spawn_transfer(Uuid::new_v4(), std::future::pending());
+                tokio::task::yield_now().await;
+                abort.abort();
+                while !abort.is_finished() {
+                    tokio::task::yield_now().await;
+                }
+                assert!(inbox.try_recv().is_err());
+            })
+            .await;
     }
 }

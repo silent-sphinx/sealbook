@@ -22,13 +22,17 @@ pub mod chats;
 pub mod contact_merge;
 pub mod drive_names;
 pub mod edits;
+pub mod hardware;
 pub mod model;
 pub mod store;
 pub mod transfers;
 pub mod trash;
 
 mod net;
+mod quarantine;
+mod sessions;
 mod state;
+mod unfinished;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -41,6 +45,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 pub use model::{Change, ChangeKind, ChangeSet, Entry, Item, VaultModel};
+pub use quarantine::quarantine;
 pub use store::{AccountEntry, StoreError};
 
 /// How long a result takes to arrive: await it inside `slint::spawn_local`.
@@ -127,6 +132,9 @@ pub struct VaultConfig {
     pub device_kind: CoreDeviceKind,
     /// The platform line stored in this device's label ("macOS", ...).
     pub device_platform: String,
+    /// The device's security chip, for hosts that have one. Accounts are then
+    /// protected by it as well as by the password.
+    pub hardware: hardware::Hardware,
     pub timing: Timing,
 }
 
@@ -211,6 +219,10 @@ pub enum VaultEvent {
     },
     /// A drive transfer started, moved on, stopped or finished.
     Transfer(transfers::TransferInfo),
+    /// What [`VaultHandle::save_device_settings`] last kept for this account, or
+    /// `None` when nothing readable is there. Sent once as a session starts,
+    /// ahead of its first [`Self::Snapshot`].
+    DeviceSettings(Option<Vec<u8>>),
     /// The vault locked: keys are wiped and the model is empty.
     Locked,
 }
@@ -247,7 +259,9 @@ impl std::fmt::Debug for PhraseGate {
 /// while it runs, and reads the whole vault again afterwards.
 #[derive(Debug)]
 pub enum KeyChange {
-    /// Rotate the collection key, revoking `revoke` along the way.
+    /// Rotate the collection key, revoking `revoke` along the way. The server
+    /// wants a recent login for this and for `ChangePhrase`, so call
+    /// [`VaultHandle::reconnect`] first.
     Rotate {
         revoke: Vec<Uuid>,
     },
@@ -256,8 +270,13 @@ pub enum KeyChange {
     /// recovery phrase through `gate` and waits for the person to prove they
     /// wrote it down before anything is posted. Declining leaves the account as
     /// it was and fails with [`ClientError::Declined`].
+    ///
+    /// Signs in with `password` before the phrase is shown, so a wrong one is
+    /// refused early, and again once it is confirmed: the server wants a recent
+    /// login, and writing the phrase down can take longer than that allows.
     Confirmed {
         revoke: Vec<Uuid>,
+        password: Zeroizing<String>,
         gate: PhraseGate,
     },
     /// Returns nothing; the vault's local records are sealed under the new
@@ -426,8 +445,16 @@ pub(crate) enum Command {
     TakeDrafts {
         reply: oneshot::Sender<Result<Option<Vec<u8>>, VaultError>>,
     },
+    SaveDeviceSettings {
+        bytes: Vec<u8>,
+        reply: oneshot::Sender<Result<(), VaultError>>,
+    },
     Attachment(attachments::AttachmentCommand),
     Transfer(transfers::TransferCommand),
+    EndSavedSessions {
+        account_id: Uuid,
+        reply: oneshot::Sender<Result<(), VaultError>>,
+    },
     /// Wipes keys and the model, keeping the files.
     Lock {
         reply: oneshot::Sender<()>,
@@ -592,6 +619,7 @@ impl VaultHandle {
     }
 
     /// Gives the account's key to the device [`VaultHandle::pair_poll`] showed.
+    /// The server wants a recent login, so call [`VaultHandle::reconnect`] first.
     /// A failure keeps the pairing, so it can be tried again.
     pub fn pair_approve(&self, pair_id: Uuid) -> Reply<Result<(), VaultError>> {
         self.ask(|reply| Command::Account(AccountRequest::PairApprove { pair_id, reply }))
@@ -668,6 +696,15 @@ impl VaultHandle {
     /// no answer in a few seconds, the session is left to expire.
     pub fn end_session(&self) -> Reply<Result<(), VaultError>> {
         self.ask(|reply| Command::Account(AccountRequest::EndSession { reply }))
+    }
+
+    /// Ends every session this device still has with an account, for signing out
+    /// of one that is locked. It needs neither the password nor the server: what
+    /// cannot be sent now is kept outside the account's folder and sent later,
+    /// after a restart too. Call it before removing that folder. Answers once
+    /// that is saved, not once the server has been told.
+    pub fn end_saved_sessions(&self, account_id: Uuid) -> Reply<Result<(), VaultError>> {
+        self.ask(|reply| Command::EndSavedSessions { account_id, reply })
     }
 
     /// An attachment's bytes, from the encrypted cache or the server, checked
@@ -817,6 +854,12 @@ impl VaultHandle {
     /// What [`Self::save_drafts`] kept, removed as it is returned.
     pub fn take_drafts(&self) -> Reply<Result<Option<Vec<u8>>, VaultError>> {
         self.ask(|reply| Command::TakeDrafts { reply })
+    }
+
+    /// Keeps the host's settings for this device, sealed with the account's
+    /// records. They come back as [`VaultEvent::DeviceSettings`].
+    pub fn save_device_settings(&self, bytes: Vec<u8>) -> Reply<Result<(), VaultError>> {
+        self.ask(|reply| Command::SaveDeviceSettings { bytes, reply })
     }
 
     /// The current model, or `None` when locked.

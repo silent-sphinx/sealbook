@@ -518,6 +518,21 @@
       ],
       "type": "object"
     },
+    "EndSessionsRequest": {
+      "description": "Ends sessions without holding their tokens, for a device that signed out\nwhile it was locked or offline.",
+      "properties": {
+        "sessions": {
+          "items": {
+            "$ref": "#/$defs/SessionRef"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessions"
+      ],
+      "type": "object"
+    },
     "ErrorBody": {
       "properties": {
         "error": {
@@ -1711,6 +1726,18 @@
           "type": "string"
         }
       ]
+    },
+    "SessionRef": {
+      "description": "A session named by the SHA-256 of its token. That can end the session but not\nuse it, so a device may keep it where the token itself must not be.",
+      "properties": {
+        "token_hash": {
+          "$ref": "#/$defs/Base64Url"
+        }
+      },
+      "required": [
+        "token_hash"
+      ],
+      "type": "object"
     },
     "SimpleStatusResponse": {
       "properties": {

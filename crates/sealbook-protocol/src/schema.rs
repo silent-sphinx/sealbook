@@ -26,6 +26,8 @@ pub fn wire_schema() -> Value {
         ErrorBody,
         ProtocolReport,
         SimpleStatusResponse,
+        SessionRef,
+        EndSessionsRequest,
         RegisterStartRequest,
         RegisterStartResponse,
         RegisterFinishRequest,

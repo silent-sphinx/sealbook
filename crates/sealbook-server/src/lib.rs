@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -29,6 +30,7 @@ mod attachments;
 mod auth;
 mod blob_store;
 mod client_ip;
+mod connections;
 mod db;
 mod decoy;
 mod devices;
@@ -41,6 +43,7 @@ mod pairing;
 mod recovery;
 mod roster;
 mod session;
+mod settings;
 mod validate;
 
 pub use blob_store::StorageConfig;
@@ -50,13 +53,14 @@ use attachments::*;
 use auth::*;
 use blob_store::{BlobStore, ORPHAN_AGE};
 use client_ip::TrustedProxies;
+use connections::ConnectionLimit;
 use db::*;
 use devices::*;
 use http::*;
 use large_body::{Gate, Policy};
 use objects::*;
 use pairing::*;
-use rate_limit::RateLimiter;
+use rate_limit::{network, RateLimiter};
 use recovery::*;
 use session::*;
 use tower_http::timeout::TimeoutLayer;
@@ -71,6 +75,9 @@ struct PendingChallenge {
 
 struct PendingLogin {
     state: OpaqueServerLogin,
+    /// The password record this login was started against. A password change or a
+    /// recovery replaces it, and a login begun before that must not finish after.
+    opaque_record: Vec<u8>,
     created: Instant,
     username: String,
     device_id: Uuid,
@@ -199,35 +206,28 @@ impl Default for Limits {
 }
 
 impl Limits {
-    fn from_env() -> Self {
-        fn read(name: &str, default: i64) -> i64 {
-            std::env::var(name)
-                .ok()
-                .and_then(|value| value.parse::<i64>().ok())
-                .filter(|value| *value > 0)
-                .unwrap_or(default)
-        }
+    fn from_env() -> anyhow::Result<Self> {
         let defaults = Self::default();
-        Self {
-            max_objects: read("SEALBOOK_MAX_OBJECTS", defaults.max_objects),
-            max_bytes: read("SEALBOOK_MAX_BYTES", defaults.max_bytes),
-            max_rotation_body: read(
+        Ok(Self {
+            max_objects: settings::positive("SEALBOOK_MAX_OBJECTS", defaults.max_objects)?,
+            max_bytes: settings::positive("SEALBOOK_MAX_BYTES", defaults.max_bytes)?,
+            max_rotation_body: settings::positive(
                 "SEALBOOK_MAX_ROTATION_BODY",
                 defaults.max_rotation_body as i64,
-            ) as usize,
-            max_concurrent_rotations: read(
+            )? as usize,
+            max_concurrent_rotations: settings::positive(
                 "SEALBOOK_MAX_CONCURRENT_ROTATIONS",
                 defaults.max_concurrent_rotations as i64,
-            ) as usize,
-            max_attachment_bytes: read(
+            )? as usize,
+            max_attachment_bytes: settings::positive(
                 "SEALBOOK_MAX_ATTACHMENT_BYTES",
                 defaults.max_attachment_bytes,
-            ),
-            max_attachment_count: read(
+            )?,
+            max_attachment_count: settings::positive(
                 "SEALBOOK_MAX_ATTACHMENT_COUNT",
                 defaults.max_attachment_count,
-            ),
-        }
+            )?,
+        })
     }
 
     /// Whether a vault of this shape could still be rotated.
@@ -238,7 +238,8 @@ impl Limits {
         rotation_body_estimate(objects, padded_bytes, tombstones) <= self.max_rotation_body as i64
     }
 
-    /// Rough peak resident memory the rotation route costs.
+    /// Rough peak memory of the whole server while it rotates and does little
+    /// else.
     ///
     /// A body is buffered whole and then parsed whole, and the parsed ciphertexts
     /// are base64-decoded, so three quarters of the body exists a second time
@@ -246,10 +247,12 @@ impl Limits {
     /// number that decides whether the machine survives a revocation and it was
     /// previously only derivable from three separate settings.
     pub(crate) fn rotation_peak_bytes(&self) -> usize {
-        self.max_concurrent_rotations.saturating_mul(
-            self.max_rotation_body
-                .saturating_add(self.max_rotation_body / 4 * 3),
-        )
+        self.max_concurrent_rotations
+            .saturating_mul(
+                self.max_rotation_body
+                    .saturating_add(self.max_rotation_body / 4 * 3),
+            )
+            .saturating_add(REST_OF_SERVER_BYTES)
     }
 
     /// The largest vault, in padded bytes, that can still be rotated. Logged at
@@ -264,6 +267,11 @@ impl Limits {
         (budget.max(0) * 3 / 4).saturating_sub(16)
     }
 }
+
+/// What the server holds during a rotation besides the bodies, such as database
+/// caches and memory earlier requests freed but the allocator kept. Measured in
+/// total at 75 to 193 MB, without growing with the vault.
+const REST_OF_SERVER_BYTES: usize = 192 * 1024 * 1024;
 
 /// Fixed cost of a rotation body: the new key wraps for every device, the phrase
 /// recovery record, and the signed manifest. Generous, so it covers a fully
@@ -304,6 +312,8 @@ pub(crate) fn rotation_body_estimate(objects: i64, padded_bytes: i64, tombstones
 struct AppState {
     db: Pool<Sqlite>,
     blobs: Arc<BlobStore>,
+    /// Bytes set aside for the request bodies arriving on disk.
+    disk_reserved: AtomicU64,
     storage: StorageConfig,
     limits: Limits,
     opaque: OpaqueServerSetup,
@@ -321,6 +331,9 @@ struct AppState {
     trusted_proxies: TrustedProxies,
     registration: Registration,
     downloads: download::Downloads,
+    revision_logs: RevisionLogs,
+    /// Apart from `downloads`, so that slow file downloads do not hold up a sync.
+    vault_reads: download::Downloads,
 }
 
 type Shared = Arc<AppState>;
@@ -344,9 +357,9 @@ impl Registration {
     /// the fallback is the permissive one: an operator who misspells this would
     /// otherwise be told nothing and left serving an open server.
     pub fn from_env() -> anyhow::Result<Self> {
-        match std::env::var("SEALBOOK_DISABLE_REGISTRATION") {
-            Ok(value) if !value.trim().is_empty() => Self::parse(value.trim()),
-            _ => Ok(Self::Open),
+        match settings::read("SEALBOOK_DISABLE_REGISTRATION")? {
+            Some(value) => Self::parse(&value),
+            None => Ok(Self::Open),
         }
     }
 
@@ -367,7 +380,7 @@ impl Registration {
 }
 
 pub async fn app(db_path: &str) -> anyhow::Result<Router> {
-    app_with(db_path, Limits::from_env(), Registration::from_env()?).await
+    app_with(db_path, Limits::from_env()?, Registration::from_env()?).await
 }
 
 /// Builds the app with explicit storage limits, rather than reading the
@@ -397,8 +410,12 @@ pub async fn app_with_storage(
     registration: Registration,
     storage: StorageConfig,
 ) -> anyhow::Result<Router> {
+    // Before the database is opened, so that a mistake here changes nothing.
+    let trusted_proxies = TrustedProxies::from_env()?;
+    let retention = revision_retention()?;
+    let full_check = settings::flag("SEALBOOK_FULL_INTEGRITY_CHECK")?;
     let (db, blobs) = open_migrated(db_path, &storage).await?;
-    verify_db_integrity(&db).await?;
+    verify_db_integrity(&db, full_check).await?;
     db::log_contents(&db).await?;
     db::log_migration_state(&db).await?;
     report_missing_files(&blobs, &db).await;
@@ -411,6 +428,7 @@ pub async fn app_with_storage(
     let state = Arc::new(AppState {
         db,
         blobs: Arc::new(blobs),
+        disk_reserved: AtomicU64::new(0),
         storage,
         limits,
         opaque,
@@ -425,11 +443,13 @@ pub async fn app_with_storage(
         pending_password_changes: Mutex::new(HashMap::new()),
         pending_account_ops: Mutex::new(HashMap::new()),
         limiter: RateLimiter::new(),
-        trusted_proxies: TrustedProxies::from_env(),
+        trusted_proxies,
         registration,
         downloads: download::Downloads::new(),
+        vault_reads: download::Downloads::new(),
+        revision_logs: RevisionLogs::default(),
     });
-    spawn_session_sweeper(state.clone());
+    spawn_session_sweeper(state.clone(), retention);
     Ok(router(state.clone()).with_state(state))
 }
 
@@ -445,7 +465,7 @@ pub async fn verify_storage(db_path: &str) -> anyhow::Result<usize> {
         }
     }
     let (db, blobs) = open_migrated(db_path, &storage).await?;
-    verify_db_integrity(&db).await?;
+    verify_db_integrity(&db, settings::flag("SEALBOOK_FULL_INTEGRITY_CHECK")?).await?;
     let (checked, failed) = blobs.verify_files(&db).await?;
     db.close().await;
     if failed > 0 {
@@ -527,14 +547,10 @@ pub(crate) async fn sweep_expired_sessions(db: &Pool<Sqlite>) -> Result<u64, sql
 /// A client that has been away longer than this is not stranded: `changes` says so
 /// and serves the full current state instead, which is complete because tombstones
 /// live in `objects` rather than only in the log.
-fn revision_retention() -> Duration {
-    const DEFAULT_DAYS: u64 = 30;
-    let days = std::env::var("SEALBOOK_REVISION_RETENTION_DAYS")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|days| *days > 0)
-        .unwrap_or(DEFAULT_DAYS);
-    Duration::from_secs(days.saturating_mul(86_400))
+fn revision_retention() -> anyhow::Result<Duration> {
+    const DEFAULT_DAYS: i64 = 30;
+    let days = settings::positive("SEALBOOK_REVISION_RETENTION_DAYS", DEFAULT_DAYS)?;
+    Ok(Duration::from_secs((days as u64).saturating_mul(86_400)))
 }
 
 /// Rows deleted per statement by the retention sweeps.
@@ -640,9 +656,82 @@ pub async fn prune_oversized_revision_logs(
     }
 }
 
-fn spawn_session_sweeper(state: Shared) {
+/// Bytes each account has added to its revision log since a write last trimmed it.
+///
+/// The sweep alone let a log grow for as long as the write rate allowed between
+/// two passes, enough to fill a disk. Finding a log's size means reading all of
+/// it, so a write does that only once its account has added a quarter of the
+/// budget, which is then the most a log can be over by, plus one request.
+///
+/// Kept in memory because a restart begins with a sweep.
+#[derive(Default)]
+struct RevisionLogs {
+    added: std::sync::Mutex<HashMap<String, i64>>,
+}
+
+impl RevisionLogs {
+    fn added(&self) -> std::sync::MutexGuard<'_, HashMap<String, i64>> {
+        self.added
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Counts what a write has just logged and trims the log if it is due.
+    ///
+    /// Returns the bytes to give to `settle` once the transaction commits. Until
+    /// then they stay counted, so a commit that fails does not put off the next
+    /// trim.
+    async fn charge(
+        &self,
+        tx: &mut sqlx::Transaction<'_, Sqlite>,
+        account_id: &str,
+        bytes: i64,
+        budget: i64,
+    ) -> Result<i64, sqlx::Error> {
+        let added = {
+            let mut accounts = self.added();
+            let added = accounts.entry(account_id.to_string()).or_default();
+            *added += bytes;
+            *added
+        };
+        if added <= budget / 4 {
+            return Ok(0);
+        }
+        sqlx::query(
+            "DELETE FROM object_revisions
+             WHERE account_id = ?1
+               AND revision < (SELECT next_revision - 1 FROM revision_seq WHERE account_id = ?1)
+               AND revision <= (
+                   SELECT MAX(revision) FROM (
+                       SELECT revision,
+                              SUM(padded_size + ?2) OVER (
+                                  ORDER BY revision DESC
+                                  ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                              ) AS running
+                       FROM object_revisions WHERE account_id = ?1)
+                   WHERE running > ?3)",
+        )
+        .bind(account_id)
+        .bind(REVISION_ROW_OVERHEAD)
+        .bind(budget)
+        .execute(&mut **tx)
+        .await?;
+        Ok(added)
+    }
+
+    fn settle(&self, account_id: &str, trimmed: i64) {
+        let mut accounts = self.added();
+        if let Some(added) = accounts.get_mut(account_id) {
+            *added -= trimmed;
+            if *added <= 0 {
+                accounts.remove(account_id);
+            }
+        }
+    }
+}
+
+fn spawn_session_sweeper(state: Shared, retention: Duration) {
     tokio::spawn(async move {
-        let retention = revision_retention();
         info!(
             revision_retention_days = retention.as_secs() / 86_400,
             sweep_interval_secs = SESSION_SWEEP_INTERVAL.as_secs(),
@@ -669,8 +758,8 @@ fn spawn_session_sweeper(state: Shared) {
                 }
             }
             // The log gets the same byte budget as the live vault, so an account's
-            // total footprint stays within about twice its quota however fast it
-            // writes, instead of being bounded only by the retention window.
+            // total footprint stays within about twice its quota. Writes hold it
+            // near that between sweeps: see `RevisionLogs`.
             match prune_oversized_revision_logs(&state.db, state.limits.max_bytes).await {
                 Ok(deleted) if deleted > 0 => {
                     info!(deleted, "pruned revision logs past their byte budget");
@@ -728,10 +817,19 @@ fn spawn_session_sweeper(state: Shared) {
 
 /// Whether the server is running in production mode, which tightens defaults
 /// that are deliberately permissive during development.
-pub(crate) fn is_production() -> bool {
-    std::env::var("SEALBOOK_ENV")
-        .map(|value| value.eq_ignore_ascii_case("production"))
-        .unwrap_or(false)
+pub(crate) fn is_production() -> anyhow::Result<bool> {
+    match settings::read("SEALBOOK_ENV")? {
+        Some(value) => parse_environment(&value),
+        None => Ok(false),
+    }
+}
+
+fn parse_environment(value: &str) -> anyhow::Result<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "production" => Ok(true),
+        "development" => Ok(false),
+        _ => anyhow::bail!("unknown SEALBOOK_ENV={value}; expected production or development"),
+    }
 }
 
 /// Writes the certificate where a pinning client can find it.
@@ -777,7 +875,7 @@ fn logged_path(path: impl AsRef<Path>) -> String {
 pub async fn serve(db_path: &str, bind: &str) -> anyhow::Result<()> {
     tls::install_crypto_provider();
     let tls_dir = std::env::var("SEALBOOK_TLS_DIR").unwrap_or_else(|_| "tls".into());
-    let production = is_production();
+    let production = is_production()?;
     info!(
         version = env!("CARGO_PKG_VERSION"),
         env = if production {
@@ -832,7 +930,7 @@ pub async fn serve(db_path: &str, bind: &str) -> anyhow::Result<()> {
     }
     // The rotation budget is the real ceiling on a vault, so say what it works out
     // to rather than leaving an operator to infer it from three separate numbers.
-    let limits = Limits::from_env();
+    let limits = Limits::from_env()?;
     info!(
         max_objects = limits.max_objects,
         max_bytes = limits.max_bytes,
@@ -845,7 +943,8 @@ pub async fn serve(db_path: &str, bind: &str) -> anyhow::Result<()> {
     info!(
         max_concurrent_rotations = limits.max_concurrent_rotations,
         rotation_peak_bytes = limits.rotation_peak_bytes(),
-        "peak memory the rotation route may use"
+        "estimated peak memory of the server during a key rotation; other requests at the \
+         same time need more"
     );
     if limits.max_bytes > limits.rotatable_bytes_ceiling() {
         tracing::warn!(
@@ -866,14 +965,16 @@ pub async fn serve(db_path: &str, bind: &str) -> anyhow::Result<()> {
         "account registration; close it with SEALBOOK_DISABLE_REGISTRATION=1"
     );
 
-    let trusted_proxy_count = TrustedProxies::from_env().len();
+    let trusted_proxies = TrustedProxies::from_env()?;
+    let trusted_proxy_count = trusted_proxies.len();
     // Rate limits are keyed on the peer address, which behind a proxy is the
     // proxy for every request. Saying the deployment has one while leaving the
     // header untrusted is the combination that silently shares one bucket.
     if tls_mode == tls::TlsMode::Proxy && trusted_proxy_count == 0 {
         tracing::warn!(
             "SEALBOOK_TLS_MODE=proxy but SEALBOOK_TRUSTED_PROXIES is unset; every request \
-             will be attributed to the proxy and the whole deployment will share one rate limit"
+             will be attributed to the proxy and the whole deployment will share one rate \
+             limit and one connection limit"
         );
     }
     export_certificate(&material.cert_pem, production)?;
@@ -907,26 +1008,38 @@ pub async fn serve(db_path: &str, bind: &str) -> anyhow::Result<()> {
             },
         );
     }
-    let mut server = axum_server::bind_rustls(addr, tls_config).handle(handle);
-    limit_buffering(server.http_builder());
-    server
+    let connection_limit = ConnectionLimit::new(trusted_proxies);
+    let server = axum_server::bind_rustls(addr, tls_config)
+        .map(|tls| tls.acceptor(connection_limit))
+        .handle(handle);
+    limit_connections(server, HEADER_TIMEOUT)
         .serve(app.into_make_service_with_connect_info::<SocketAddr>())
         .await?;
     info!("shutdown complete");
     Ok(())
 }
 
-/// Most of a reply held for a connection, or a stream of one, that is slow to
-/// take it. The defaults are about 400 KiB, for each of 200 streams over HTTP/2.
+/// Most of a reply held for a connection that is slow to take it. The default
+/// is about 400 KiB.
 const MAX_SEND_BUFFER: usize = 64 * 1024;
-const MAX_STREAMS: u32 = 32;
 
-fn limit_buffering<E>(builder: &mut hyper_util::server::conn::auto::Builder<E>) {
-    builder.http1().max_buf_size(MAX_SEND_BUFFER);
-    builder
-        .http2()
-        .max_send_buf_size(MAX_SEND_BUFFER)
-        .max_concurrent_streams(MAX_STREAMS);
+/// How long a connection may take to send the head of its next request, which
+/// is also how long it may sit idle between two.
+const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// HTTP/1.1 only. Over HTTP/2 nothing limits how long a connection stays idle,
+/// and no client loses by it: the TLS handshake never offered HTTP/2.
+fn limit_connections<A>(
+    server: axum_server::Server<SocketAddr, A>,
+    header_timeout: Duration,
+) -> axum_server::Server<SocketAddr, A> {
+    let mut server = server.http1_only();
+    server
+        .http_builder()
+        .http1()
+        .max_buf_size(MAX_SEND_BUFFER)
+        .header_read_timeout(header_timeout);
+    server
 }
 
 /// How long in-flight requests get to finish once a shutdown signal arrives.
@@ -1071,6 +1184,7 @@ fn router(state: Shared) -> Router<Shared> {
         .route("/v2/account/password/start", post(change_password_start))
         .route("/v2/account/password", post(change_password))
         .route("/v2/session", delete(revoke_session))
+        .route("/v2/session/end", post(end_sessions))
         .route("/v2/account", delete(delete_account))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(TimeoutLayer::with_status_code(
@@ -1088,6 +1202,7 @@ fn router(state: Shared) -> Router<Shared> {
                 Policy {
                     needs_recent_session: false,
                     max_body: MAX_OBJECT_BODY,
+                    uses_disk_floor: false,
                     time_limit: OBJECT_TIMEOUT,
                     slots: OBJECT_SLOTS,
                     slots_per_account: OBJECT_SLOTS_PER_ACCOUNT,
@@ -1104,8 +1219,9 @@ fn router(state: Shared) -> Router<Shared> {
     //
     // A request waits for its slot before its body is buffered rather than after.
     // That is what bounds peak memory: at most `max_concurrent_rotations` bodies
-    // exist at once, however many clients ask at the same time. An account queues
-    // one at a time, so it cannot keep another from revoking a device.
+    // are in memory at once, however many clients ask at the same time. Until a
+    // body has wholly arrived it is kept on disk and holds no slot, and an account
+    // sends one at a time, so it cannot keep another from revoking a device.
     let rotation = Router::new()
         .route("/v2/collections/{id}/rotate", post(rotate))
         .layer(DefaultBodyLimit::max(state.limits.max_rotation_body))
@@ -1115,6 +1231,7 @@ fn router(state: Shared) -> Router<Shared> {
                 Policy {
                     needs_recent_session: true,
                     max_body: state.limits.max_rotation_body,
+                    uses_disk_floor: true,
                     time_limit: ROTATION_TIMEOUT,
                     slots: state.limits.max_concurrent_rotations.max(1),
                     slots_per_account: 1,
@@ -1135,6 +1252,7 @@ fn router(state: Shared) -> Router<Shared> {
                 Policy {
                     needs_recent_session: false,
                     max_body: MAX_ATTACHMENT_BODY,
+                    uses_disk_floor: false,
                     time_limit: OBJECT_TIMEOUT,
                     slots: CHUNK_SLOTS,
                     slots_per_account: CHUNK_SLOTS_PER_ACCOUNT,
@@ -1200,13 +1318,13 @@ const MAX_PENDING_PAIRS: usize = 512;
 /// How long a pending pairing lives before it has to be started again.
 const PAIR_TTL: Duration = Duration::from_secs(180);
 
-/// `admit` for `pending_pairs`, which makes room by address rather than by age.
+/// `admit` for `pending_pairs`, which makes room by network rather than by age.
 ///
 /// A smaller cap is reached sooner, so taking the globally oldest entry would
 /// have made displacing someone else's pairing cheaper than it was before the
-/// cap came down. Instead the entry comes from whichever address holds the most
+/// cap came down. Instead the entry comes from whichever network holds the most
 /// of the table, oldest of those first: a flood displaces its own handshakes,
-/// and a pairing from somewhere else survives it. When every address holds one
+/// and a pairing from somewhere else survives it. When every network holds one
 /// entry there is nothing to choose between them and this is the age-ordered
 /// eviction it replaced.
 fn admit_pair(pending: &mut HashMap<Uuid, PendingPair>) {
@@ -1214,18 +1332,18 @@ fn admit_pair(pending: &mut HashMap<Uuid, PendingPair>) {
     while pending.len() >= MAX_PENDING_PAIRS {
         let mut held: HashMap<IpAddr, usize> = HashMap::new();
         for entry in pending.values() {
-            *held.entry(entry.source).or_default() += 1;
+            *held.entry(network(entry.source)).or_default() += 1;
         }
         let Some(busiest) = held
             .into_iter()
             .max_by_key(|(_, count)| *count)
-            .map(|(ip, _)| ip)
+            .map(|(network, _)| network)
         else {
             break;
         };
         let Some(oldest) = pending
             .iter()
-            .filter(|(_, entry)| entry.source == busiest)
+            .filter(|(_, entry)| network(entry.source) == busiest)
             .min_by_key(|(_, entry)| entry.created)
             .map(|(key, _)| *key)
         else {
@@ -1307,6 +1425,19 @@ pub(crate) async fn require_read_budget(
     Err(err(StatusCode::TOO_MANY_REQUESTS, "rate limited"))
 }
 
+/// Room to hold one reply whose size grows with the vault. Waited for before a
+/// database connection is taken, so that a waiting request holds up no other.
+pub(crate) async fn vault_read_slot(
+    state: &AppState,
+    account_id: &str,
+) -> Result<download::Slot, (StatusCode, Json<ErrorBody>)> {
+    state
+        .vault_reads
+        .slot(account_id)
+        .await
+        .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "slots"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1348,18 +1479,18 @@ mod tests {
     /// Peak memory the default limits are sized to fit.
     ///
     /// The smallest machine someone self-hosts on is a single-board computer or
-    /// a small VPS, so the rotation route has to leave room for the rest of the
-    /// system on a 1 GiB machine. The defaults did not: a 256 MiB body limit
-    /// times two concurrent rotations, each parsed beside its buffer, projected
-    /// to about 896 MiB.
-    const SMALL_MACHINE_BUDGET: usize = 256 * 1024 * 1024;
+    /// a small VPS, so a rotation has to leave room for the rest of the system on
+    /// a 1 GiB machine: 256 MiB for the bodies. The defaults did not: a 256 MiB
+    /// body limit times two concurrent rotations, each parsed beside its buffer,
+    /// projected to about 896 MiB.
+    const SMALL_MACHINE_BUDGET: usize = 256 * 1024 * 1024 + REST_OF_SERVER_BYTES;
 
     #[test]
     fn the_default_limits_fit_a_small_machine() {
         let limits = Limits::default();
         assert!(
             limits.rotation_peak_bytes() <= SMALL_MACHINE_BUDGET,
-            "the rotation route projects {} bytes of peak memory, over the {} \
+            "a rotation projects {} bytes of peak memory, over the {} \
              the defaults are meant to fit",
             limits.rotation_peak_bytes(),
             SMALL_MACHINE_BUDGET
@@ -1367,9 +1498,21 @@ mod tests {
         // The projection has to be the one an operator is told at startup, so
         // the buffered body and the parse beside it are both in it.
         assert!(
-            limits.rotation_peak_bytes() > limits.max_rotation_body,
+            limits.rotation_peak_bytes() - REST_OF_SERVER_BYTES > limits.max_rotation_body,
             "the projection must count the parsed body as well as the buffer"
         );
+    }
+
+    /// A 60 MiB vault, whose rotation body is 80 MiB, was measured to take the
+    /// whole server to 341 MB. An operator sizes a memory limit from this figure,
+    /// so it must not come out below what the server really uses.
+    #[test]
+    fn the_peak_projection_covers_a_measured_rotation() {
+        let measured = Limits {
+            max_rotation_body: 80 * 1024 * 1024,
+            ..Limits::default()
+        };
+        assert!(measured.rotation_peak_bytes() >= 341_000_000);
     }
 
     /// Raising the body limit for a larger machine must move the projection with
@@ -1386,8 +1529,8 @@ mod tests {
             ..small
         };
         assert_eq!(
-            bigger.rotation_peak_bytes(),
-            small.rotation_peak_bytes() * 2
+            bigger.rotation_peak_bytes() - REST_OF_SERVER_BYTES,
+            (small.rotation_peak_bytes() - REST_OF_SERVER_BYTES) * 2
         );
         assert!(concurrent.rotation_peak_bytes() > small.rotation_peak_bytes());
     }
@@ -1472,6 +1615,33 @@ mod tests {
         assert!(pending.len() < MAX_PENDING_PAIRS);
     }
 
+    /// One network is routinely given a whole IPv6 /48, so a flood that takes a
+    /// new address for each pairing still counts as one source.
+    #[test]
+    fn a_flood_across_one_ipv6_network_displaces_only_itself() {
+        let household: IpAddr = "2001:db8:2::1".parse().unwrap();
+        let mut pending: HashMap<Uuid, PendingPair> = HashMap::new();
+        // Two, so that by address alone this household holds the most.
+        let victims = [Uuid::new_v4(), Uuid::new_v4()];
+        for victim in victims {
+            pending.insert(victim, pending_pair(household, Duration::from_secs(120)));
+        }
+        for index in 0..MAX_PENDING_PAIRS {
+            let source = format!("2001:db8:1:{index:x}::1").parse().unwrap();
+            pending.insert(
+                Uuid::new_v4(),
+                pending_pair(source, Duration::from_secs(index as u64 % 60)),
+            );
+        }
+
+        admit_pair(&mut pending);
+        assert!(
+            victims.iter().all(|victim| pending.contains_key(victim)),
+            "a flood took someone else's pairing"
+        );
+        assert!(pending.len() < MAX_PENDING_PAIRS);
+    }
+
     /// Expiry still comes first: a table of stale entries makes room without
     /// evicting anything live.
     #[test]
@@ -1514,6 +1684,17 @@ mod tests {
         let error = Registration::parse("disabled").unwrap_err().to_string();
         assert!(error.contains("SEALBOOK_DISABLE_REGISTRATION"), "{error}");
         assert!(error.contains("true"), "{error}");
+    }
+
+    /// Anything unrecognised used to mean development, which relaxes defaults.
+    #[test]
+    fn a_misspelled_environment_is_refused() {
+        assert!(parse_environment("Production").unwrap());
+        assert!(!parse_environment("development").unwrap());
+        for value in ["prodution", "prod", "1"] {
+            let error = parse_environment(value).unwrap_err().to_string();
+            assert!(error.contains("SEALBOOK_ENV"), "{error}");
+        }
     }
 
     #[test]
@@ -1848,5 +2029,131 @@ mod tests {
 
         db.close().await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod connection_tests {
+    use axum::body::Bytes;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    use tokio::time::{sleep, timeout};
+
+    use super::*;
+
+    const LIMIT: Duration = Duration::from_millis(500);
+    const CLOSED_BY: Duration = Duration::from_secs(5);
+
+    async fn connect() -> TcpStream {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route("/", get(|| async { "ok" }))
+            .route("/", post(|body: Bytes| async move { body }));
+        let server = limit_connections(axum_server::from_tcp(listener).unwrap(), LIMIT);
+        tokio::spawn(server.serve(app.into_make_service()));
+        TcpStream::connect(addr).await.unwrap()
+    }
+
+    /// Through TLS, as the limit applies before the handshake.
+    #[tokio::test]
+    async fn a_connection_over_the_limit_is_closed_and_a_place_is_given_back() {
+        let material = tls::generate_self_signed().unwrap();
+        let config = axum_server::tls_rustls::RustlsConfig::from_config(material.server_config);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let limit = ConnectionLimit::with_limits(10, 1, TrustedProxies::default());
+        let server = axum_server::from_tcp_rustls(listener, config)
+            .unwrap()
+            .map(|tls| tls.acceptor(limit));
+        let app = Router::new().route("/", get(|| async { "ok" }));
+        tokio::spawn(limit_connections(server, CLOSED_BY * 2).serve(app.into_make_service()));
+
+        let held = TcpStream::connect(addr).await.unwrap();
+        until_closed(&mut TcpStream::connect(addr).await.unwrap()).await;
+        drop(held);
+
+        let client = reqwest::Client::builder()
+            .use_preconfigured_tls(
+                sealbook_client::pq_tls_config(sealbook_client::TrustAnchors::Pinned(
+                    material.cert_der,
+                ))
+                .unwrap(),
+            )
+            .build()
+            .unwrap();
+        let answered = timeout(CLOSED_BY, async {
+            // The server may not have noticed yet that the first one has gone.
+            while client.get(format!("https://{addr}/")).send().await.is_err() {
+                sleep(LIMIT / 10).await;
+            }
+        });
+        answered.await.expect("the freed place is used again");
+    }
+
+    /// Whatever the server sends before it closes the connection.
+    async fn until_closed(stream: &mut TcpStream) -> String {
+        let mut answer = Vec::new();
+        // A reset is a close too.
+        let _ = timeout(CLOSED_BY, stream.read_to_end(&mut answer))
+            .await
+            .expect("the server closes the connection");
+        String::from_utf8_lossy(&answer).into_owned()
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_sends_nothing_is_closed() {
+        until_closed(&mut connect().await).await;
+    }
+
+    #[tokio::test]
+    async fn a_request_head_sent_too_slowly_is_cut_off() {
+        let (mut reader, mut writer) = connect().await.into_split();
+        writer.write_all(b"GET / HTTP/1.1\r\nX: ").await.unwrap();
+        let dribble = tokio::spawn(async move {
+            while writer.write_all(b"x").await.is_ok() {
+                sleep(LIMIT / 10).await;
+            }
+        });
+        let mut answer = Vec::new();
+        let _ = timeout(CLOSED_BY, reader.read_to_end(&mut answer))
+            .await
+            .expect("the server closes the connection");
+        dribble.abort();
+    }
+
+    #[tokio::test]
+    async fn a_connection_left_idle_after_a_request_is_closed() {
+        let mut stream = connect().await;
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        assert!(until_closed(&mut stream).await.starts_with("HTTP/1.1 200"));
+    }
+
+    /// Over HTTP/2 a connection could stay open for good after one request.
+    #[tokio::test]
+    async fn http2_is_not_spoken() {
+        let mut stream = connect().await;
+        let empty_settings = [0, 0, 0, 4, 0, 0, 0, 0, 0];
+        stream
+            .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+            .await
+            .unwrap();
+        stream.write_all(&empty_settings).await.unwrap();
+        until_closed(&mut stream).await;
+    }
+
+    #[tokio::test]
+    async fn a_body_may_take_longer_than_the_head() {
+        let mut stream = connect().await;
+        stream
+            .write_all(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nab")
+            .await
+            .unwrap();
+        sleep(LIMIT * 2).await;
+        stream.write_all(b"cd").await.unwrap();
+        assert!(until_closed(&mut stream).await.ends_with("abcd"));
     }
 }

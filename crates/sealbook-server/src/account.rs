@@ -185,6 +185,7 @@ pub(crate) async fn change_username(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    require_live_session(&mut tx, &session).await?;
 
     sqlx::query("UPDATE accounts SET username = ?, opaque_record = ? WHERE id = ?")
         .bind(&body.new_username)
@@ -322,6 +323,7 @@ pub(crate) async fn change_password(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    require_live_session(&mut tx, &session).await?;
 
     sqlx::query("UPDATE accounts SET opaque_record = ? WHERE id = ?")
         .bind(&record)
@@ -368,6 +370,7 @@ pub(crate) async fn delete_account(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    require_live_session(&mut tx, &session).await?;
 
     // Every table that hangs off an account declares ON DELETE CASCADE, so the
     // one delete below takes the devices, sessions, collection, key wraps,

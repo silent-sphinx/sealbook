@@ -103,9 +103,8 @@ impl StorageConfig {
             "SEALBOOK_SNAPSHOT_INTERVAL",
             DEFAULT_SNAPSHOT_INTERVAL.as_secs(),
         )?);
-        let colocated =
-            std::env::var("SEALBOOK_STORAGE_KEY_COLOCATED").is_ok_and(|value| value == "1");
-        config.require_external_key = crate::is_production() && !colocated;
+        let colocated = crate::settings::flag("SEALBOOK_STORAGE_KEY_COLOCATED")?;
+        config.require_external_key = crate::is_production()? && !colocated;
         Ok(config)
     }
 
@@ -296,6 +295,24 @@ impl BlobStore {
     /// floor of free space.
     pub(crate) fn has_room(&self, reserved: u64) -> io::Result<bool> {
         Ok(self.free_space()? >= self.min_free_bytes.saturating_add(reserved))
+    }
+
+    /// As [`Self::has_room`] for a rotation, which may use half of the floor. The
+    /// rest is for the database to write it with.
+    pub(crate) fn has_room_for_rotation(&self, reserved: u64) -> io::Result<bool> {
+        Ok(self.free_space()? >= (self.min_free_bytes / 2).saturating_add(reserved))
+    }
+
+    /// A file for a request body that is still arriving. It has no name once
+    /// this returns, so it is gone when closed, even by a crash.
+    pub(crate) fn unnamed_file(&self) -> io::Result<File> {
+        let path = self
+            .root
+            .join(TMP_DIR)
+            .join(uuid::Uuid::new_v4().to_string());
+        let file = new_private_file(&path)?;
+        fs::remove_file(&path)?;
+        Ok(file)
     }
 
     pub(crate) fn min_free_bytes(&self) -> u64 {
@@ -539,7 +556,7 @@ pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
 
 fn new_private_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
+    options.read(true).write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -614,11 +631,41 @@ fn resolve(path: &Path) -> io::Result<PathBuf> {
     Ok(resolved)
 }
 
+/// Refuses a secret file that other users can read or change. Group read is
+/// allowed: it is how a secret owned by root is commonly shared with a server
+/// that does not run as root.
+pub(crate) fn check_key_mode(
+    name: &str,
+    path: &Path,
+    metadata: &fs::Metadata,
+) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let mode = metadata.mode() & 0o777;
+        if mode & 0o027 != 0 {
+            bail!(
+                "the {name} {} has mode {mode:04o}, which lets other users read or \
+                 change it. Run chmod 400 on it, or set the mode where the secret is defined",
+                path.display()
+            );
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (name, path, metadata);
+    Ok(())
+}
+
 /// The key file is 64 hex characters, so that it can be kept in a password
 /// manager and typed back.
 fn read_key(path: &Path) -> anyhow::Result<StorageKey> {
-    let mut text =
-        fs::read(path).with_context(|| format!("read the storage key {}", path.display()))?;
+    let reading = || format!("read the storage key {}", path.display());
+    let mut file = File::open(path).with_context(reading)?;
+    let metadata = file.metadata().with_context(reading)?;
+    check_key_mode("storage key", path, &metadata)?;
+    // Sized up front, so that growing it does not leave copies of the key behind.
+    let mut text = Vec::with_capacity(metadata.len() as usize + 1);
+    file.read_to_end(&mut text).with_context(reading)?;
     let mut bytes = [0u8; STORAGE_KEY_LEN];
     let decoded = hex::decode_to_slice(text.trim_ascii(), &mut bytes);
     text.zeroize();
@@ -962,6 +1009,7 @@ mod tests {
         assert!(!f.config.key_file.exists());
 
         fs::write(&f.config.key_file, "11".repeat(STORAGE_KEY_LEN)).unwrap();
+        set_mode(&f.config.key_file, 0o600).unwrap();
         let error = BlobStore::open(&f.config, &f.db).await.expect_err("wrong");
         assert!(error.to_string().contains("not the one"), "{error}");
 
@@ -1002,6 +1050,33 @@ mod tests {
         set_mode(&config.blob_dir, 0o755).unwrap();
         assert!(BlobStore::preflight(&config).is_err(), "a readable root");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_storage_key_other_users_can_reach_is_refused() {
+        let f = fixture().await;
+        for mode in [0o644, 0o604, 0o602, 0o620] {
+            set_mode(&f.config.key_file, mode).unwrap();
+            let error = BlobStore::preflight(&f.config).expect_err("an open key");
+            assert!(error.to_string().contains("chmod"), "{mode:o}: {error}");
+            assert!(BlobStore::open(&f.config, &f.db).await.is_err(), "{mode:o}");
+        }
+        for mode in [0o400, 0o600, 0o440] {
+            set_mode(&f.config.key_file, mode).unwrap();
+            BlobStore::open(&f.config, &f.db).await.unwrap();
+        }
+
+        let link = f.dir.join("linked.key");
+        std::os::unix::fs::symlink(&f.config.key_file, &link).unwrap();
+        let mut linked = f.config.clone();
+        linked.key_file = link;
+        BlobStore::preflight(&linked).unwrap();
+        set_mode(&f.config.key_file, 0o644).unwrap();
+        assert!(
+            BlobStore::preflight(&linked).is_err(),
+            "an open key, linked"
+        );
     }
 
     #[test]

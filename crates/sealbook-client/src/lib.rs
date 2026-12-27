@@ -14,6 +14,7 @@ mod client;
 mod error;
 mod keys;
 mod manifest;
+pub mod memory;
 mod objects;
 mod pairing;
 mod roster;

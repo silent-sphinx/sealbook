@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use axum::extract::{ConnectInfo, Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -22,7 +22,7 @@ use sealbook_protocol::{
 };
 
 use crate::roster;
-use crate::session::require_session;
+use crate::session::{require_live_session, require_recent_session, require_session};
 use crate::*;
 
 /// How a request names a pairing: the joining device by the pair id it was
@@ -56,6 +56,11 @@ pub(crate) fn verify_enroll(
     device: &DevicePublicKeys,
     sig: &DualSignatureBody,
 ) -> Result<(), (StatusCode, Json<ErrorBody>)> {
+    // `rotate` refuses to revoke the nil id, so a device enrolled under it could
+    // never be removed.
+    if device.device_id.is_nil() {
+        return Err(err(StatusCode::BAD_REQUEST, "invalid device id"));
+    }
     validate_device_hpke_public(&DeviceHpkePublic(device.xwing_hpke_pk.clone()))
         .map_err(|_| err(StatusCode::BAD_REQUEST, "xwing public key"))?;
     let enroll = enrollment_transcript(
@@ -312,13 +317,10 @@ pub(crate) async fn pair_status(
     // every second while they wait, so the bound is generous rather than tight.
     if !state
         .limiter
-        .allow(
-            &format!(
-                "ip:pair-status:{}",
-                state.trusted_proxies.client_ip(addr.ip(), &headers)
-            ),
+        .allow_ip(
+            "pair-status",
+            state.trusted_proxies.client_ip(addr.ip(), &headers),
             240,
-            Duration::from_secs(60),
         )
         .await
     {
@@ -397,13 +399,10 @@ pub(crate) async fn pair_confirm(
 ) -> Result<Json<PairStatusResponse>, (StatusCode, Json<ErrorBody>)> {
     if !state
         .limiter
-        .allow(
-            &format!(
-                "ip:pair-confirm:{}",
-                state.trusted_proxies.client_ip(addr.ip(), &headers)
-            ),
+        .allow_ip(
+            "pair-confirm",
+            state.trusted_proxies.client_ip(addr.ip(), &headers),
             30,
-            Duration::from_secs(60),
         )
         .await
     {
@@ -455,13 +454,16 @@ pub(crate) async fn pair_cancel(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Enrols the joining device. It outlives the session that approves it, so a
+/// signed-in device someone else is holding must not be enough: the login has to
+/// be recent. Answering the code does not need that, as it gives nothing away.
 pub(crate) async fn pair_approve(
     State(state): State<Shared>,
     AxumPath(pair_key): AxumPath<String>,
     headers: HeaderMap,
     Json(body): Json<PairApproveRequest>,
 ) -> Result<Json<PairStatusResponse>, (StatusCode, Json<ErrorBody>)> {
-    let session = require_session(&state, &headers).await?;
+    let session = require_recent_session(&state, &headers).await?;
     crate::recovery::require_rotation_not_owed(&state, &session.account_id).await?;
     if body.sealed_pin.len() < NONCE_LEN || body.sealed_pin.len() > MAX_SEALED_LEN {
         return Err(err(StatusCode::BAD_REQUEST, "invalid sealed pin"));
@@ -553,6 +555,7 @@ pub(crate) async fn pair_approve(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    require_live_session(&mut tx, &session).await?;
     insert_device(
         &mut tx,
         &session.account_id,

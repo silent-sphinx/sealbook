@@ -264,7 +264,7 @@ mod tests {
             collection_id: Uuid::from_u128(2),
             device_id: Uuid::from_u128(3),
         };
-        let store = Store::create(root.path(), identity, "pw", b"device").unwrap();
+        let store = Store::create(root.path(), identity, "pw", b"device", None).unwrap();
         let cache = AttachmentCache::new(
             store.path().join("attachments"),
             store.blob_sealer(),

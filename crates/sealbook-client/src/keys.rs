@@ -86,19 +86,22 @@ impl SealbookClient {
         &mut self,
         device_id: Uuid,
     ) -> Result<Zeroizing<String>, ClientError> {
-        self.revoke_devices(&[device_id], &mut |_| Ok(())).await
+        self.revoke_devices(&[device_id], None, &mut |_| Ok(()))
+            .await
     }
 
     /// Revokes several devices in one rotation. The ids may come in any order.
+    /// `password` and `confirm` are as for [`Self::rotate_gated`].
     pub async fn revoke_devices(
         &mut self,
         device_ids: &[Uuid],
+        password: Option<&str>,
         confirm: &mut dyn FnMut(&str) -> Result<(), ClientError>,
     ) -> Result<Zeroizing<String>, ClientError> {
         let mut sorted = device_ids.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
-        let phrase = self.rotate_confirmed(&sorted, confirm).await?;
+        let phrase = self.rotate_confirmed(&sorted, password, confirm).await?;
         // The revoke has landed; a label left behind is only clutter.
         let _ = self.remove_stale_device_labels().await;
         Ok(phrase)
@@ -126,39 +129,46 @@ impl SealbookClient {
         &mut self,
         revoke_device_ids: &[Uuid],
     ) -> Result<Zeroizing<String>, ClientError> {
-        self.rotate_confirmed(revoke_device_ids, &mut |_| Ok(()))
+        self.rotate_confirmed(revoke_device_ids, None, &mut |_| Ok(()))
             .await
     }
 
     /// As [`Self::rotate`], showing the new recovery phrase to `confirm` before
     /// anything is posted. The rotation retires the old phrase, so a caller that
     /// makes the user prove they wrote the new one down does it here, while an
-    /// abort still leaves the account as it was.
+    /// abort still leaves the account as it was. A `confirm` that waits for the
+    /// user needs the `password`, as [`Self::rotate_gated`] explains.
     pub async fn rotate_confirmed(
         &mut self,
         revoke_device_ids: &[Uuid],
+        password: Option<&str>,
         confirm: &mut dyn FnMut(&str) -> Result<(), ClientError>,
     ) -> Result<Zeroizing<String>, ClientError> {
-        self.rotate_gated(revoke_device_ids, async |phrase: &str| confirm(phrase))
-            .await
+        self.rotate_gated(revoke_device_ids, password, async |phrase: &str| {
+            confirm(phrase)
+        })
+        .await
     }
 
     /// As [`Self::rotate_confirmed`], for a caller that has to wait for the
     /// user, such as a window. `confirm` may take as long as it likes, and
     /// returning an error abandons the rotation with nothing posted.
+    ///
+    /// The server only takes a rotation from a recent login, which `confirm` can
+    /// outlast, so with a `password` this signs in again once it returns.
     pub async fn rotate_gated(
         &mut self,
         revoke_device_ids: &[Uuid],
+        password: Option<&str>,
         confirm: impl AsyncFnOnce(&str) -> Result<(), ClientError>,
     ) -> Result<Zeroizing<String>, ClientError> {
-        let (server, username, collection_id, self_device_id, token, secrets) = {
+        let (server, username, collection_id, self_device_id, secrets) = {
             let state = self.state.as_ref().ok_or(ClientError::NoState)?;
             (
                 state.server.clone(),
                 state.username.clone(),
                 state.collection_id,
                 state.device_id,
-                state.session_token.clone().ok_or(ClientError::NoState)?,
                 DeviceSigningSecrets {
                     mldsa_seed: state.mldsa_seed.clone(),
                     ed25519_sk: state.ed25519_sk.clone(),
@@ -282,6 +292,20 @@ impl SealbookClient {
         );
         let signature = sign(&secrets, &transcript)?;
         confirm(&phrase).await?;
+        if let Some(password) = password {
+            // A rotation that is owed is the one about to be posted.
+            match self.login_inner(password, true).await {
+                // Too many sign-ins in the last minute, so the session held may
+                // still be recent enough. The server decides.
+                Err(error) if error.http_status() == Some(429) => {}
+                outcome => outcome?,
+            }
+        }
+        let token = self
+            .state
+            .as_ref()
+            .and_then(|state| state.session_token.clone())
+            .ok_or(ClientError::NoState)?;
 
         let response: sealbook_protocol::RotateResponse = self
             .post_json(

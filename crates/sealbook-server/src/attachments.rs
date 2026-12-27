@@ -297,6 +297,7 @@ pub(crate) async fn create_attachment(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    require_live_session(&mut tx, &session).await?;
     owns_collection(&mut tx, &session.account_id, collection_id).await?;
     raise_sweep_floor(&mut *tx, &session.account_id, sweep_version(&headers)).await?;
 
@@ -559,7 +560,7 @@ pub(crate) async fn upload_chunk(
     let mut payload = nonce;
     payload.extend_from_slice(&body);
     let owner = ChunkOwner {
-        account_id: session.account_id,
+        session,
         collection_id,
         attachment_id,
         index,
@@ -579,7 +580,7 @@ pub(crate) async fn upload_chunk(
 }
 
 struct ChunkOwner {
-    account_id: String,
+    session: Session,
     collection_id: Uuid,
     attachment_id: Uuid,
     index: u32,
@@ -595,7 +596,7 @@ async fn store_chunk(
     size: i64,
 ) -> Result<StatusCode, (StatusCode, Json<ErrorBody>)> {
     let ChunkOwner {
-        account_id,
+        session,
         collection_id,
         attachment_id,
         index,
@@ -604,7 +605,7 @@ async fn store_chunk(
     // up every other writer.
     let name = {
         let blobs = state.blobs.clone();
-        let account_id = account_id.clone();
+        let account_id = session.account_id.clone();
         let wrap = wrap.clone();
         tokio::task::spawn_blocking(move || {
             let owner = BlobOwner {
@@ -620,7 +621,7 @@ async fn store_chunk(
     };
 
     let chunk = PendingChunk {
-        account_id: &account_id,
+        session: &session,
         collection_id,
         attachment_id,
         index,
@@ -644,7 +645,7 @@ async fn store_chunk(
 }
 
 struct PendingChunk<'a> {
-    account_id: &'a str,
+    session: &'a Session,
     collection_id: Uuid,
     attachment_id: Uuid,
     index: u32,
@@ -655,8 +656,9 @@ struct PendingChunk<'a> {
 }
 
 /// Points a chunk row at its new file, returning the name of the one it
-/// replaced. The upload is checked again under the write lock: it may have been
-/// committed, deleted or re-declared while the file was being written.
+/// replaced. The session and the upload are checked again under the write lock:
+/// the device may have been revoked, or the upload committed, deleted or
+/// re-declared, while the file was being written.
 async fn record_chunk(
     db: &Pool<Sqlite>,
     chunk: &PendingChunk<'_>,
@@ -665,13 +667,14 @@ async fn record_chunk(
     let collection_id = chunk.collection_id.to_string();
     let attachment_id = chunk.attachment_id.to_string();
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await.map_err(db_error)?;
+    require_live_session(&mut tx, chunk.session).await?;
 
     let current: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM attachments
          WHERE account_id = ? AND collection_id = ? AND attachment_id = ?
             AND state = ? AND storage_wrap = ? AND upload_secret_hash = ?",
     )
-    .bind(chunk.account_id)
+    .bind(&chunk.session.account_id)
     .bind(&collection_id)
     .bind(&attachment_id)
     .bind(ATTACHMENT_STATE_PENDING)
@@ -691,7 +694,7 @@ async fn record_chunk(
         "SELECT blob_id FROM attachment_chunks
          WHERE account_id = ? AND collection_id = ? AND attachment_id = ? AND chunk_index = ?",
     )
-    .bind(chunk.account_id)
+    .bind(&chunk.session.account_id)
     .bind(&collection_id)
     .bind(&attachment_id)
     .bind(chunk.index as i64)
@@ -708,7 +711,7 @@ async fn record_chunk(
             blob_id = excluded.blob_id,
             ciphertext_size = excluded.ciphertext_size",
     )
-    .bind(chunk.account_id)
+    .bind(&chunk.session.account_id)
     .bind(&collection_id)
     .bind(&attachment_id)
     .bind(chunk.index as i64)
@@ -723,7 +726,7 @@ async fn record_chunk(
          WHERE account_id = ? AND collection_id = ? AND attachment_id = ?",
     )
     .bind(now())
-    .bind(chunk.account_id)
+    .bind(&chunk.session.account_id)
     .bind(&collection_id)
     .bind(&attachment_id)
     .execute(&mut *tx)
@@ -758,6 +761,7 @@ pub(crate) async fn commit_attachment(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    require_live_session(&mut tx, &session).await?;
 
     let row: Option<(String, i64, i64)> = sqlx::query_as(
         "SELECT state, chunk_count, total_ciphertext_size FROM attachments
@@ -831,9 +835,10 @@ pub(crate) async fn get_attachment_meta(
     State(state): State<Shared>,
     AxumPath((collection_id, attachment_id)): AxumPath<(Uuid, Uuid)>,
     headers: HeaderMap,
-) -> Result<Json<AttachmentMetaResponse>, (StatusCode, Json<ErrorBody>)> {
+) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
     let session = require_session(&state, &headers).await?;
     require_read_budget(&state, "attachment-meta", &session.account_id).await?;
+    let slot = vault_read_slot(&state, &session.account_id).await?;
 
     let row: Option<(String, i64, i64, i64, i64)> = sqlx::query_as(
         "SELECT state, chunk_size, chunk_count, total_ciphertext_size, created_at
@@ -868,15 +873,18 @@ pub(crate) async fn get_attachment_meta(
     } else {
         Vec::new()
     };
-    Ok(Json(AttachmentMetaResponse {
-        attachment_id,
-        state: state_str,
-        chunk_size: chunk_size as u32,
-        chunk_count: chunk_count as u32,
-        total_ciphertext_size: total_ciphertext_size as u64,
-        created_at,
-        received_chunks,
-    }))
+    crate::download::json(
+        AttachmentMetaResponse {
+            attachment_id,
+            state: state_str,
+            chunk_size: chunk_size as u32,
+            chunk_count: chunk_count as u32,
+            total_ciphertext_size: total_ciphertext_size as u64,
+            created_at,
+            received_chunks,
+        },
+        slot,
+    )
 }
 
 /// What the account stores and what it may. A limit that is not set is left out.
@@ -1000,6 +1008,7 @@ pub(crate) async fn delete_attachment(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))?;
+    require_live_session(&mut tx, &session).await?;
 
     let reserved: Option<i64> = sqlx::query_scalar(
         "SELECT total_ciphertext_size FROM attachments

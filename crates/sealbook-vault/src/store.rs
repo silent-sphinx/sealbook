@@ -21,24 +21,31 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use fd_lock::{RwLock, RwLockWriteGuard};
-use sealbook_crypto::{
-    local_open, local_seal, local_storage_key, CryptoError, LOCAL_STORAGE_KDF,
-    LOCAL_STORAGE_KEY_LEN,
-};
+use sealbook_crypto::{local_open, local_seal, needs_hardware, CryptoError};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::hardware::{storage_key, Hardware, Key, NewKey};
+
 const MAGIC: &[u8; 4] = b"SBX1";
-const SALT_LEN: usize = 16;
+pub(crate) const SALT_LEN: usize = 16;
 const TEMP_SUFFIX: &str = ".tmp";
 const CURRENT_FILE: &str = "current";
+/// What loads the security chip's key for a generation. Not sealed: it is no use
+/// on another device.
+const HARDWARE_KEY_FILE: &str = "hardware.key";
+/// Holds loose files on their way out of a new generation folder.
+const CARRIED_DIR: &str = "carried";
 
 pub const DEVICE_RECORD: &str = "device.sbx";
 pub const VAULT_RECORD: &str = "vault.sbx";
 pub const OUTBOX_RECORD: &str = "outbox.sbx";
 /// Forms left open when the vault locked or the app quit, for the next unlock.
 pub const DRAFTS_RECORD: &str = "drafts.sbx";
+/// The host's settings for this device. Sealed so that nothing without the
+/// password can turn off a protection such as the auto-lock.
+pub const DEVICE_SETTINGS_RECORD: &str = "device-settings.sbx";
 /// Edits made while a rotation, revoke or phrase change holds the outbox back.
 pub const OUTBOX_LOCKED_RECORD: &str = "outbox-locked.sbx";
 /// The server certificate a person chose to trust, as DER. Sealed so that
@@ -59,6 +66,10 @@ pub enum StoreError {
     WrongPassword,
     #[error("{0} is damaged or belongs to another account")]
     Corrupt(String),
+    #[error("this copy of the account can only be opened on the device that saved it")]
+    OtherDevice,
+    #[error("this device's security chip did not answer: {0}")]
+    Hardware(String),
     #[error("{0}")]
     Crypto(#[from] CryptoError),
 }
@@ -131,6 +142,27 @@ pub fn restrict_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The property list `"com.apple.backupd"`, as macOS itself writes it for a file
+/// or folder left out of backups.
+#[cfg(target_os = "macos")]
+const BACKUP_EXCLUSION: &[u8] = b"bplist00\x5f\x10\x11com.apple.backupd\x08\
+    \0\0\0\0\0\0\x01\x01\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x1c";
+
+/// Asks Time Machine to leave out `dir` and everything in it. Other systems have
+/// no such mark. The error is for a volume that cannot hold one.
+pub(crate) fn exclude_from_backups(dir: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    rustix::fs::setxattr(
+        dir,
+        "com.apple.metadata:com_apple_backup_excludeItem",
+        BACKUP_EXCLUSION,
+        rustix::fs::XattrFlags::empty(),
+    )?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = dir;
+    Ok(())
+}
+
 pub fn read_accounts(root: &Path) -> Vec<AccountEntry> {
     fs::read(root.join("accounts.json"))
         .ok()
@@ -186,7 +218,7 @@ pub(crate) fn create_private_file(path: &Path) -> std::io::Result<File> {
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -276,8 +308,6 @@ impl Drop for ProcessLock {
     }
 }
 
-type Key = Zeroizing<[u8; LOCAL_STORAGE_KEY_LEN]>;
-
 /// A record file's plaintext header and the sealed bytes after it.
 struct Parsed<'a> {
     suite: &'a str,
@@ -326,7 +356,7 @@ fn parse<'a>(name: &str, bytes: &'a [u8]) -> Result<Parsed<'a>, StoreError> {
     })
 }
 
-fn random_salt() -> [u8; SALT_LEN] {
+pub(crate) fn random_salt() -> [u8; SALT_LEN] {
     *Uuid::new_v4().as_bytes()
 }
 
@@ -355,6 +385,9 @@ pub struct Store {
     password_key: Key,
     suite: String,
     salt: [u8; SALT_LEN],
+    hardware: Hardware,
+    /// From this generation's [`HARDWARE_KEY_FILE`], when `suite` needs it.
+    hardware_key: Option<Vec<u8>>,
     _lock: ProcessLock,
 }
 
@@ -369,33 +402,33 @@ impl Store {
     }
 
     /// Creates the account's folder, takes its lock and seals a first
-    /// `device.sbx` holding `device` under `password`.
+    /// `device.sbx` holding `device` under `password`, and under `hardware` too if
+    /// it works.
     pub fn create(
         root: &Path,
         identity: Identity,
         password: &str,
         device: &[u8],
+        hardware: Hardware,
     ) -> Result<Self, StoreError> {
         let dir = Self::account_dir(root, identity.account_id);
         create_private_dir(&dir).map_err(|e| StoreError::io("create the account folder", e))?;
         let lock = ProcessLock::new(&dir.join("lock"))?;
-        let salt = random_salt();
-        let key = Zeroizing::new(local_storage_key(
-            password.as_bytes(),
-            &salt,
-            LOCAL_STORAGE_KDF,
-        )?);
+        let made = NewKey::new_or_password_only(password, &hardware)?;
         let store = Self {
             dir,
             generation: 0,
             identity,
-            password_key: key,
-            suite: LOCAL_STORAGE_KDF.to_string(),
-            salt,
+            password_key: made.key,
+            suite: made.suite.to_string(),
+            salt: made.salt,
+            hardware,
+            hardware_key: made.hardware_key,
             _lock: lock,
         };
         create_private_dir(&store.generation_dir())
             .map_err(|e| StoreError::io("create the record folder", e))?;
+        store.write_hardware_key()?;
         store.write(DEVICE_RECORD, device)?;
         write_atomic(&store.dir.join(CURRENT_FILE), b"0")?;
         Ok(store)
@@ -409,6 +442,7 @@ impl Store {
         root: &Path,
         expected: &AccountEntry,
         password: &str,
+        hardware: Hardware,
     ) -> Result<(Self, Vec<u8>), StoreError> {
         let dir = Self::account_dir(root, expected.account_id);
         let lock = ProcessLock::new(&dir.join("lock"))?;
@@ -421,7 +455,10 @@ impl Store {
             .parse::<u64>()
             .map_err(|_| StoreError::Corrupt(CURRENT_FILE.to_string()))?;
         sweep_leftovers(&dir, generation);
-        let bytes = fs::read(dir.join(format!("g{generation}")).join(DEVICE_RECORD))
+        let folder = dir.join(format!("g{generation}"));
+        // Left by a crash straight after `protect` swapped the folders.
+        carry_out(&folder, &dir);
+        let bytes = fs::read(folder.join(DEVICE_RECORD))
             .map_err(|e| StoreError::io(format!("read {DEVICE_RECORD}"), e))?;
         let parsed = parse(DEVICE_RECORD, &bytes)?;
         let identity = parsed.identity.clone();
@@ -430,11 +467,21 @@ impl Store {
         if identity.account_id != expected.account_id || identity.server != expected.server {
             return Err(StoreError::Corrupt(DEVICE_RECORD.to_string()));
         }
-        let key = Zeroizing::new(local_storage_key(
-            password.as_bytes(),
+        let hardware_key = if needs_hardware(parsed.suite) {
+            Some(
+                fs::read(folder.join(HARDWARE_KEY_FILE))
+                    .map_err(|e| StoreError::io(format!("read {HARDWARE_KEY_FILE}"), e))?,
+            )
+        } else {
+            None
+        };
+        let key = storage_key(
+            password,
             &parsed.salt,
             parsed.suite,
-        )?);
+            &hardware,
+            hardware_key.as_deref(),
+        )?;
         let device = local_open(&key, DEVICE_RECORD, &identity.context(), parsed.sealed)
             .map_err(|_| StoreError::WrongPassword)?;
         let store = Self {
@@ -444,6 +491,8 @@ impl Store {
             password_key: key,
             suite: parsed.suite.to_string(),
             salt: parsed.salt,
+            hardware,
+            hardware_key,
             _lock: lock,
         };
         Ok((store, device))
@@ -456,9 +505,10 @@ impl Store {
         let key = self.password_key.clone();
         let salt = self.salt;
         let suite = self.suite.clone();
+        let hardware = self.hardware.clone();
+        let hardware_key = self.hardware_key.clone();
         move |password| {
-            local_storage_key(password.as_bytes(), &salt, &suite)
-                .map(Zeroizing::new)
+            storage_key(password, &salt, &suite, &hardware, hardware_key.as_deref())
                 .is_ok_and(|typed| *typed == *key)
         }
     }
@@ -524,7 +574,35 @@ impl Store {
     /// one whole generation that opens with one password.
     pub fn rekey(&mut self, password: &str, names: &[&str]) -> Result<(), StoreError> {
         let identity = self.identity.clone();
-        self.reseal(password, identity, names)
+        self.reseal(self.next_key(password)?, identity, names, &[])
+    }
+
+    /// A key to take over from the current one, and never a weaker one: an account
+    /// that needs the chip goes on needing it.
+    fn next_key(&self, password: &str) -> Result<NewKey, StoreError> {
+        if needs_hardware(&self.suite) {
+            NewKey::new(password, &self.hardware)
+        } else {
+            NewKey::new_or_password_only(password, &self.hardware)
+        }
+    }
+
+    /// Whether [`Self::protect`] has anything to do.
+    pub fn can_protect(&self) -> bool {
+        self.hardware.is_some() && !needs_hardware(&self.suite)
+    }
+
+    /// Moves an account that only the password protects to this device's security
+    /// chip as well, or leaves it as it was. `loose` names the files that sit in
+    /// the account's folder under [`Self::blob_sealer`] and would stop opening.
+    pub fn protect(
+        &mut self,
+        password: &str,
+        names: &[&str],
+        loose: &[&str],
+    ) -> Result<(), StoreError> {
+        let made = NewKey::new(password, &self.hardware)?;
+        self.reseal(made, self.identity.clone(), names, loose)
     }
 
     /// As [`Store::rekey`], also binding the records to a new username.
@@ -538,14 +616,22 @@ impl Store {
             username: username.to_string(),
             ..self.identity.clone()
         };
-        self.reseal(password, identity, names)
+        self.reseal(self.next_key(password)?, identity, names, &[])
+    }
+
+    fn write_hardware_key(&self) -> Result<(), StoreError> {
+        match &self.hardware_key {
+            Some(key) => write_atomic(&self.generation_dir().join(HARDWARE_KEY_FILE), key),
+            None => Ok(()),
+        }
     }
 
     fn reseal(
         &mut self,
-        password: &str,
+        made: NewKey,
         identity: Identity,
         names: &[&str],
+        loose: &[&str],
     ) -> Result<(), StoreError> {
         let mut records = Vec::new();
         for name in std::iter::once(&DEVICE_RECORD).chain(names) {
@@ -553,38 +639,62 @@ impl Store {
                 records.push((*name, Zeroizing::new(contents)));
             }
         }
-        let salt = random_salt();
-        let key = Zeroizing::new(local_storage_key(
-            password.as_bytes(),
-            &salt,
-            LOCAL_STORAGE_KDF,
-        )?);
         let next = Self {
             dir: self.dir.clone(),
             generation: self.generation + 1,
-            identity: identity.clone(),
-            password_key: key.clone(),
-            suite: LOCAL_STORAGE_KDF.to_string(),
-            salt,
+            identity,
+            password_key: made.key,
+            suite: made.suite.to_string(),
+            salt: made.salt,
+            hardware: self.hardware.clone(),
+            hardware_key: made.hardware_key,
             _lock: ProcessLock::none(),
         };
         let folder = next.generation_dir();
         let _ = fs::remove_dir_all(&folder);
         create_private_dir(&folder).map_err(|e| StoreError::io("create the record folder", e))?;
+        next.write_hardware_key()?;
         for (name, contents) in &records {
             next.write(name, contents)?;
         }
+        self.stage_loose(&next, loose)?;
         write_atomic(
             &self.dir.join(CURRENT_FILE),
             next.generation.to_string().as_bytes(),
         )?;
         let old = self.generation_dir();
         self.generation = next.generation;
-        self.identity = identity;
-        self.password_key = key;
-        self.suite = LOCAL_STORAGE_KDF.to_string();
-        self.salt = salt;
+        self.identity = next.identity;
+        self.password_key = next.password_key;
+        self.suite = next.suite;
+        self.salt = next.salt;
+        self.hardware_key = next.hardware_key;
+        carry_out(&folder, &self.dir);
         let _ = fs::remove_dir_all(old);
+        Ok(())
+    }
+
+    /// Seals the loose files again for `next`, inside its folder, so that they
+    /// change over with everything else.
+    fn stage_loose(&self, next: &Self, loose: &[&str]) -> Result<(), StoreError> {
+        let staged = next.generation_dir().join(CARRIED_DIR);
+        for name in loose {
+            let sealed = match fs::read(self.dir.join(name)) {
+                Ok(sealed) => sealed,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(StoreError::io(format!("read {name}"), error)),
+            };
+            // One that does not open now is already lost to its owner.
+            let Ok(contents) = self.blob_sealer().open(name, &sealed).map(Zeroizing::new) else {
+                continue;
+            };
+            create_private_dir(&staged)
+                .map_err(|e| StoreError::io("create the record folder", e))?;
+            write_atomic(
+                &staged.join(name),
+                &next.blob_sealer().seal(name, &contents)?,
+            )?;
+        }
         Ok(())
     }
 
@@ -606,6 +716,19 @@ impl Store {
         fs::remove_dir_all(&dir).map_err(|e| StoreError::io("delete the account folder", e))?;
         forget_account(root, account_id)
     }
+}
+
+/// Puts the files [`Store::stage_loose`] made in their place. One that will not
+/// move is tried again when the account is next opened.
+fn carry_out(folder: &Path, dir: &Path) {
+    let staged = folder.join(CARRIED_DIR);
+    let Ok(entries) = fs::read_dir(&staged) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let _ = fs::rename(entry.path(), dir.join(entry.file_name()));
+    }
+    let _ = fs::remove_dir(staged);
 }
 
 /// Clears what a crash can leave: temporary files, and generation folders other
@@ -636,7 +759,37 @@ fn sweep_leftovers(dir: &Path, current: u64) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use sealbook_crypto::{LOCAL_STORAGE_HARDWARE_KDF, LOCAL_STORAGE_KDF};
+
     use super::*;
+    use crate::hardware::fake::FakeChip;
+    use crate::hardware::HardwareKey;
+
+    /// Compared with the system's own mark, as a folder for temporary files may
+    /// be left out of backups with none.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_kept_out_of_backups_is_marked_as_time_machine_marks_one() {
+        let run = |program: &str, args: &[&str], dir: &Path| {
+            let out = std::process::Command::new(program)
+                .args(args)
+                .arg(dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            out.stdout
+        };
+        let mark = |dir: &Path| {
+            let name = "com.apple.metadata:com_apple_backup_excludeItem";
+            run("/usr/bin/xattr", &["-px", name], dir)
+        };
+        let (ours, theirs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        exclude_from_backups(ours.path()).unwrap();
+        run("/usr/bin/tmutil", &["addexclusion"], theirs.path());
+        assert_eq!(mark(ours.path()), mark(theirs.path()));
+    }
 
     fn identity() -> Identity {
         Identity {
@@ -660,11 +813,11 @@ mod tests {
     fn a_record_survives_closing_and_reopening_with_the_password() {
         let root = tempfile::tempdir().unwrap();
         let identity = identity();
-        let store = Store::create(root.path(), identity.clone(), "pw", b"device").unwrap();
+        let store = Store::create(root.path(), identity.clone(), "pw", b"device", None).unwrap();
         store.write(VAULT_RECORD, b"vault bytes").unwrap();
         drop(store);
 
-        let (store, device) = Store::open(root.path(), &entry(&identity), "pw").unwrap();
+        let (store, device) = Store::open(root.path(), &entry(&identity), "pw", None).unwrap();
         assert_eq!(device, b"device");
         assert_eq!(store.read(VAULT_RECORD).unwrap().unwrap(), b"vault bytes");
         assert_eq!(store.read(OUTBOX_RECORD).unwrap(), None);
@@ -674,9 +827,9 @@ mod tests {
     fn the_wrong_password_is_told_apart_from_a_damaged_file() {
         let root = tempfile::tempdir().unwrap();
         let identity = identity();
-        drop(Store::create(root.path(), identity.clone(), "pw", b"device").unwrap());
+        drop(Store::create(root.path(), identity.clone(), "pw", b"device", None).unwrap());
         assert!(matches!(
-            Store::open(root.path(), &entry(&identity), "nope"),
+            Store::open(root.path(), &entry(&identity), "nope", None),
             Err(StoreError::WrongPassword)
         ));
         let path = Store::account_dir(root.path(), identity.account_id)
@@ -684,7 +837,7 @@ mod tests {
             .join(DEVICE_RECORD);
         fs::write(&path, b"garbage").unwrap();
         assert!(matches!(
-            Store::open(root.path(), &entry(&identity), "pw"),
+            Store::open(root.path(), &entry(&identity), "pw", None),
             Err(StoreError::Corrupt(_))
         ));
     }
@@ -693,7 +846,7 @@ mod tests {
     fn a_record_copied_over_another_is_refused() {
         let root = tempfile::tempdir().unwrap();
         let identity = identity();
-        let store = Store::create(root.path(), identity.clone(), "pw", b"device").unwrap();
+        let store = Store::create(root.path(), identity.clone(), "pw", b"device", None).unwrap();
         store.write(VAULT_RECORD, b"the vault").unwrap();
         store.write(OUTBOX_RECORD, b"the outbox").unwrap();
         fs::copy(
@@ -715,8 +868,8 @@ mod tests {
             account_id: Uuid::from_u128(9),
             ..identity()
         };
-        let store = Store::create(root.path(), ours, "pw", b"device").unwrap();
-        let other = Store::create(root.path(), theirs, "pw", b"device").unwrap();
+        let store = Store::create(root.path(), ours, "pw", b"device", None).unwrap();
+        let other = Store::create(root.path(), theirs, "pw", b"device", None).unwrap();
         other.write(VAULT_RECORD, b"someone else's").unwrap();
         fs::copy(
             other.path().join("g0").join(VAULT_RECORD),
@@ -733,11 +886,11 @@ mod tests {
     fn a_device_record_for_another_server_is_refused() {
         let root = tempfile::tempdir().unwrap();
         let identity = identity();
-        drop(Store::create(root.path(), identity.clone(), "pw", b"device").unwrap());
+        drop(Store::create(root.path(), identity.clone(), "pw", b"device", None).unwrap());
         let mut asked = entry(&identity);
         asked.server = "https://elsewhere".into();
         assert!(matches!(
-            Store::open(root.path(), &asked, "pw"),
+            Store::open(root.path(), &asked, "pw", None),
             Err(StoreError::Corrupt(_))
         ));
     }
@@ -746,13 +899,13 @@ mod tests {
     fn a_leftover_temporary_file_is_ignored_and_swept() {
         let root = tempfile::tempdir().unwrap();
         let identity = identity();
-        let store = Store::create(root.path(), identity.clone(), "pw", b"device").unwrap();
+        let store = Store::create(root.path(), identity.clone(), "pw", b"device", None).unwrap();
         store.write(VAULT_RECORD, b"good").unwrap();
         let leftover = store.path().join("g0").join("vault.sbx.99.0.tmp");
         fs::write(&leftover, b"half a write").unwrap();
         drop(store);
 
-        let (store, _) = Store::open(root.path(), &entry(&identity), "pw").unwrap();
+        let (store, _) = Store::open(root.path(), &entry(&identity), "pw", None).unwrap();
         assert_eq!(store.read(VAULT_RECORD).unwrap().unwrap(), b"good");
         assert!(!leftover.exists());
     }
@@ -761,30 +914,31 @@ mod tests {
     fn a_second_open_of_the_same_account_is_refused_until_the_first_closes() {
         let root = tempfile::tempdir().unwrap();
         let identity = identity();
-        let first = Store::create(root.path(), identity.clone(), "pw", b"device").unwrap();
+        let first = Store::create(root.path(), identity.clone(), "pw", b"device", None).unwrap();
         assert!(matches!(
-            Store::open(root.path(), &entry(&identity), "pw"),
+            Store::open(root.path(), &entry(&identity), "pw", None),
             Err(StoreError::Locked)
         ));
         drop(first);
-        assert!(Store::open(root.path(), &entry(&identity), "pw").is_ok());
+        assert!(Store::open(root.path(), &entry(&identity), "pw", None).is_ok());
     }
 
     #[test]
     fn rekeying_moves_every_record_to_the_new_password() {
         let root = tempfile::tempdir().unwrap();
         let identity = identity();
-        let mut store = Store::create(root.path(), identity.clone(), "old", b"device").unwrap();
+        let mut store =
+            Store::create(root.path(), identity.clone(), "old", b"device", None).unwrap();
         store.write(VAULT_RECORD, b"vault").unwrap();
         store.write(OUTBOX_RECORD, b"outbox").unwrap();
         store.rekey("new", &[VAULT_RECORD, OUTBOX_RECORD]).unwrap();
         drop(store);
 
         assert!(matches!(
-            Store::open(root.path(), &entry(&identity), "old"),
+            Store::open(root.path(), &entry(&identity), "old", None),
             Err(StoreError::WrongPassword)
         ));
-        let (store, device) = Store::open(root.path(), &entry(&identity), "new").unwrap();
+        let (store, device) = Store::open(root.path(), &entry(&identity), "new", None).unwrap();
         assert_eq!(device, b"device");
         assert_eq!(store.read(VAULT_RECORD).unwrap().unwrap(), b"vault");
         assert_eq!(store.read(OUTBOX_RECORD).unwrap().unwrap(), b"outbox");
@@ -794,13 +948,14 @@ mod tests {
     fn renaming_binds_the_records_to_the_new_name_and_opens_under_a_stale_entry() {
         let root = tempfile::tempdir().unwrap();
         let identity = identity();
-        let mut store = Store::create(root.path(), identity.clone(), "pw", b"device").unwrap();
+        let mut store =
+            Store::create(root.path(), identity.clone(), "pw", b"device", None).unwrap();
         store.write(VAULT_RECORD, b"vault").unwrap();
         store.rename("pw", "grace", &[VAULT_RECORD]).unwrap();
         assert_eq!(store.read(VAULT_RECORD).unwrap().unwrap(), b"vault");
         drop(store);
 
-        let (store, _) = Store::open(root.path(), &entry(&identity), "pw").unwrap();
+        let (store, _) = Store::open(root.path(), &entry(&identity), "pw", None).unwrap();
         assert_eq!(store.identity().username, "grace");
         assert_eq!(store.read(VAULT_RECORD).unwrap().unwrap(), b"vault");
     }
@@ -809,7 +964,7 @@ mod tests {
     fn a_rekey_cut_short_before_the_swap_leaves_the_old_password_working() {
         let root = tempfile::tempdir().unwrap();
         let identity = identity();
-        let store = Store::create(root.path(), identity.clone(), "old", b"device").unwrap();
+        let store = Store::create(root.path(), identity.clone(), "old", b"device", None).unwrap();
         store.write(VAULT_RECORD, b"vault").unwrap();
         // A crash after some of the next generation was written, before `current`
         // moved: the pointer still names g0.
@@ -818,7 +973,7 @@ mod tests {
         fs::write(partial.join(DEVICE_RECORD), b"half of the new generation").unwrap();
         drop(store);
 
-        let (store, device) = Store::open(root.path(), &entry(&identity), "old").unwrap();
+        let (store, device) = Store::open(root.path(), &entry(&identity), "old", None).unwrap();
         assert_eq!(device, b"device");
         assert_eq!(store.read(VAULT_RECORD).unwrap().unwrap(), b"vault");
         assert!(!partial.exists());
@@ -828,15 +983,203 @@ mod tests {
     fn an_old_generation_left_by_a_crash_after_the_swap_is_swept() {
         let root = tempfile::tempdir().unwrap();
         let identity = identity();
-        let mut store = Store::create(root.path(), identity.clone(), "old", b"device").unwrap();
+        let mut store =
+            Store::create(root.path(), identity.clone(), "old", b"device", None).unwrap();
         store.rekey("new", &[]).unwrap();
         let stale = store.path().join("g0");
         fs::create_dir_all(&stale).unwrap();
         fs::write(stale.join("device.sbx"), b"stale").unwrap();
         drop(store);
-        let (store, device) = Store::open(root.path(), &entry(&identity), "new").unwrap();
+        let (store, device) = Store::open(root.path(), &entry(&identity), "new", None).unwrap();
         assert_eq!(device, b"device");
         assert!(!store.path().join("g0").exists());
+    }
+
+    const EVERYTHING: [&str; 2] = [VAULT_RECORD, OUTBOX_RECORD];
+
+    fn suite_on_disk(store: &Store) -> String {
+        let bytes = fs::read(store.generation_dir().join(DEVICE_RECORD)).unwrap();
+        parse(DEVICE_RECORD, &bytes).unwrap().suite.to_string()
+    }
+
+    fn protected(root: &Path, chip: &Arc<FakeChip>) -> Store {
+        let store = Store::create(root, identity(), "pw", b"device", Some(chip.clone())).unwrap();
+        store.write(VAULT_RECORD, b"vault").unwrap();
+        assert_eq!(suite_on_disk(&store), LOCAL_STORAGE_HARDWARE_KDF);
+        store
+    }
+
+    #[test]
+    fn a_protected_account_opens_only_with_its_own_chip() {
+        let root = tempfile::tempdir().unwrap();
+        let chip = FakeChip::new(1);
+        drop(protected(root.path(), &chip));
+        let open = |password: &str, hardware: Hardware| {
+            Store::open(root.path(), &entry(&identity()), password, hardware)
+        };
+
+        let (store, device) = open("pw", Some(chip.clone())).unwrap();
+        assert_eq!(device, b"device");
+        assert_eq!(store.read(VAULT_RECORD).unwrap().unwrap(), b"vault");
+        assert!(store.password_check()("pw"));
+        assert!(!store.password_check()("nope"));
+        assert!(!store.can_protect());
+        drop(store);
+
+        assert!(matches!(
+            open("nope", Some(chip.clone())),
+            Err(StoreError::WrongPassword)
+        ));
+        for elsewhere in [None, Some(FakeChip::new(2) as Arc<dyn HardwareKey>)] {
+            assert!(matches!(
+                open("pw", elsewhere),
+                Err(StoreError::OtherDevice)
+            ));
+        }
+        chip.broken.store(true, Ordering::Relaxed);
+        assert!(matches!(
+            open("pw", Some(chip.clone())),
+            Err(StoreError::Hardware(_))
+        ));
+        chip.broken.store(false, Ordering::Relaxed);
+        assert!(open("pw", Some(chip)).is_ok());
+    }
+
+    #[test]
+    fn protecting_an_older_account_keeps_every_record_and_loose_file() {
+        let root = tempfile::tempdir().unwrap();
+        let account = entry(&identity());
+        let store = Store::create(root.path(), identity(), "pw", b"device", None).unwrap();
+        store.write(VAULT_RECORD, b"vault").unwrap();
+        store.write(OUTBOX_RECORD, b"outbox").unwrap();
+        let queue = store.path().join("queue.sbx");
+        fs::write(
+            &queue,
+            store.blob_sealer().seal("queue.sbx", b"uploads").unwrap(),
+        )
+        .unwrap();
+        fs::write(store.path().join("junk.sbx"), b"junk").unwrap();
+        assert!(!store.can_protect(), "there is no chip");
+        drop(store);
+
+        let chip = FakeChip::new(1);
+        let hardware: Hardware = Some(chip.clone());
+        let (mut store, _) = Store::open(root.path(), &account, "pw", hardware.clone()).unwrap();
+        assert!(store.can_protect());
+        store
+            .protect("pw", &EVERYTHING, &["queue.sbx", "junk.sbx", "absent.sbx"])
+            .unwrap();
+        assert!(!store.can_protect());
+        let check = |store: &Store| {
+            assert_eq!(suite_on_disk(store), LOCAL_STORAGE_HARDWARE_KDF);
+            assert_eq!(store.read(VAULT_RECORD).unwrap().unwrap(), b"vault");
+            assert_eq!(store.read(OUTBOX_RECORD).unwrap().unwrap(), b"outbox");
+            let sealed = fs::read(&queue).unwrap();
+            assert_eq!(
+                store.blob_sealer().open("queue.sbx", &sealed).unwrap(),
+                b"uploads"
+            );
+        };
+        check(&store);
+        assert!(!store.path().join("g0").exists());
+        assert!(!store.generation_dir().join(CARRIED_DIR).exists());
+        drop(store);
+
+        let (store, device) = Store::open(root.path(), &account, "pw", hardware).unwrap();
+        assert_eq!(device, b"device");
+        check(&store);
+    }
+
+    #[test]
+    fn protecting_that_fails_leaves_the_account_as_it_was() {
+        let root = tempfile::tempdir().unwrap();
+        let account = entry(&identity());
+        drop(Store::create(root.path(), identity(), "pw", b"device", None).unwrap());
+        let chip = FakeChip::new(1);
+        chip.broken.store(true, Ordering::Relaxed);
+        let (mut store, _) = Store::open(root.path(), &account, "pw", Some(chip)).unwrap();
+        assert!(matches!(
+            store.protect("pw", &EVERYTHING, &[]),
+            Err(StoreError::Hardware(_))
+        ));
+        assert_eq!(suite_on_disk(&store), LOCAL_STORAGE_KDF);
+        store.write(VAULT_RECORD, b"vault").unwrap();
+        drop(store);
+        assert!(Store::open(root.path(), &account, "pw", None).is_ok());
+    }
+
+    #[test]
+    fn a_crash_while_protecting_loses_nothing_on_either_side_of_the_swap() {
+        let root = tempfile::tempdir().unwrap();
+        let account = entry(&identity());
+        let hardware: Hardware = Some(FakeChip::new(1));
+        let store = Store::create(root.path(), identity(), "pw", b"device", None).unwrap();
+        let queue = store.path().join("queue.sbx");
+        let sealed = store.blob_sealer().seal("queue.sbx", b"uploads").unwrap();
+        fs::write(&queue, &sealed).unwrap();
+
+        // Before: the new folder is there and `current` still names the old one.
+        let staged = store.path().join("g1").join(CARRIED_DIR);
+        fs::create_dir_all(&staged).unwrap();
+        fs::write(staged.join("queue.sbx"), b"sealed for g1").unwrap();
+        drop(store);
+        let (mut store, _) = Store::open(root.path(), &account, "pw", hardware.clone()).unwrap();
+        assert_eq!(fs::read(&queue).unwrap(), sealed);
+
+        // After: `current` names the new folder and the file has not moved out.
+        store.protect("pw", &[], &["queue.sbx"]).unwrap();
+        let staged = store.generation_dir().join(CARRIED_DIR);
+        fs::create_dir_all(&staged).unwrap();
+        fs::rename(&queue, staged.join("queue.sbx")).unwrap();
+        fs::write(&queue, &sealed).unwrap();
+        drop(store);
+        let (store, _) = Store::open(root.path(), &account, "pw", hardware).unwrap();
+        assert_eq!(
+            store
+                .blob_sealer()
+                .open("queue.sbx", &fs::read(&queue).unwrap())
+                .unwrap(),
+            b"uploads"
+        );
+    }
+
+    #[test]
+    fn a_new_password_or_name_keeps_the_chip_and_never_drops_it() {
+        let root = tempfile::tempdir().unwrap();
+        let chip = FakeChip::new(1);
+        let mut store = protected(root.path(), &chip);
+        let first = store.hardware_key.clone();
+        store.rekey("new", &EVERYTHING).unwrap();
+        assert_ne!(store.hardware_key, first);
+        store.rename("new", "grace", &EVERYTHING).unwrap();
+        assert_eq!(suite_on_disk(&store), LOCAL_STORAGE_HARDWARE_KDF);
+
+        chip.broken.store(true, Ordering::Relaxed);
+        assert!(matches!(
+            store.rekey("newer", &EVERYTHING),
+            Err(StoreError::Hardware(_))
+        ));
+        chip.broken.store(false, Ordering::Relaxed);
+        drop(store);
+        let (store, _) = Store::open(root.path(), &entry(&identity()), "new", Some(chip)).unwrap();
+        assert_eq!(store.identity().username, "grace");
+        assert_eq!(store.read(VAULT_RECORD).unwrap().unwrap(), b"vault");
+    }
+
+    #[test]
+    fn a_chip_that_fails_does_not_stop_a_new_account_or_password() {
+        let root = tempfile::tempdir().unwrap();
+        let chip = FakeChip::new(1);
+        chip.broken.store(true, Ordering::Relaxed);
+        let mut store =
+            Store::create(root.path(), identity(), "pw", b"device", Some(chip.clone())).unwrap();
+        assert_eq!(suite_on_disk(&store), LOCAL_STORAGE_KDF);
+        assert!(store.can_protect());
+        store.rekey("new", &[]).unwrap();
+        assert_eq!(suite_on_disk(&store), LOCAL_STORAGE_KDF);
+        chip.broken.store(false, Ordering::Relaxed);
+        store.rekey("newer", &[]).unwrap();
+        assert_eq!(suite_on_disk(&store), LOCAL_STORAGE_HARDWARE_KDF);
     }
 
     #[cfg(unix)]
@@ -852,7 +1195,7 @@ mod tests {
         // Not there yet: `tempdir` itself is already private.
         let root = temp.path().join("data");
         let identity = identity();
-        let mut store = Store::create(&root, identity.clone(), "pw", b"device").unwrap();
+        let mut store = Store::create(&root, identity.clone(), "pw", b"device", None).unwrap();
         store.write(VAULT_RECORD, b"vault").unwrap();
         remember_account(&root, entry(&identity)).unwrap();
 
@@ -881,12 +1224,12 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let identity = identity();
-        let store = Store::create(root.path(), identity.clone(), "pw", b"device").unwrap();
+        let store = Store::create(root.path(), identity.clone(), "pw", b"device", None).unwrap();
         let account = store.path().to_path_buf();
         drop(store);
         fs::set_permissions(&account, fs::Permissions::from_mode(0o755)).unwrap();
 
-        Store::open(root.path(), &entry(&identity), "pw").unwrap();
+        Store::open(root.path(), &entry(&identity), "pw", None).unwrap();
         assert_eq!(mode(&account), 0o700);
     }
 

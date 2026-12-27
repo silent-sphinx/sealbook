@@ -425,6 +425,142 @@ async fn each_pairing_step_happens_once_and_only_from_the_answering_device() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Puts every session past the server's recent-login window. Blocking, so that a
+/// phrase check, which is not async, can call it.
+fn age_sessions(db: &std::path::Path) {
+    let url = format!("sqlite://{}", db.display());
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
+                sqlx::query("UPDATE sessions SET created_at = created_at - 301")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                pool.close().await;
+            });
+    })
+    .join()
+    .unwrap();
+}
+
+/// The CLI signs in and then waits at its prompt for the new phrase, for as long
+/// as writing it down takes.
+#[tokio::test]
+async fn a_slow_phrase_check_does_not_fail_a_rotation() {
+    let dir = std::env::temp_dir().join(format!("sealbook-slow-phrase-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+    let password = "correct horse battery";
+    let mut slow_check = |_: &str| {
+        age_sessions(&db);
+        Ok(())
+    };
+
+    let mut outcomes = Vec::new();
+    for path in ["phrase", "revoke", "owed"] {
+        let username = format!("slow{path}alice");
+        let mut owner = SealbookClient::plaintext_http();
+        owner.register(&base, &username, password).await.unwrap();
+        let epoch = owner.server_key_epoch().await.unwrap();
+        let result = match path {
+            "phrase" => {
+                owner
+                    .rotate_confirmed(&[], Some(password), &mut slow_check)
+                    .await
+            }
+            "revoke" => {
+                let mut joiner = SealbookClient::plaintext_http();
+                let pairing = joiner.pair_join(&base, &username).await.unwrap();
+                let response = owner.pair_respond(&pairing.code).await.unwrap();
+                joiner.pair_join_step(&pairing, "test").await.unwrap();
+                let preview = owner.pair_preview_step(&response).await.unwrap().unwrap();
+                owner.pair_approve(&response, &preview).await.unwrap();
+                owner
+                    .revoke_devices(&[preview.device.device_id], Some(password), &mut slow_check)
+                    .await
+            }
+            _ => {
+                owner
+                    .complete_rotation(password, &[], &mut slow_check)
+                    .await
+            }
+        };
+        let rotated = owner.server_key_epoch().await.unwrap() == epoch + 1;
+        outcomes.push((path, rotated, result.map(|_| ()).map_err(|e| e.to_string())));
+    }
+    assert!(
+        outcomes
+            .iter()
+            .all(|(_, rotated, result)| *rotated && result.is_ok()),
+        "{outcomes:#?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Approving hands over the vault key, so a stolen device that is still signed
+/// in must not be able to do it without the password.
+#[tokio::test]
+async fn approving_a_device_needs_a_recent_login() {
+    let dir = std::env::temp_dir().join(format!("sealbook-pair-recent-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+    let password = "correct horse battery";
+    let mut owner = SealbookClient::plaintext_http();
+    owner
+        .register(&base, "recentalice", password)
+        .await
+        .unwrap();
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sessions SET created_at = created_at - 301")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut joiner = SealbookClient::plaintext_http();
+    let pairing = joiner.pair_join(&base, "recentalice").await.unwrap();
+    let response = owner.pair_respond(&pairing.code).await.expect("respond");
+    assert_eq!(
+        joiner.pair_join_step(&pairing, "test").await.unwrap(),
+        PairJoinPoll::Confirm
+    );
+    let preview = owner.pair_preview_step(&response).await.unwrap().unwrap();
+    let refused = owner
+        .pair_approve(&response, &preview)
+        .await
+        .expect_err("an old login cannot approve a device");
+    assert_eq!(refused.http_status(), Some(401));
+    assert!(
+        refused.to_string().contains("recent login required"),
+        "{refused}"
+    );
+    let devices: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM devices")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(devices, 1);
+
+    // The refusal does not spend the pairing.
+    owner.login(password).await.expect("sign in again");
+    owner
+        .pair_approve(&response, &preview)
+        .await
+        .expect("a recent login approves");
+    assert_eq!(
+        joiner.pair_join_step(&pairing, "test").await.unwrap(),
+        PairJoinPoll::Ready
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn recover_with_phrase_on_new_device() {
     let dir = std::env::temp_dir().join(format!("sealbook-recover-{}", Uuid::new_v4()));
@@ -1837,13 +1973,19 @@ async fn a_client_tells_a_sealbook_server_from_anything_else() {
             get(|| async { r#"{"protocol":"h2"}"# }),
         )
         .route(
+            "/moved/health/crypto",
+            get(move || async move {
+                axum::response::Redirect::temporary(&format!("{base}/health/crypto"))
+            }),
+        )
+        .route(
             "/down/health/crypto",
             get(|| async { StatusCode::BAD_GATEWAY }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let other = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    for path in ["page", "json", "other", "missing"] {
+    for path in ["page", "json", "other", "moved", "missing"] {
         let error = client
             .server_profile(&format!("{other}/{path}"))
             .await
@@ -2010,6 +2152,101 @@ async fn login_start_rejects_a_classically_valid_but_pq_forged_proof() {
         .await
         .unwrap();
     assert_eq!(response.status(), 401);
+}
+
+async fn post_auth(base: &str, request: &sealbook_core::AuthRequest) -> reqwest::Response {
+    reqwest::Client::new()
+        .post(format!("{base}{}", request.path))
+        .header("content-type", "application/json")
+        .body(request.body.clone())
+        .send()
+        .await
+        .unwrap()
+}
+
+/// Runs a login up to its last message and returns that message unsent.
+async fn park_login(
+    base: &str,
+    state: &sealbook_core::CoreDeviceState,
+    password: &str,
+) -> sealbook_core::AuthRequest {
+    let challenge =
+        sealbook_core::login_challenge_request(&state.username, state.device_id).unwrap();
+    let response = post_auth(base, &challenge).await;
+    assert_eq!(response.status(), 200);
+    let challenged = response.text().await.unwrap();
+
+    let opaque = sealbook_core::opaque_login_start(password).unwrap();
+    let starting = sealbook_core::login_start_request(state, &opaque.request, &challenged).unwrap();
+    let response = post_auth(base, &starting.request).await;
+    assert_eq!(response.status(), 200);
+    let started = response.text().await.unwrap();
+
+    sealbook_core::login_finish_request(
+        state,
+        &opaque.state,
+        password,
+        &starting.challenge,
+        &started,
+    )
+    .unwrap()
+}
+
+/// Changing the password deletes every session, so a login started with the old
+/// password must not be able to finish afterwards and mint a new one.
+#[tokio::test]
+async fn a_login_started_before_a_password_change_cannot_finish_after_it() {
+    let dir = std::env::temp_dir().join(format!("sealbook-parked-change-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+
+    let old_password = "correct horse battery";
+    let mut owner = SealbookClient::plaintext_http();
+    owner
+        .register(&base, "parkalice", old_password)
+        .await
+        .expect("register");
+    let state = owner.core_state().unwrap();
+
+    // Without a change in between, the same delayed finish is a normal login.
+    let undisturbed = park_login(&base, &state, old_password).await;
+    assert_eq!(post_auth(&base, &undisturbed).await.status(), 200);
+
+    let parked = park_login(&base, &state, old_password).await;
+    owner
+        .change_password(old_password, "a different passphrase")
+        .await
+        .expect("password change");
+    assert_eq!(post_auth(&base, &parked).await.status(), 401);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Recovery replaces the password too, so it has to end parked logins as well.
+#[tokio::test]
+async fn a_login_started_before_a_recovery_cannot_finish_after_it() {
+    let dir = std::env::temp_dir().join(format!("sealbook-parked-recover-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+
+    let old_password = "correct horse battery";
+    let mut owner = SealbookClient::plaintext_http();
+    let phrase = owner
+        .register(&base, "parkbob", old_password)
+        .await
+        .expect("register");
+    let state = owner.core_state().unwrap();
+
+    let parked = park_login(&base, &state, old_password).await;
+    SealbookClient::plaintext_http()
+        .recover(&base, "parkbob", &phrase, "a different passphrase")
+        .await
+        .expect("recover");
+    assert_eq!(post_auth(&base, &parked).await.status(), 401);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A recovery proof must satisfy both signature schemes. Forging only Ed25519,
@@ -3081,6 +3318,408 @@ async fn a_password_change_without_a_device_signature_is_refused() {
     assert!(owner.list_contacts().await.is_ok());
 }
 
+async fn authed_post(url: String, token: &str, body: String) -> String {
+    reqwest::Client::new()
+        .post(url)
+        .bearer_auth(token)
+        .header("content-type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap()
+}
+
+/// A request can pass its first checks and then wait for the write lock behind
+/// the very change that locks its device out. It must not take effect after it.
+#[tokio::test]
+async fn an_operation_waiting_behind_its_own_revocation_is_refused() {
+    let dir = std::env::temp_dir().join(format!("sealbook-revoke-race-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+    let password = "correct horse battery";
+    let mut owner = SealbookClient::plaintext_http();
+    owner
+        .register(&base, "racealice", password)
+        .await
+        .expect("register");
+    let state = owner.core_state().unwrap();
+    let token = state.session_token.clone().unwrap();
+    let (collection, attachment) = (state.collection_id, Uuid::new_v4());
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE saved_sessions AS SELECT * FROM sessions")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut outcomes = Vec::new();
+    // The account deletion is last, since nothing could follow it if it worked.
+    for op in [
+        "attachment-create",
+        "attachment-commit",
+        "attachment-delete",
+        "username",
+        "password",
+        "delete",
+    ] {
+        for lockout in [
+            "UPDATE devices SET revoked_at = 1",
+            // What a password change, a rename or a recovery does.
+            "DELETE FROM sessions",
+        ] {
+            let challenge = |kind: &str| {
+                authed_post(format!("{base}/v2/{kind}/challenge"), &token, "{}".into())
+            };
+            let (method, path, body) = match op {
+                "attachment-create" => {
+                    let plan = sealbook_core::AttachmentPlan {
+                        attachment_id: attachment,
+                        key: String::new(),
+                        byte_size: 1000,
+                        padded_size: 1024,
+                        chunk_size: 1024,
+                        chunk_count: 1,
+                    };
+                    let request = sealbook_core::attachment_create_request(
+                        &state,
+                        collection,
+                        &plan,
+                        &challenge("attachments").await,
+                    )
+                    .unwrap();
+                    ("POST", request.path, request.body)
+                }
+                "attachment-commit" => {
+                    let request = sealbook_core::attachment_commit_request(
+                        &state,
+                        collection,
+                        attachment,
+                        &challenge("attachments").await,
+                    )
+                    .unwrap();
+                    ("POST", request.path, request.body)
+                }
+                "attachment-delete" => {
+                    let request = sealbook_core::attachment_delete_request(
+                        &state,
+                        collection,
+                        attachment,
+                        &challenge("attachments").await,
+                    )
+                    .unwrap();
+                    ("DELETE", request.path, request.body)
+                }
+                "delete" => {
+                    let request =
+                        sealbook_core::delete_account_request(&state, &challenge("account").await)
+                            .unwrap();
+                    ("DELETE", request.path, request.body.into_bytes())
+                }
+                _ => {
+                    let opaque = sealbook_core::opaque_register_start(password).unwrap();
+                    let start =
+                        sealbook_core::password_change_start_request(&opaque.request).unwrap();
+                    let started = sealbook_core::password_change_start_accept(
+                        &authed_post(format!("{base}{}", start.path), &token, start.body).await,
+                    )
+                    .unwrap();
+                    let upload = sealbook_core::opaque_register_upload(
+                        &opaque.state,
+                        password,
+                        &started.opaque_response,
+                    )
+                    .unwrap();
+                    let request = if op == "password" {
+                        sealbook_core::change_password_request(&state, &upload, &started)
+                            .unwrap()
+                            .request
+                    } else {
+                        sealbook_core::change_username_request(
+                            &state,
+                            "racebob",
+                            &upload,
+                            &challenge("account").await,
+                        )
+                        .unwrap()
+                    };
+                    ("POST", request.path, request.body.into_bytes())
+                }
+            };
+
+            let mut revocation = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            let request = tokio::spawn(
+                reqwest::Client::new()
+                    .request(method.parse().unwrap(), format!("{base}{path}"))
+                    .bearer_auth(&token)
+                    .header("content-type", "application/json")
+                    .body(body)
+                    .send(),
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            assert!(!request.is_finished(), "{op} waits for the write lock");
+            sqlx::query(lockout)
+                .execute(&mut *revocation)
+                .await
+                .unwrap();
+            revocation.commit().await.unwrap();
+
+            let status = request.await.unwrap().unwrap().status().as_u16();
+            outcomes.push((op, lockout, status));
+            if op == "delete" && status != 401 {
+                break;
+            }
+            for restore in [
+                "UPDATE devices SET revoked_at = NULL",
+                "INSERT OR REPLACE INTO sessions SELECT * FROM saved_sessions",
+            ] {
+                sqlx::query(restore).execute(&pool).await.unwrap();
+            }
+        }
+    }
+    let allowed: Vec<_> = outcomes
+        .iter()
+        .filter(|(_, _, status)| *status != 401)
+        .collect();
+    assert!(allowed.is_empty(), "not refused: {allowed:#?}");
+    assert_eq!(outcomes.len(), 12);
+
+    // Nothing was applied, so the account still opens as it was.
+    owner.login(password).await.expect("login");
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same for a rotation, which would otherwise replace the collection key and
+/// the recovery phrase from a session the account holder had just ended.
+#[tokio::test]
+async fn a_rotation_waiting_behind_its_own_lockout_is_refused() {
+    let dir = std::env::temp_dir().join(format!("sealbook-rotate-race-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+    let mut owner = SealbookClient::plaintext_http();
+    owner
+        .register(&base, "rotateracealice", "correct horse battery")
+        .await
+        .expect("register");
+    let epoch = owner.server_key_epoch().await.unwrap();
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE saved_sessions AS SELECT * FROM sessions")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut outcomes = Vec::new();
+    for lockout in ["UPDATE devices SET revoked_at = 1", "DELETE FROM sessions"] {
+        let mut revocation = None;
+        let result = owner
+            // The gate runs once the rotation is signed, just before it is sent.
+            .rotate_gated(&[], None, async |_| {
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+                revocation = Some(tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    sqlx::query(lockout).execute(&mut *tx).await.unwrap();
+                    tx.commit().await.unwrap();
+                }));
+                Ok(())
+            })
+            .await;
+        let revocation = revocation.expect("the rotation reached its gate");
+        assert!(
+            revocation.is_finished(),
+            "the rotation waits for the write lock"
+        );
+        revocation.await.unwrap();
+        outcomes.push((lockout, result.map(|_| ()).map_err(|e| e.to_string())));
+        for restore in [
+            "UPDATE devices SET revoked_at = NULL",
+            "INSERT OR REPLACE INTO sessions SELECT * FROM saved_sessions",
+        ] {
+            sqlx::query(restore).execute(&pool).await.unwrap();
+        }
+    }
+    assert!(
+        outcomes
+            .iter()
+            .all(|(_, result)| matches!(result, Err(e) if e.contains("invalid token"))),
+        "not refused as locked out: {outcomes:#?}"
+    );
+    assert_eq!(owner.server_key_epoch().await.unwrap(), epoch);
+
+    // With its session intact, the same rotation goes through.
+    owner
+        .rotate_gated(&[], None, async |_| Ok(()))
+        .await
+        .expect("rotate");
+    assert_eq!(owner.server_key_epoch().await.unwrap(), epoch + 1);
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same for a pairing approval, which would otherwise add a device to the
+/// account from a session the account holder had just ended.
+#[tokio::test]
+async fn a_pairing_approval_waiting_behind_its_own_lockout_is_refused() {
+    let dir = std::env::temp_dir().join(format!("sealbook-pair-race-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+    let mut owner = SealbookClient::plaintext_http();
+    owner
+        .register(&base, "pairracealice", "correct horse battery")
+        .await
+        .expect("register");
+    let mut joiner = SealbookClient::plaintext_http();
+    let pairing = joiner.pair_join(&base, "pairracealice").await.unwrap();
+    let response = owner.pair_respond(&pairing.code).await.unwrap();
+    joiner
+        .pair_join_step(&pairing, "test device")
+        .await
+        .unwrap();
+    let preview = owner
+        .pair_preview_step(&response)
+        .await
+        .unwrap()
+        .expect("the joining device has replied");
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE saved_sessions AS SELECT * FROM sessions")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut outcomes = Vec::new();
+    for lockout in ["UPDATE devices SET revoked_at = 1", "DELETE FROM sessions"] {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let revocation = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            sqlx::query(lockout).execute(&mut *tx).await.unwrap();
+            tx.commit().await.unwrap();
+        });
+        let result = owner.pair_approve(&response, &preview).await;
+        assert!(
+            revocation.is_finished(),
+            "the approval waits for the write lock"
+        );
+        revocation.await.unwrap();
+        let devices: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM devices")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        outcomes.push((
+            lockout,
+            devices,
+            result.map(|_| ()).map_err(|e| e.to_string()),
+        ));
+        for restore in [
+            "UPDATE devices SET revoked_at = NULL",
+            "INSERT OR REPLACE INTO sessions SELECT * FROM saved_sessions",
+        ] {
+            sqlx::query(restore).execute(&pool).await.unwrap();
+        }
+    }
+    assert!(
+        outcomes.iter().all(|(_, devices, result)| *devices == 1
+            && matches!(result, Err(e) if e.contains("invalid token"))),
+        "not refused as locked out: {outcomes:#?}"
+    );
+
+    // With its session intact, the same approval goes through.
+    owner
+        .pair_approve(&response, &preview)
+        .await
+        .expect("approve");
+    assert_eq!(
+        joiner
+            .pair_join_step(&pairing, "test device")
+            .await
+            .unwrap(),
+        PairJoinPoll::Ready
+    );
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same for object writes, sent one at a time and as a batch.
+#[tokio::test]
+async fn an_object_write_waiting_behind_its_own_lockout_is_refused() {
+    let dir = std::env::temp_dir().join(format!("sealbook-write-race-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+    let mut owner = SealbookClient::plaintext_http();
+    owner
+        .register(&base, "writeracealice", "correct horse battery")
+        .await
+        .expect("register");
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE saved_sessions AS SELECT * FROM sessions")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let card = r#"{"@type":"Card","name":{"full":"Ada Lovelace"}}"#;
+
+    let mut outcomes = Vec::new();
+    for op in ["single", "batch"] {
+        for lockout in ["UPDATE devices SET revoked_at = 1", "DELETE FROM sessions"] {
+            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            let revocation = tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                sqlx::query(lockout).execute(&mut *tx).await.unwrap();
+                tx.commit().await.unwrap();
+            });
+            let result = if op == "single" {
+                owner.put_contact(Uuid::new_v4(), card).await
+            } else {
+                owner
+                    .put_contacts(&[(Uuid::new_v4(), card), (Uuid::new_v4(), card)])
+                    .await
+            };
+            assert!(
+                revocation.is_finished(),
+                "the {op} write waits for the write lock"
+            );
+            revocation.await.unwrap();
+            outcomes.push((op, lockout, result.map_err(|e| e.to_string())));
+            for restore in [
+                "UPDATE devices SET revoked_at = NULL",
+                "INSERT OR REPLACE INTO sessions SELECT * FROM saved_sessions",
+            ] {
+                sqlx::query(restore).execute(&pool).await.unwrap();
+            }
+        }
+    }
+    assert!(
+        outcomes
+            .iter()
+            .all(|(_, _, result)| matches!(result, Err(e) if e.contains("invalid token"))),
+        "not refused as locked out: {outcomes:#?}"
+    );
+    assert!(owner.list_contacts().await.unwrap().is_empty());
+
+    // With its session intact, the same writes go through.
+    owner.put_contact(Uuid::new_v4(), card).await.expect("put");
+    owner
+        .put_contacts(&[(Uuid::new_v4(), card), (Uuid::new_v4(), card)])
+        .await
+        .expect("batch");
+    assert_eq!(owner.list_contacts().await.unwrap().len(), 3);
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Deleting an account needs a device signature too.
 #[tokio::test]
 async fn deleting_an_account_without_a_device_signature_is_refused() {
@@ -3348,6 +3987,128 @@ async fn a_write_past_the_object_quota_is_refused() {
         )
         .await
         .expect("an update must not count as a new object");
+}
+
+/// The log keeps a full copy of every write, so it has to be held to its budget
+/// as the writes land: the periodic sweep is minutes apart, which is long enough
+/// to fill a disk.
+#[tokio::test]
+async fn rewriting_an_object_does_not_grow_the_revision_log_past_its_budget() {
+    let dir = std::env::temp_dir().join(format!("sealbook-log-budget-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let max_bytes = 256 * 1024;
+    let app = sealbook_server::app_with_limits(
+        db.to_str().unwrap(),
+        sealbook_server::Limits {
+            max_bytes,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    let mut owner = SealbookClient::plaintext_http();
+    owner
+        .register(
+            &format!("http://{addr}"),
+            "logalice",
+            "correct horse battery",
+        )
+        .await
+        .expect("register");
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+        .await
+        .unwrap();
+    let id = Uuid::new_v4();
+    let filler = "x".repeat(40_000);
+    // The first half one object at a time, the rest through the batch route.
+    for edit in 0..40 {
+        let card =
+            format!(r#"{{"@type":"Card","name":{{"full":"Edit {edit}"}},"filler":"{filler}"}}"#);
+        if edit < 20 {
+            owner.put_contact(id, &card).await.expect("put");
+        } else {
+            owner.put_contacts(&[(id, &card)]).await.expect("put batch");
+        }
+        let (logged, largest, newest): (i64, i64, i64) = sqlx::query_as(
+            "SELECT SUM(padded_size), MAX(padded_size), MAX(revision) FROM object_revisions",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(
+            logged <= max_bytes + max_bytes / 4 + largest,
+            "edit {edit}: the log holds {logged} bytes against a budget of {max_bytes}"
+        );
+        let live: i64 = sqlx::query_scalar("SELECT revision FROM objects WHERE id = ?")
+            .bind(id.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(newest, live, "the newest revision is never the one dropped");
+    }
+    let listed = owner.list_contacts().await.expect("list");
+    assert!(listed[0].1.contains("Edit 39"));
+
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One IPv6 customer holds a whole /64, so a limit on the full address is none.
+#[tokio::test]
+async fn pairing_limits_count_an_ipv6_network_as_one_caller() {
+    use tower::ServiceExt;
+
+    let dir = std::env::temp_dir().join(format!("sealbook-pair-limit-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = sealbook_server::app(dir.join("sealbook.db").to_str().unwrap())
+        .await
+        .unwrap();
+    let reply = serde_json::json!({ "hello": URL_SAFE_NO_PAD.encode([0u8; 64]) }).to_string();
+    let call = |method: &'static str, path: String, address: String| {
+        let app = app.clone();
+        let reply = reply.clone();
+        async move {
+            let mut request = axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(reply))
+                .unwrap();
+            let peer = SocketAddr::new(address.parse().unwrap(), 1);
+            request
+                .extensions_mut()
+                .insert(axum::extract::ConnectInfo(peer));
+            app.oneshot(request).await.unwrap().status()
+        }
+    };
+
+    let id = Uuid::new_v4();
+    for (method, path, limit) in [
+        ("GET", format!("/v2/pair/{id}"), 240),
+        ("POST", format!("/v2/pair/{id}/confirm"), 30),
+    ] {
+        for host in 1..=limit {
+            let status = call(method, path.clone(), format!("2001:db8:1:2::{host:x}")).await;
+            assert_eq!(status, 404, "{method} {path} number {host}");
+        }
+        let same_network = call(method, path.clone(), "2001:db8:1:2:ffff::1".into()).await;
+        assert_eq!(same_network, 429, "{method} {path}");
+        let elsewhere = call(method, path.clone(), "2001:db8:2:2::1".into()).await;
+        assert_eq!(elsewhere, 404, "{method} {path}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Deleting an object has to give its quota slot back.
@@ -8414,6 +9175,88 @@ async fn a_chunk_upload_needs_the_secret_from_a_signed_create() {
     assert_eq!(put(Some(second)).await, reqwest::StatusCode::CONFLICT);
 }
 
+/// A device revoked while its chunk is being written adds nothing, and the file
+/// already written goes with it.
+#[tokio::test]
+async fn a_chunk_is_refused_when_its_session_ends_while_it_is_written() {
+    let dir = std::env::temp_dir().join(format!("sealbook-att-revoked-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let base = spawn_http(db.to_str().unwrap()).await;
+    let mut client = SealbookClient::plaintext_http();
+    client
+        .register(&base, "midchunk", "correct horse battery")
+        .await
+        .expect("register");
+    let (_, collection_id, token) = session_of(&client);
+    let http = reqwest::Client::new();
+    let plan = sealbook_core::attachment_plan(100).unwrap();
+    let challenge = attachment_challenge(&http, &base, &token).await;
+    let create = sealbook_core::attachment_create_request(
+        &client.core_state().unwrap(),
+        collection_id,
+        &plan,
+        &challenge,
+    )
+    .unwrap();
+    let created = http
+        .post(format!("{base}{}", create.path))
+        .bearer_auth(&token)
+        .header("content-type", "application/json")
+        .body(create.body)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .expect("create")
+        .text()
+        .await
+        .unwrap();
+    let secret = sealbook_core::attachment_upload_secret(&created)
+        .unwrap()
+        .unwrap();
+
+    // Holding the write lock keeps the chunk waiting between its file and its row.
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+        .await
+        .unwrap();
+    let mut revoking = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let path = sealbook_core::attachment_chunk_path(collection_id, plan.attachment_id, 0);
+    let upload = tokio::spawn(
+        http.put(format!("{base}{path}"))
+            .bearer_auth(&token)
+            .header("x-sealbook-nonce", URL_SAFE_NO_PAD.encode([1u8; 24]))
+            .header(sealbook_core::attachment_upload_header(), &secret)
+            .body(vec![2u8; 116])
+            .send(),
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        while blob_files(&dir).is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the chunk's file is written");
+    sqlx::query("DELETE FROM sessions")
+        .execute(&mut *revoking)
+        .await
+        .unwrap();
+    revoking.commit().await.unwrap();
+
+    let status = upload.await.unwrap().unwrap().status();
+    assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM attachment_chunks")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+    assert!(
+        blob_files(&dir).is_empty(),
+        "the refused chunk's file stays"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An upload accepted while there was room stops when the room has gone, and a
 /// chunk whose sender hangs up leaves no file without a row.
 #[tokio::test]
@@ -8750,6 +9593,95 @@ async fn failed_logins_from_outsiders_do_not_lock_the_owner_out() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Runs a login on `app` as if from `from`, up to the `login/start` that proves
+/// the device, and returns that request's status.
+async fn prove_device_as(
+    app: &axum::Router,
+    from: std::net::IpAddr,
+    state: &sealbook_core::CoreDeviceState,
+) -> reqwest::StatusCode {
+    use tower::ServiceExt;
+    let send = |request: sealbook_core::AuthRequest| {
+        let mut http = axum::http::Request::post(request.path)
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(request.body))
+            .unwrap();
+        http.extensions_mut()
+            .insert(axum::extract::ConnectInfo(SocketAddr::new(from, 40000)));
+        app.clone().oneshot(http)
+    };
+
+    let challenge =
+        sealbook_core::login_challenge_request(&state.username, state.device_id).unwrap();
+    let response = send(challenge).await.unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let challenged = std::str::from_utf8(&body).unwrap();
+
+    let opaque = sealbook_core::opaque_login_start("guessed password").unwrap();
+    let starting = sealbook_core::login_start_request(state, &opaque.request, challenged).unwrap();
+    let status = send(starting.request).await.unwrap().status();
+    reqwest::StatusCode::from_u16(status.as_u16()).unwrap()
+}
+
+/// A thief holding a device's keys but not the password can still prove that
+/// device over and over. That must not use up the sign-ins the owner needs to
+/// revoke it.
+#[tokio::test]
+async fn a_stolen_device_cannot_hold_off_its_own_revocation() {
+    let dir = std::env::temp_dir().join(format!("sealbook-stolen-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sealbook.db");
+    let app = sealbook_server::app(db.to_str().unwrap()).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let served = app.clone();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            served.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    let password = "correct horse battery";
+    let mut owner = SealbookClient::plaintext_http();
+    owner
+        .register(&base, "stolenalice", password)
+        .await
+        .expect("register");
+    owner.login(password).await.expect("owner login");
+    let mut stolen = SealbookClient::plaintext_http();
+    pair_device(&mut stolen, &mut owner, &base, "stolenalice")
+        .await
+        .expect("pair");
+    let stolen = stolen.core_state().unwrap();
+
+    let mut refused = false;
+    for index in 0..40u8 {
+        let from = std::net::IpAddr::from([10, 0, 2, index]);
+        refused = prove_device_as(&app, from, &stolen).await == 429;
+    }
+    assert!(refused, "one device's sign-ins must still be capped");
+
+    owner
+        .login(password)
+        .await
+        .expect("the owner must still be able to sign in");
+    owner
+        .revoke_device(stolen.device_id)
+        .await
+        .expect("the owner must be able to revoke the stolen device");
+    let remaining = owner.device_entries().await.expect("entries");
+    assert!(remaining
+        .iter()
+        .all(|entry| entry.device_id != stolen.device_id));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Audit finding 5: someone who knows a username, but not its phrase, must not
 /// be able to hold recovery or pairing closed for it by sending unproven
 /// `recover/start`, `recover/finish` and `pair/join` requests from many
@@ -8882,7 +9814,6 @@ async fn an_unmigrated_account_reads_and_owes_one_rotation() {
         .put_contact(Uuid::new_v4(), r#"{"@type":"Card","name":{"full":"Ada"}}"#)
         .await
         .unwrap();
-    client.login(password).await.unwrap();
     assert_eq!(client.rotation_owed(), None);
 
     let state = client.state.clone().unwrap();
@@ -9236,6 +10167,80 @@ async fn a_register_request_carrying_a_recovery_wrap_is_refused() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A rotation refuses to revoke the nil device id, so a device enrolled under it
+/// could never be removed. Every way of enrolling one has to refuse it.
+#[tokio::test]
+async fn no_enrolment_accepts_the_nil_device_id() {
+    async fn answer(base: &str, request: &sealbook_core::AuthRequest) -> (String, u16, String) {
+        let response = post_auth(base, request).await;
+        let status = response.status().as_u16();
+        (request.path.clone(), status, response.text().await.unwrap())
+    }
+
+    let dir = std::env::temp_dir().join(format!("sealbook-nil-device-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let base = spawn_http(dir.join("sealbook.db").to_str().unwrap()).await;
+    let password = "correct horse battery";
+    let mut nil_device = sealbook_core::new_device().unwrap();
+    nil_device.device.device_id = Uuid::nil();
+
+    let identity = sealbook_core::new_registration().unwrap();
+    let opaque = sealbook_core::opaque_register_start(password).unwrap();
+    let start = sealbook_core::register_start_request("nilalice", &opaque.request).unwrap();
+    let served = post_auth(&base, &start).await.text().await.unwrap();
+    let response = sealbook_core::register_start_accept(&served).unwrap();
+    let upload = sealbook_core::opaque_register_upload(&opaque.state, password, &response).unwrap();
+    let registering =
+        sealbook_core::register_finish_request("nilalice", &upload, &identity).unwrap();
+    assert_eq!(post_auth(&base, &registering.request).await.status(), 200);
+
+    let secrets = DeviceSigningSecrets {
+        mldsa_seed: URL_SAFE_NO_PAD.decode(&nil_device.mldsa_seed).unwrap(),
+        ed25519_sk: URL_SAFE_NO_PAD.decode(&nil_device.ed25519_sk).unwrap(),
+    };
+    let pairing = sealbook_core::pair_start("nilalice", &nil_device.device, &secrets).unwrap();
+    let join = sealbook_core::AuthRequest {
+        path: "/v2/pair/join".into(),
+        body: pairing.body,
+    };
+
+    let opaque = sealbook_core::opaque_register_start(password).unwrap();
+    let start = sealbook_core::recover_start_request("nilalice", &identity.phrase, &opaque.request)
+        .unwrap();
+    let served = post_auth(&base, &start).await.text().await.unwrap();
+    let started = sealbook_core::recover_start_accept(&identity.phrase, &served).unwrap();
+    let upload =
+        sealbook_core::opaque_register_upload(&opaque.state, password, &started.opaque_response)
+            .unwrap();
+    let recovering = sealbook_core::recover_finish_request(
+        "nilalice",
+        &identity.phrase,
+        &started,
+        &nil_device,
+        &upload,
+    )
+    .unwrap();
+
+    let nil_identity = sealbook_core::RegisterIdentity {
+        device: nil_device,
+        ..sealbook_core::new_registration().unwrap()
+    };
+    let registering =
+        sealbook_core::register_finish_request("nilbob", &upload, &nil_identity).unwrap();
+
+    let mut answers = Vec::new();
+    for request in [&join, &recovering.request, &registering.request] {
+        answers.push(answer(&base, request).await);
+    }
+    assert!(
+        answers
+            .iter()
+            .all(|(_, status, body)| *status == 400 && body.contains("invalid device id")),
+        "{answers:#?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// One rotation revokes two devices. A list that repeats an id, is out of order or
 /// names the nil id is refused before any row changes, and a client behind the
 /// rotation is told to resync rather than handed an error.
@@ -9342,7 +10347,7 @@ async fn a_rotation_revokes_several_devices_and_refuses_a_malformed_list() {
     assert_eq!(owner.server_key_epoch().await.unwrap(), epoch_before);
 
     owner
-        .revoke_devices(&[low, high], &mut |_| Ok(()))
+        .revoke_devices(&[low, high], None, &mut |_| Ok(()))
         .await
         .expect("a two-device revoke");
 
@@ -10107,4 +11112,55 @@ async fn a_failed_request_reports_the_status_core_sorts_it_by() {
     let manifest =
         sealbook_client::ClientError::Manifest(sealbook_client::ManifestError("forged".into()));
     assert_eq!(manifest.http_status(), None);
+}
+
+#[tokio::test]
+async fn sessions_end_by_token_hash_and_nothing_else_is_learned() {
+    let (dir, base, mut client) = account_with_contacts("endhash", 1).await;
+    let ended = client.state.as_ref().unwrap().session_ref().unwrap();
+    client
+        .login("correct horse battery")
+        .await
+        .expect("a second session");
+    let http = reqwest::Client::new();
+    let post = |sessions: Vec<sealbook_protocol::SessionRef>| {
+        http.post(format!("{base}/v2/session/end"))
+            .json(&sealbook_protocol::EndSessionsRequest { sessions })
+            .send()
+    };
+    let named = |length| sealbook_protocol::SessionRef {
+        token_hash: vec![7; length],
+    };
+
+    let unknown = post(vec![named(32)]).await.unwrap();
+    let unknown = (unknown.status(), unknown.text().await.unwrap());
+    client.list_contacts().await.expect("still signed in");
+
+    let known = post(vec![named(32), ended.clone()]).await.unwrap();
+    assert!(known.status().is_success());
+    assert_eq!((known.status(), known.text().await.unwrap()), unknown);
+    client.list_contacts().await.expect("only that one ended");
+
+    let current = client.state.as_ref().unwrap().session_ref().unwrap();
+    SealbookClient::end_sessions(&base, None, &[current])
+        .await
+        .expect("end the current session");
+    let error = client.catch_up(0).await.expect_err("signed out");
+    assert_eq!(error.http_status(), Some(401), "{error}");
+
+    for refused in [
+        vec![],
+        vec![named(31)],
+        vec![named(32); sealbook_protocol::MAX_ENDED_SESSIONS + 1],
+    ] {
+        assert_eq!(post(refused).await.unwrap().status(), 400);
+    }
+
+    let mut limited = false;
+    for _ in 0..30 {
+        limited |= post(vec![named(32)]).await.unwrap().status() == 429;
+    }
+    assert!(limited, "a caller must not be able to try without end");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
