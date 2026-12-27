@@ -225,8 +225,15 @@ async fn register(server: &Server, name: &str) -> (SealbookClient, LocalState) {
     (client, state)
 }
 
-/// Pairs a second device into the account `owner` holds.
+/// Pairs a second device into the account `owner` holds, and signs it in.
 async fn pair(server: &Server, owner: &mut SealbookClient, name: &str) -> SealbookClient {
+    let mut joiner = pair_only(server, owner, name).await;
+    joiner.login(PASSWORD).await.unwrap();
+    joiner
+}
+
+/// Pairs a second device that has not signed in, so does not know its account's id.
+async fn pair_only(server: &Server, owner: &mut SealbookClient, name: &str) -> SealbookClient {
     let mut joiner = SealbookClient::plaintext_http();
     let pairing = joiner.pair_join(&server.base, name).await.unwrap();
     let response = owner.pair_respond(&pairing.code).await.unwrap();
@@ -246,7 +253,6 @@ async fn pair(server: &Server, owner: &mut SealbookClient, name: &str) -> Sealbo
             .unwrap(),
         PairJoinPoll::Ready
     );
-    joiner.login(PASSWORD).await.unwrap();
     joiner
 }
 
@@ -1246,6 +1252,42 @@ async fn signing_out_while_locked_ends_every_session_of_the_device() {
 
     eventually_sessions(&server, device_id, 0).await;
     assert_eq!(sessions(&server, other_id).await, 1);
+    device.handle.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_a_device_adopted_before_its_first_sign_in_ends_its_sessions() {
+    let server = Server::start().await;
+    let (mut owner, _state) = register(&server, "joiner").await;
+    let state = pair_only(&server, &mut owner, "joiner")
+        .await
+        .state
+        .clone()
+        .unwrap();
+    let device_id = state.device_id;
+    let device = Device::adopt(state).await;
+    device.settled().await;
+    device.handle.lock().await.unwrap();
+    device
+        .handle
+        .unlock(device.account.clone(), PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("unlock");
+    eventually_sessions(&server, device_id, 2).await;
+    device.handle.lock().await.unwrap();
+
+    device
+        .handle
+        .end_saved_sessions(device.account.account_id)
+        .await
+        .unwrap()
+        .expect("note the sessions to end");
+
+    eventually_sessions(&server, device_id, 0).await;
+    assert!(!device
+        .events
+        .any(|event| matches!(event, VaultEvent::Notice(_))));
     device.handle.shutdown();
 }
 
