@@ -88,7 +88,7 @@ pub(crate) enum NetReport {
     Device(Box<LocalState>),
     /// A session is live at the server. It can arrive after a lock.
     Session {
-        account_id: Uuid,
+        saved_as: Uuid,
         server: String,
         session: SessionRef,
     },
@@ -450,6 +450,10 @@ impl Actor {
             let _ = reply.send(Err(VaultError::AlreadyUnlocked));
             return;
         }
+        if state.account_id.is_nil() {
+            let _ = reply.send(Err(VaultError::NotSignedIn));
+            return;
+        }
         let root = self.config.data_root.clone();
         let identity = Identity {
             server: state.server.clone(),
@@ -592,7 +596,8 @@ impl Actor {
             None => {}
         }
         self.tell_attachments(&session);
-        self.signed_out.remove(&session.account.account_id);
+        let saved_as = session.account.account_id;
+        self.signed_out.remove(&saved_as);
         self.note_session(&session, session.device.session_ref());
         self.session = Some(session);
         self.snapshot(ChangeSet {
@@ -600,6 +605,7 @@ impl Actor {
             everything: true,
         });
         let _ = self.net.send(NetCommand::Connect {
+            saved_as,
             state: Box::new(device),
             password,
         });
@@ -810,18 +816,18 @@ impl Actor {
                 }
             }
             NetReport::Session {
-                account_id,
+                saved_as,
                 server,
                 session,
             } => {
                 let root = &self.config.data_root;
                 let pinned = self.config.pinned_certificate.get();
-                let noted = if self.signed_out.contains(&account_id) {
+                let noted = if self.signed_out.contains(&saved_as) {
                     let ended = sessions::end_one(root, &server, pinned, session);
                     self.ended.notify_one();
                     ended
                 } else {
-                    let dir = Store::account_dir(root, account_id);
+                    let dir = Store::account_dir(root, saved_as);
                     sessions::record(&dir, &server, pinned, Some(session))
                 };
                 self.warn_unnoted(noted);

@@ -33,6 +33,9 @@ pub(crate) const END_SESSION_LIMIT: Duration = Duration::from_secs(5);
 
 pub(crate) enum NetCommand {
     Connect {
+        /// The id the account is saved under. A device that was just paired is
+        /// saved before its first sign-in tells `state` the real one.
+        saved_as: Uuid,
         state: Box<LocalState>,
         password: Zeroizing<String>,
     },
@@ -78,6 +81,8 @@ pub(crate) struct NetWorker {
     config: Arc<VaultConfig>,
     state: mpsc::UnboundedSender<Message>,
     client: Option<SealbookClient>,
+    /// From [`NetCommand::Connect`].
+    saved_as: Uuid,
     /// The collection key is held and the session is believed to be live.
     ready: bool,
     halted: bool,
@@ -97,6 +102,7 @@ impl NetWorker {
             config,
             state,
             client: None,
+            saved_as: Uuid::nil(),
             ready: false,
             halted: false,
             untrusted: false,
@@ -128,7 +134,8 @@ impl NetWorker {
                             next_round = None;
                             continue;
                         }
-                        NetCommand::Connect { state, password } => {
+                        NetCommand::Connect { saved_as, state, password } => {
+                            self.saved_as = saved_as;
                             self.connect(*state, password).await;
                             next_round = Some(now);
                         }
@@ -222,7 +229,7 @@ impl NetWorker {
         };
         if let Some(session) = state.session_ref() {
             self.report(NetReport::Session {
-                account_id: state.account_id,
+                saved_as: self.saved_as,
                 server: state.server.clone(),
                 session,
             });
