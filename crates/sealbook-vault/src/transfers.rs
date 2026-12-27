@@ -1676,9 +1676,10 @@ pub(crate) async fn write_file(
     if let Some(at) = writing
         .modified_at
         .and_then(|stamp| stamp.parse::<jiff::Timestamp>().ok())
+        .and_then(|at| std::time::SystemTime::try_from(at).ok())
     {
         // Not every disk takes every date, and the file is whole without it.
-        let _ = file.set_modified(at.into());
+        let _ = file.set_modified(at);
     }
     file.sync_all().map_err(io)
 }

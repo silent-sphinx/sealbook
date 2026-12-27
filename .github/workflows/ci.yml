@@ -53,14 +53,14 @@ jobs:
           RUST_TEST_THREADS: 2
 
   # Holds the declared `rust-version` to something that actually compiles, so a
-  # newer API cannot raise the floor unnoticed. sealbook-android is left out: its
-  # uniffi chain declares 1.91 and the job above covers it.
+  # newer API cannot raise the floor unnoticed. sealbook-android and
+  # sealbook-vault are left out: the job above covers them.
   msrv:
     name: Oldest supported toolchain
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      RUSTUP_TOOLCHAIN: "1.89"
+      RUSTUP_TOOLCHAIN: "1.94"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -47,7 +47,7 @@ impl Clock {
     /// Today in the local zone, `YYYY-MM-DD`.
     pub fn today(&self) -> String {
         self.now
-            .to_zoned(self.zone.clone())
+            .to_zoned_datetime(self.zone.clone())
             .date()
             .strftime("%Y-%m-%d")
             .to_string()
@@ -55,7 +55,7 @@ impl Clock {
 
     fn now_local(&self) -> String {
         self.now
-            .to_zoned(self.zone.clone())
+            .to_zoned_datetime(self.zone.clone())
             .datetime()
             .strftime("%Y-%m-%dT%H:%M")
             .to_string()
@@ -72,7 +72,7 @@ impl Clock {
             value.parse::<Timestamp>().ok()
         } else {
             let local: civil::DateTime = value.parse().ok()?;
-            Some(local.to_zoned(TimeZone::UTC).ok()?.timestamp())
+            Some(local.to_zoned_datetime(TimeZone::UTC).ok()?.timestamp())
         }
     }
 
@@ -85,7 +85,7 @@ impl Clock {
         }
         Some(
             self.instant(&normal)?
-                .to_zoned(self.zone.clone())
+                .to_zoned_datetime(self.zone.clone())
                 .datetime()
                 .strftime("%Y-%m-%dT%H:%M:%S")
                 .to_string(),
@@ -97,7 +97,7 @@ impl Clock {
         let normal = normalize_due_date(value)?;
         let at = if normal.len() == 10 {
             let day: civil::Date = normal.parse().ok()?;
-            day.to_zoned(self.zone.clone()).ok()?.timestamp()
+            day.to_zoned_datetime(self.zone.clone()).ok()?.timestamp()
         } else {
             self.instant(&normal)?
         };
@@ -131,7 +131,7 @@ impl Clock {
         let local: civil::DateTime = local
             .parse()
             .with_context(|| format!("read the time {local}"))?;
-        let at = local.to_zoned(self.zone.clone())?.timestamp();
+        let at = local.to_zoned_datetime(self.zone.clone())?.timestamp();
         Ok(at.strftime(UTC_FORM).to_string())
     }
 

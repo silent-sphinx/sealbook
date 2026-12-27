@@ -5831,10 +5831,11 @@ async fn deleting_an_account_leaves_nothing_in_any_table() {
 
     // Everything is populated before the delete, or the test proves nothing.
     for table in &tables {
-        let rows: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
-            .fetch_one(&pool)
-            .await
-            .expect("count");
+        let rows: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                .fetch_one(&pool)
+                .await
+                .expect("count");
         assert!(
             rows > 0,
             "{table} was empty before the delete, so it proves nothing"
@@ -5844,10 +5845,11 @@ async fn deleting_an_account_leaves_nothing_in_any_table() {
     owner.delete_account().await.expect("delete account");
 
     for table in &tables {
-        let rows: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
-            .fetch_one(&pool)
-            .await
-            .expect("count");
+        let rows: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                .fetch_one(&pool)
+                .await
+                .expect("count");
         assert_eq!(
             rows, 0,
             "{table} still holds {rows} row(s) after the account was deleted"
@@ -11003,10 +11005,10 @@ async fn forge_the_logged_row(db: &std::path::Path, edited: Uuid, change: &str) 
     let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
         .await
         .unwrap();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE object_revisions SET {change} WHERE object_id = ?1 AND revision =
              (SELECT MAX(revision) FROM object_revisions WHERE object_id = ?1)"
-    ))
+    )))
     .bind(edited.to_string())
     .execute(&pool)
     .await

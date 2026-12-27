@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use jiff::{Span, Timestamp, Zoned};
+use jiff::{Span, Timestamp, ZonedDateTime};
 use sealbook_core::{
     normalize_due_date, recurrence_days, CoreCalendar, CoreCalendarEvent, CoreTask,
     DEFAULT_CALENDAR_COLOR,
@@ -44,7 +44,7 @@ fn day_key(date: Date) -> String {
 /// for a value that is not an instant.
 pub fn utc_to_local_input(value: &str, timezone: &str) -> Option<String> {
     let instant: Timestamp = value.parse().ok()?;
-    let local = instant.to_zoned(zone(timezone)).datetime();
+    let local = instant.to_zoned_datetime(zone(timezone)).datetime();
     Some(format!(
         "{}T{:02}:{:02}",
         day_key(local.date()),
@@ -65,7 +65,7 @@ pub fn local_input_to_utc(value: &str, timezone: &str) -> Option<String> {
     let date: Date = day.parse().ok()?;
     let (hour, minute) = time.get(..5)?.split_once(':')?;
     let wall = date.at(hour.parse().ok()?, minute.parse().ok()?, 0, 0);
-    let zoned = wall.to_zoned(zone(timezone)).ok()?;
+    let zoned = wall.to_zoned_datetime(zone(timezone)).ok()?;
     Some(
         zoned
             .timestamp()
@@ -383,7 +383,7 @@ fn due_day(due: &str, timezone: &str) -> Option<String> {
         // A due time without an offset is read as the zone's wall-clock time.
         local_input_to_utc(due, timezone)?.parse().ok()
     })?;
-    Some(day_key(instant.to_zoned(zone(timezone)).date()))
+    Some(day_key(instant.to_zoned_datetime(zone(timezone)).date()))
 }
 
 /// Open tasks with a due date, by the local day they are due on, in the order
@@ -394,7 +394,8 @@ pub fn due_task_marks<'a>(
     timezone: &str,
 ) -> BTreeMap<String, Vec<TaskMark>> {
     let now_instant: Option<Timestamp> = now.parse().ok();
-    let today = now_instant.map(|instant| day_key(instant.to_zoned(zone(timezone)).date()));
+    let today =
+        now_instant.map(|instant| day_key(instant.to_zoned_datetime(zone(timezone)).date()));
     let mut marks: BTreeMap<String, Vec<TaskMark>> = BTreeMap::new();
     for task in tasks {
         let Some(due) = task.due_date.as_deref().and_then(normalize_due_date) else {
@@ -787,7 +788,7 @@ pub fn event_draft(event: CoreCalendarEvent) -> sealbook_core::CoreCalendarEvent
 
 /// The local date and time `now` is in `timezone`, as the host's "today".
 pub fn today_in(timezone: &str, now: Timestamp) -> String {
-    let zoned: Zoned = now.to_zoned(zone(timezone));
+    let zoned: ZonedDateTime = now.to_zoned_datetime(zone(timezone));
     day_key(zoned.date())
 }
 
