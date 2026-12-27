@@ -15,4 +15,8 @@ ignore = [
     # (CI, Docker, scripts) uses stable. The 5.x copy is on the patched 5.1.0.
     # Drop once opaque-ke 5 ships and the tree moves off curve25519-dalek 4.
     "RUSTSEC-2026-0620",
+    # zbus 4 is only in Cargo.lock: it is an optional dependency of keyring 3's
+    # async Secret Service backend. sealbook-cli uses the sync one, so zbus is
+    # never compiled. Drop once keyring moves to zbus >=6.9.0 or leaves the tree.
+    "RUSTSEC-2026-0724",
 ]
