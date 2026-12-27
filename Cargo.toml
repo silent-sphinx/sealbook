@@ -31,7 +31,7 @@ ed25519-dalek = { version = "2", features = ["rand_core", "zeroize"] }
 hex = "0.4"
 keyring = "3"
 hkdf = "0.12"
-jiff = "0.2"
+jiff = "1.1"
 hmac = "0.12"
 # Pinned exactly: stored device secrets and phrase-derived keys depend on these crates' encodings.
 # Bump deliberately and re-run the known answers in crates/sealbook-protocol/fixtures/crypto/.
