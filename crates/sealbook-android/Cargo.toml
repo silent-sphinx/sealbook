@@ -3,8 +3,7 @@ name = "sealbook-android"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-# Above the workspace floor: uniffi's cargo_metadata chain needs 1.91.
-rust-version = "1.91"
+rust-version.workspace = true
 
 [lib]
 crate-type = ["cdylib"]
@@ -16,7 +15,7 @@ sealbook-core = { path = "../sealbook-core", features = ["uniffi", "strength"] }
 sealbook-protocol = { path = "../sealbook-protocol" }
 sealbook-crypto = { path = "../sealbook-crypto" }
 reqwest = { workspace = true, features = ["blocking"] }
-uniffi = { version = "0.32", features = ["cli"] }
+uniffi = { version = "0.33", features = ["cli"] }
 base64 = { workspace = true }
 uuid = { workspace = true }
 serde = { workspace = true }

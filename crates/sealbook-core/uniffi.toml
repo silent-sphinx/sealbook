@@ -1,0 +1,4 @@
+[bindings.kotlin]
+# The app supports Android 8 (API 26), and the default output calls
+# Reference.reachabilityFence, which arrived in API 28.
+java_8_compatible = true

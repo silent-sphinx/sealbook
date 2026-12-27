@@ -220,7 +220,7 @@ pub(crate) async fn migrate(
 /// the path alone does not, since a mistyped `SEALBOOK_DB` is created silently
 /// rather than refused.
 pub(crate) async fn log_contents(db: &Pool<Sqlite>) -> anyhow::Result<()> {
-    async fn count(db: &Pool<Sqlite>, query: &str) -> anyhow::Result<i64> {
+    async fn count(db: &Pool<Sqlite>, query: &'static str) -> anyhow::Result<i64> {
         Ok(sqlx::query_scalar::<_, i64>(query).fetch_one(db).await?)
     }
     tracing::info!(
@@ -1280,10 +1280,12 @@ mod tests {
     const RECOVERY_WRAP: [u8; 48] = [0xa7; 48];
 
     async fn columns(db: &Pool<Sqlite>, table: &str) -> Vec<String> {
-        sqlx::query_scalar::<_, String>(&format!("SELECT name FROM pragma_table_info('{table}')"))
-            .fetch_all(db)
-            .await
-            .unwrap()
+        sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+            "SELECT name FROM pragma_table_info('{table}')"
+        )))
+        .fetch_all(db)
+        .await
+        .unwrap()
     }
 
     /// A file-backed database at schema version 2, holding a recovery wrap, a pending
@@ -1540,10 +1542,13 @@ mod tests {
     async fn a_database_from_a_newer_build_is_refused() {
         let (dir, db) = temp_db().await;
         migrate(&db, &storage_in(&dir)).await.unwrap();
-        sqlx::query(&format!("PRAGMA user_version = {}", SCHEMA_VERSION + 1))
-            .execute(&db)
-            .await
-            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "PRAGMA user_version = {}",
+            SCHEMA_VERSION + 1
+        )))
+        .execute(&db)
+        .await
+        .unwrap();
 
         let error = migrate(&db, &storage_in(&dir))
             .await
@@ -1618,13 +1623,14 @@ mod tests {
             ("bucket digest", bucket),
             ("rotation totals", totals),
         ] {
-            let plan: Vec<String> = sqlx::query(&format!("EXPLAIN QUERY PLAN {query}"))
-                .fetch_all(&db)
-                .await
-                .unwrap()
-                .iter()
-                .map(|row| row.get::<String, _>("detail"))
-                .collect();
+            let plan: Vec<String> =
+                sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {query}")))
+                    .fetch_all(&db)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .map(|row| row.get::<String, _>("detail"))
+                    .collect();
             assert!(
                 plan.iter().any(|step| step.contains("COVERING INDEX")
                     || step.contains("USING INDEX sqlite_autoindex_objects_1")),
@@ -1637,13 +1643,14 @@ mod tests {
         }
 
         // The bucket read must seek on the id range, not filter the collection.
-        let plan: Vec<String> = sqlx::query(&format!("EXPLAIN QUERY PLAN {bucket}"))
-            .fetch_all(&db)
-            .await
-            .unwrap()
-            .iter()
-            .map(|row| row.get::<String, _>("detail"))
-            .collect();
+        let plan: Vec<String> =
+            sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {bucket}")))
+                .fetch_all(&db)
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.get::<String, _>("detail"))
+                .collect();
         assert!(
             plan.iter()
                 .any(|step| step.contains("id>?") || step.contains("id<?")),
@@ -1717,13 +1724,14 @@ mod tests {
         let floor = "SELECT MIN(revision) FROM object_revisions WHERE account_id = 'a'";
 
         for (label, query) in [("change feed", feed), ("resync floor", floor)] {
-            let plan: Vec<String> = sqlx::query(&format!("EXPLAIN QUERY PLAN {query}"))
-                .fetch_all(&db)
-                .await
-                .unwrap()
-                .iter()
-                .map(|row| row.get::<String, _>("detail"))
-                .collect();
+            let plan: Vec<String> =
+                sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {query}")))
+                    .fetch_all(&db)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .map(|row| row.get::<String, _>("detail"))
+                    .collect();
             assert!(
                 plan.iter().any(|step| step.contains("SEARCH")
                     && step.contains("sqlite_autoindex_object_revisions_1")),
@@ -1764,13 +1772,14 @@ mod tests {
                 "DELETE FROM sessions WHERE account_id = 'a'",
             ),
         ] {
-            let plan: Vec<String> = sqlx::query(&format!("EXPLAIN QUERY PLAN {query}"))
-                .fetch_all(&db)
-                .await
-                .unwrap()
-                .iter()
-                .map(|row| row.get::<String, _>("detail"))
-                .collect();
+            let plan: Vec<String> =
+                sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {query}")))
+                    .fetch_all(&db)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .map(|row| row.get::<String, _>("detail"))
+                    .collect();
             assert!(
                 !plan.iter().any(|step| step.contains("SCAN")),
                 "{label} scans a child table: {plan:?}"

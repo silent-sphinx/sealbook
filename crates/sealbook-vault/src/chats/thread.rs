@@ -42,7 +42,7 @@ fn zone_of(chat: &CoreChatConversation) -> TimeZone {
 fn utc(at: &str, zone: &TimeZone) -> String {
     let instant = at.parse::<Timestamp>().ok().or_else(|| {
         let local: jiff::civil::DateTime = at.parse().ok()?;
-        Some(local.to_zoned(zone.clone()).ok()?.timestamp())
+        Some(local.to_zoned_datetime(zone.clone()).ok()?.timestamp())
     });
     match instant {
         Some(instant) => instant.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),

@@ -4,8 +4,7 @@ description = "The on-device vault for desktop hosts: an encrypted local store, 
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-# Above the workspace floor: zip 9 needs 1.89.
-rust-version = "1.89"
+rust-version.workspace = true
 
 [dependencies]
 base64.workspace = true

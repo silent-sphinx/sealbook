@@ -2988,7 +2988,7 @@ fn resolved(value: &str, zone: &TimeZone) -> Result<String> {
     let local: jiff::civil::DateTime = value
         .parse()
         .with_context(|| format!("read the time {value}"))?;
-    let instant = local.to_zoned(zone.clone())?.timestamp();
+    let instant = local.to_zoned_datetime(zone.clone())?.timestamp();
     Ok(instant.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 

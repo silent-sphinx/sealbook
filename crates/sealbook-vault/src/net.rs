@@ -446,7 +446,7 @@ impl NetWorker {
             // What every later report is compared with, so it must stay the
             // outbox the plan was made from even when edits arrive meanwhile.
             let planned_from = input.outbox.clone();
-            let date = jiff::Zoned::now().date().to_string();
+            let date = jiff::ZonedDateTime::now().date().to_string();
             let plan = {
                 let Some(key) = self.client.as_ref().and_then(|c| c.collection_key()) else {
                     return End::Halt;
