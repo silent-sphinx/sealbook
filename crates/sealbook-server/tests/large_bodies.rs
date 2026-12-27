@@ -131,6 +131,26 @@ async fn a_stalled_rotation_does_not_hold_up_another_account() {
         .expect("rotate");
 }
 
+/// With too little space for other requests, a stalled rotation still waits on
+/// disk rather than in the only slot.
+#[tokio::test]
+async fn a_stalled_rotation_does_not_hold_up_another_account_on_a_full_disk() {
+    let disk = rustix::fs::statvfs(std::env::temp_dir()).unwrap();
+    let free = disk.f_bavail * disk.f_frsize;
+    let (addr, _) = serve_with_free_space_floor(Some(free + free / 4)).await;
+    let stalling = registered(addr, "stalling").await;
+    let mut other = registered(addr, "revoking").await;
+    let (collection, token) = account(&stalling);
+    let path = format!("/v2/collections/{collection}/rotate");
+    let _stalled = stall(addr, "POST", &path, Some(&token), 100_000_000).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    tokio::time::timeout(PROMPT, other.change_phrase())
+        .await
+        .expect("the rotation does not wait for the stalled one")
+        .expect("rotate");
+}
+
 #[tokio::test]
 async fn a_rotation_goes_through_with_no_disk_space_to_spare() {
     let (addr, _) = serve_with_free_space_floor(Some(u64::MAX)).await;

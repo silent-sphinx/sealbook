@@ -297,6 +297,12 @@ impl BlobStore {
         Ok(self.free_space()? >= self.min_free_bytes.saturating_add(reserved))
     }
 
+    /// As [`Self::has_room`] for a rotation, which may use half of the floor. The
+    /// rest is for the database to write it with.
+    pub(crate) fn has_room_for_rotation(&self, reserved: u64) -> io::Result<bool> {
+        Ok(self.free_space()? >= (self.min_free_bytes / 2).saturating_add(reserved))
+    }
+
     /// A file for a request body that is still arriving. It has no name once
     /// this returns, so it is gone when closed, even by a crash.
     pub(crate) fn unnamed_file(&self) -> io::Result<File> {

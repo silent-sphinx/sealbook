@@ -1202,6 +1202,7 @@ fn router(state: Shared) -> Router<Shared> {
                 Policy {
                     needs_recent_session: false,
                     max_body: MAX_OBJECT_BODY,
+                    uses_disk_floor: false,
                     time_limit: OBJECT_TIMEOUT,
                     slots: OBJECT_SLOTS,
                     slots_per_account: OBJECT_SLOTS_PER_ACCOUNT,
@@ -1230,6 +1231,7 @@ fn router(state: Shared) -> Router<Shared> {
                 Policy {
                     needs_recent_session: true,
                     max_body: state.limits.max_rotation_body,
+                    uses_disk_floor: true,
                     time_limit: ROTATION_TIMEOUT,
                     slots: state.limits.max_concurrent_rotations.max(1),
                     slots_per_account: 1,
@@ -1250,6 +1252,7 @@ fn router(state: Shared) -> Router<Shared> {
                 Policy {
                     needs_recent_session: false,
                     max_body: MAX_ATTACHMENT_BODY,
+                    uses_disk_floor: false,
                     time_limit: OBJECT_TIMEOUT,
                     slots: CHUNK_SLOTS,
                     slots_per_account: CHUNK_SLOTS_PER_ACCOUNT,

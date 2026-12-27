@@ -49,6 +49,9 @@ pub(crate) fn transfer_time(bytes: usize) -> Duration {
 pub(crate) struct Policy {
     pub(crate) needs_recent_session: bool,
     pub(crate) max_body: usize,
+    /// Whether a body may wait on disk in space other requests must leave free.
+    /// One that may not wait there holds a slot for as long as it takes to arrive.
+    pub(crate) uses_disk_floor: bool,
     /// Waiting behind others for a slot does not count towards it.
     pub(crate) time_limit: Duration,
     /// Bodies held at once by the whole server, which bounds its memory.
@@ -110,7 +113,13 @@ impl Gate {
             total: &self.state.disk_reserved,
             bytes,
         };
-        match self.state.blobs.has_room(before + bytes) {
+        let blobs = &self.state.blobs;
+        let has_room = if self.policy.uses_disk_floor {
+            blobs.has_room_for_rotation(before + bytes)
+        } else {
+            blobs.has_room(before + bytes)
+        };
+        match has_room {
             Ok(true) => Some(reservation),
             Ok(false) => None,
             Err(error) => {
