@@ -450,6 +450,10 @@ impl Actor {
             let _ = reply.send(Err(VaultError::AlreadyUnlocked));
             return;
         }
+        if state.account_id.is_nil() {
+            let _ = reply.send(Err(VaultError::NotSignedIn));
+            return;
+        }
         let root = self.config.data_root.clone();
         let identity = Identity {
             server: state.server.clone(),

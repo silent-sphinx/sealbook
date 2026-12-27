@@ -148,6 +148,8 @@ pub enum VaultError {
     Client(#[from] ClientError),
     #[error("no account is unlocked")]
     NotUnlocked,
+    #[error("this device has to sign in to the account before it can be saved here")]
+    NotSignedIn,
     #[error("an account is already unlocked")]
     AlreadyUnlocked,
     #[error("the vault is busy with a key change; try again in a moment")]
@@ -517,7 +519,9 @@ impl VaultHandle {
         })
     }
 
-    /// Takes over an account this device has just registered or paired into.
+    /// Takes over an account this device has just registered or paired into. A
+    /// paired device has to sign in first, which is when it learns the account's
+    /// id: accounts saved without one would share a folder.
     pub fn adopt(
         &self,
         state: LocalState,

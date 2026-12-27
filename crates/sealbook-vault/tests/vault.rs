@@ -15,6 +15,7 @@ use sealbook_core::{
 use sealbook_protocol::DEFAULT_NOTEBOOK_ID;
 use sealbook_vault::chats::{self, ChatChoice, ExportFormat, ImportRequest, ReadOptions};
 use sealbook_vault::edits::new_id;
+use sealbook_vault::store::{self, Identity, Store};
 use sealbook_vault::transfers::TransferState;
 use sealbook_vault::trash;
 use sealbook_vault::{
@@ -196,6 +197,33 @@ impl Device {
             .expect("adopt");
         Self {
             handle,
+            events,
+            root,
+            account,
+        }
+    }
+
+    /// A device whose folder was made before it had signed in, still locked.
+    fn saved_early(state: &LocalState) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let account = AccountEntry {
+            account_id: state.account_id,
+            server: state.server.clone(),
+            username: state.username.clone(),
+        };
+        let identity = Identity {
+            server: state.server.clone(),
+            username: state.username.clone(),
+            account_id: state.account_id,
+            collection_id: state.collection_id,
+            device_id: state.device_id,
+        };
+        let bytes = serde_json::to_vec(state).unwrap();
+        drop(Store::create(root.path(), identity, PASSWORD, &bytes, None).unwrap());
+        store::remember_account(root.path(), account.clone()).unwrap();
+        let events = Events::default();
+        Self {
+            handle: spawn_vault(root.path(), &events),
             events,
             root,
             account,
@@ -1256,7 +1284,35 @@ async fn signing_out_while_locked_ends_every_session_of_the_device() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn signing_out_a_device_adopted_before_its_first_sign_in_ends_its_sessions() {
+async fn an_account_without_its_id_is_not_saved() {
+    let server = Server::start().await;
+    let (mut owner, _state) = register(&server, "early").await;
+    let mut joiner = pair_only(&server, &mut owner, "early").await;
+    let root = tempfile::tempdir().unwrap();
+    let handle = spawn_vault(root.path(), &Events::default());
+
+    let refused = handle
+        .adopt(joiner.state.clone().unwrap(), PASSWORD.into())
+        .await
+        .unwrap();
+    assert!(matches!(refused, Err(VaultError::NotSignedIn)));
+    assert!(store::read_accounts(root.path()).is_empty());
+    assert!(!Store::account_dir(root.path(), Uuid::nil()).exists());
+
+    joiner.login(PASSWORD).await.unwrap();
+    let account = handle
+        .adopt(joiner.state.clone().unwrap(), PASSWORD.into())
+        .await
+        .unwrap()
+        .expect("adopt once signed in");
+    assert!(!account.account_id.is_nil());
+    handle.shutdown();
+}
+
+/// Early versions saved a paired device before its first sign-in, so its folder
+/// has the nil id for good.
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_an_account_saved_under_the_nil_id_ends_its_sessions() {
     let server = Server::start().await;
     let (mut owner, _state) = register(&server, "joiner").await;
     let state = pair_only(&server, &mut owner, "joiner")
@@ -1265,17 +1321,18 @@ async fn signing_out_a_device_adopted_before_its_first_sign_in_ends_its_sessions
         .clone()
         .unwrap();
     let device_id = state.device_id;
-    let device = Device::adopt(state).await;
-    device.settled().await;
-    device.handle.lock().await.unwrap();
-    device
-        .handle
-        .unlock(device.account.clone(), PASSWORD.into())
-        .await
-        .unwrap()
-        .expect("unlock");
+    let device = Device::saved_early(&state);
+    for _ in 0..2 {
+        device
+            .handle
+            .unlock(device.account.clone(), PASSWORD.into())
+            .await
+            .unwrap()
+            .expect("unlock");
+        device.settled().await;
+        device.handle.lock().await.unwrap();
+    }
     eventually_sessions(&server, device_id, 2).await;
-    device.handle.lock().await.unwrap();
 
     device
         .handle
