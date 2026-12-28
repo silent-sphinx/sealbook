@@ -280,6 +280,7 @@ pub fn with_attachments(
                     notebook_id: note.notebook_id,
                     parent_id: note.parent_id,
                     attachments,
+                    tags: note.tags,
                     created_at: note.created_at,
                     pinned: None,
                     raw: Some(owner.raw.clone()),
@@ -517,7 +518,7 @@ mod tests {
             id: Uuid::from_u128(1),
             raw: json!({"@type":"Note","version":"1.0","title":"T","body":format!("Hi\n\n![a](attachment:{ID})\n\nBye"),
                         "notebookId": Uuid::from_u128(2).to_string(),
-                        "attachments":[stored_attachment()], "unknownKey": {"x":1}})
+                        "attachments":[stored_attachment()], "tags": ["trip"], "unknownKey": {"x":1}})
             .to_string(),
         }
     }
@@ -576,6 +577,7 @@ mod tests {
             with_attachments(&owner, kept, |b| b.to_string(), "2026-11-11T00:00:00Z").unwrap();
         let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
         assert_eq!(value["unknownKey"], json!({"x":1}));
+        assert_eq!(value["tags"], json!(["trip"]));
         assert_eq!(value["attachments"][0]["futureKey"], 9);
         assert_eq!(value["title"], "T");
     }

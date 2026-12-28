@@ -28,6 +28,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
+use crate::bookmarks::{normalize_tags, string_entries};
 use crate::payload::{
     as_object, declared_readable, refuse_newer_major, stamp, text, trimmed, upgraded, write_payload,
 };
@@ -67,6 +68,7 @@ pub const NOTE_KEYS: &[&str] = &[
     "createdAt",
     "updatedAt",
     "attachments",
+    "tags",
 ];
 
 pub const NOTEBOOK_KEYS: &[&str] = &[
@@ -151,6 +153,9 @@ pub struct CoreNoteDraft {
     /// Empty writes no `attachments` key at all, which is the shape a reader
     /// predating photos expects.
     pub attachments: Vec<CoreNoteAttachment>,
+    /// Empty writes no `tags` key.
+    #[serde(default)]
+    pub tags: Vec<String>,
     /// Client-generated: the server keeps no user timestamps, so an edit that
     /// does not carry `created_at` forward loses it. `None` on a new note, which
     /// takes the `now` passed to [`note_write`].
@@ -181,6 +186,8 @@ pub struct CoreNote {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
     pub attachments: Vec<CoreNoteAttachment>,
+    #[serde(default)]
+    pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -256,6 +263,7 @@ pub fn note_parse(id: &str, raw: &str) -> CoreNote {
             notebook_id: default_notebook_id(),
             parent_id: None,
             attachments: Vec::new(),
+            tags: Vec::new(),
             created_at: None,
             updated_at: None,
             pinned: None,
@@ -271,6 +279,7 @@ pub fn note_parse(id: &str, raw: &str) -> CoreNote {
         notebook_id: resolve_notebook_id(trimmed(&object, "notebookId")),
         parent_id: trimmed(&object, "parentId"),
         attachments: parse_attachments(object.get("attachments")),
+        tags: normalize_tags(&string_entries(object.get("tags"))),
         created_at: trimmed(&object, "createdAt"),
         updated_at: trimmed(&object, "updatedAt"),
         pinned: object.get("pinned").and_then(Value::as_bool),
@@ -309,6 +318,10 @@ pub fn note_write(draft: &CoreNoteDraft, now: &str) -> Result<String, CoreError>
             "attachments".into(),
             Value::Array(draft.attachments.iter().map(attachment_json).collect()),
         );
+    }
+    let tags = normalize_tags(&draft.tags);
+    if !tags.is_empty() {
+        fields.insert("tags".into(), json!(tags));
     }
     fields.insert(
         "createdAt".into(),
@@ -678,6 +691,7 @@ mod tests {
             notebook_id: note.notebook_id.clone(),
             parent_id: note.parent_id.clone(),
             attachments: note.attachments.clone(),
+            tags: note.tags.clone(),
             created_at: note.created_at.clone(),
             pinned: None,
             raw: Some(stored.to_string()),
@@ -814,6 +828,46 @@ mod tests {
         entry.as_object_mut().unwrap().remove("adk");
         let stored = json!({ "@type": "Note", "attachments": [entry, attachment()] }).to_string();
         assert_eq!(note_parse("n1", &stored).attachments.len(), 1);
+    }
+
+    #[test]
+    fn a_note_without_tags_carries_no_tags_key_at_all() {
+        assert!(!written(&draft()).contains_key("tags"));
+        let blank = written(&CoreNoteDraft {
+            tags: vec!["  ".into()],
+            ..draft()
+        });
+        assert!(!blank.contains_key("tags"));
+    }
+
+    #[test]
+    fn tags_are_normalized_on_write_and_on_read() {
+        let note = written(&CoreNoteDraft {
+            tags: vec![" Work ".into(), "work".into(), "home".into()],
+            ..draft()
+        });
+        assert_eq!(note["tags"], json!(["Work", "home"]));
+
+        let stored = r#"{"@type":"Note","tags":["a",3,"A"," b "]}"#;
+        assert_eq!(note_parse("n1", stored).tags, ["a", "b"]);
+        assert!(note_parse("n1", r#"{"tags":"a"}"#).tags.is_empty());
+    }
+
+    #[test]
+    fn an_edit_that_passes_tags_back_keeps_them_and_one_that_clears_them_removes_the_key() {
+        let stored = r#"{"@type":"Note","title":"t","tags":["work"]}"#;
+        let kept = written(&CoreNoteDraft {
+            tags: note_parse("n1", stored).tags,
+            raw: Some(stored.into()),
+            ..draft()
+        });
+        assert_eq!(kept["tags"], json!(["work"]));
+
+        let cleared = written(&CoreNoteDraft {
+            raw: Some(stored.into()),
+            ..draft()
+        });
+        assert!(!cleared.contains_key("tags"));
     }
 
     #[test]

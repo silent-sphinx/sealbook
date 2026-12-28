@@ -285,6 +285,45 @@
       }
     },
     {
+      "case": "tags added to a note on both sides are all kept",
+      "content_type": "application/sealbook.note+json",
+      "base": "{\"@type\":\"Note\",\"body\":\"one\\ntwo\\nthree\\nfour\",\"createdAt\":\"2026-11-01T08:00:00.000Z\",\"notebookId\":\"0a6f4c1e-1b2c-4d3e-8f40-000000000010\",\"tags\":[\"work\"],\"title\":\"Plan\",\"updatedAt\":\"2026-11-01T08:00:00.000Z\",\"version\":\"1.0\"}",
+      "local": "{\"@type\":\"Note\",\"body\":\"one\\ntwo\\nthree\\nfour\",\"createdAt\":\"2026-11-01T08:00:00.000Z\",\"notebookId\":\"0a6f4c1e-1b2c-4d3e-8f40-000000000010\",\"tags\":[\"work\",\"home\",\"mine\"],\"title\":\"Plan\",\"updatedAt\":\"2026-11-02T10:00:00.000Z\",\"version\":\"1.0\"}",
+      "remote": "{\"@type\":\"Note\",\"body\":\"one\\ntwo\\nthree\\nfour\",\"createdAt\":\"2026-11-01T08:00:00.000Z\",\"notebookId\":\"0a6f4c1e-1b2c-4d3e-8f40-000000000010\",\"tags\":[\"work\",\"Home\",\"idea\"],\"title\":\"Plan\",\"updatedAt\":\"2026-11-02T11:00:00.000Z\",\"version\":\"1.0\"}",
+      "outcome": {
+        "Merged": {
+          "payload": "{\"@type\":\"Note\",\"body\":\"one\\ntwo\\nthree\\nfour\",\"createdAt\":\"2026-11-01T08:00:00.000Z\",\"notebookId\":\"0a6f4c1e-1b2c-4d3e-8f40-000000000010\",\"tags\":[\"work\",\"Home\",\"idea\",\"mine\"],\"title\":\"Plan\",\"updatedAt\":\"2026-11-02T11:00:00.000Z\",\"version\":\"1.1\"}",
+          "overwrote": false
+        }
+      }
+    },
+    {
+      "case": "a tag removed on one side goes while one added on the other stays",
+      "content_type": "application/sealbook.note+json",
+      "base": "{\"@type\":\"Note\",\"body\":\"one\\ntwo\\nthree\\nfour\",\"createdAt\":\"2026-11-01T08:00:00.000Z\",\"notebookId\":\"0a6f4c1e-1b2c-4d3e-8f40-000000000010\",\"tags\":[\"work\",\"home\"],\"title\":\"Plan\",\"updatedAt\":\"2026-11-01T08:00:00.000Z\",\"version\":\"1.0\"}",
+      "local": "{\"@type\":\"Note\",\"body\":\"one\\ntwo\\nthree\\nfour\",\"createdAt\":\"2026-11-01T08:00:00.000Z\",\"notebookId\":\"0a6f4c1e-1b2c-4d3e-8f40-000000000010\",\"tags\":[\"home\"],\"title\":\"Plan\",\"updatedAt\":\"2026-11-02T10:00:00.000Z\",\"version\":\"1.0\"}",
+      "remote": "{\"@type\":\"Note\",\"body\":\"one\\ntwo\\nthree\\nfour\",\"createdAt\":\"2026-11-01T08:00:00.000Z\",\"notebookId\":\"0a6f4c1e-1b2c-4d3e-8f40-000000000010\",\"tags\":[\"work\",\"home\",\"idea\"],\"title\":\"Plan\",\"updatedAt\":\"2026-11-02T11:00:00.000Z\",\"version\":\"1.0\"}",
+      "outcome": {
+        "Merged": {
+          "payload": "{\"@type\":\"Note\",\"body\":\"one\\ntwo\\nthree\\nfour\",\"createdAt\":\"2026-11-01T08:00:00.000Z\",\"notebookId\":\"0a6f4c1e-1b2c-4d3e-8f40-000000000010\",\"tags\":[\"home\",\"idea\"],\"title\":\"Plan\",\"updatedAt\":\"2026-11-02T11:00:00.000Z\",\"version\":\"1.1\"}",
+          "overwrote": false
+        }
+      }
+    },
+    {
+      "case": "tags removed on both sides leave no key",
+      "content_type": "application/sealbook.note+json",
+      "base": "{\"@type\":\"Note\",\"body\":\"one\\ntwo\\nthree\\nfour\",\"createdAt\":\"2026-11-01T08:00:00.000Z\",\"notebookId\":\"0a6f4c1e-1b2c-4d3e-8f40-000000000010\",\"tags\":[\"work\",\"home\"],\"title\":\"Plan\",\"updatedAt\":\"2026-11-01T08:00:00.000Z\",\"version\":\"1.0\"}",
+      "local": "{\"@type\":\"Note\",\"body\":\"one\\ntwo\\nthree\\nfour\",\"createdAt\":\"2026-11-01T08:00:00.000Z\",\"notebookId\":\"0a6f4c1e-1b2c-4d3e-8f40-000000000010\",\"tags\":[\"home\"],\"title\":\"Plan\",\"updatedAt\":\"2026-11-02T10:00:00.000Z\",\"version\":\"1.0\"}",
+      "remote": "{\"@type\":\"Note\",\"body\":\"one\\ntwo\\nthree\\nfour\",\"createdAt\":\"2026-11-01T08:00:00.000Z\",\"notebookId\":\"0a6f4c1e-1b2c-4d3e-8f40-000000000010\",\"tags\":[\"work\"],\"title\":\"Plan\",\"updatedAt\":\"2026-11-02T11:00:00.000Z\",\"version\":\"1.0\"}",
+      "outcome": {
+        "Merged": {
+          "payload": "{\"@type\":\"Note\",\"body\":\"one\\ntwo\\nthree\\nfour\",\"createdAt\":\"2026-11-01T08:00:00.000Z\",\"notebookId\":\"0a6f4c1e-1b2c-4d3e-8f40-000000000010\",\"title\":\"Plan\",\"updatedAt\":\"2026-11-02T11:00:00.000Z\",\"version\":\"1.1\"}",
+          "overwrote": false
+        }
+      }
+    },
+    {
       "case": "a title conflict makes a copy even when the body merges",
       "content_type": "application/sealbook.note+json",
       "base": "{\"@type\":\"Note\",\"body\":\"one\\ntwo\\nthree\\nfour\",\"createdAt\":\"2026-11-01T08:00:00.000Z\",\"notebookId\":\"0a6f4c1e-1b2c-4d3e-8f40-000000000010\",\"title\":\"Plan\",\"updatedAt\":\"2026-11-01T08:00:00.000Z\",\"version\":\"1.0\"}",

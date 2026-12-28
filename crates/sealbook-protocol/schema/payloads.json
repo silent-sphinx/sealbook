@@ -1349,6 +1349,13 @@
           "description": "Owned only by a write that manages pinning; any other write carries it.",
           "type": "boolean"
         },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
         "title": {
           "type": "string"
         },

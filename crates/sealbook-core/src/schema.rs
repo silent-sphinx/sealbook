@@ -301,6 +301,7 @@ fn note() -> Value {
             "createdAt": timestamp(),
             "updatedAt": timestamp(),
             "attachments": { "type": "array", "items": { "$ref": "#/$defs/Attachment" } },
+            "tags": strings(Some(MAX_BOOKMARK_TAGS)),
             "pinned": {
                 "type": "boolean",
                 "description": "Owned only by a write that manages pinning; any other write carries it.",
@@ -885,6 +886,7 @@ fn notes_export() -> Value {
                         "notebookId": id("The note's notebook. An import files the note under the notebook it is given instead."),
                         "notebook": text("The notebook's name, for a person reading the file."),
                         "pinned": { "type": "boolean", "description": "Written only when set." },
+                        "tags": strings(Some(MAX_BOOKMARK_TAGS)),
                         "createdAt": timestamp(),
                         "updatedAt": timestamp(),
                     },

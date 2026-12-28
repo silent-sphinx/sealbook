@@ -112,7 +112,7 @@ fn item(source: &CoreSearchSource, containers: &HashMap<(CoreSearchKind, &str), 
         CoreSearchKind::Note => {
             let note = note_parse(&source.id, &source.raw);
             let stamp = note.updated_at.or(note.created_at);
-            (note.title, note.notebook_id, Vec::new(), note.body, stamp)
+            (note.title, note.notebook_id, note.tags, note.body, stamp)
         }
         CoreSearchKind::Task => {
             let task = task_parse(&source.id, &source.raw);

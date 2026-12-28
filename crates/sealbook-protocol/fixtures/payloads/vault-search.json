@@ -19,7 +19,7 @@
     {
       "kind": "note",
       "id": "n-shop",
-      "raw": "{\"title\":\"Shopping\",\"body\":\"Buy tomatoes and basil from the market on Saturday morning before the stalls sell out of the good ones.\",\"notebookId\":\"nb-kitchen\",\"updatedAt\":\"2026-11-05T10:00:00Z\"}"
+      "raw": "{\"title\":\"Shopping\",\"body\":\"Buy tomatoes and basil from the market on Saturday morning before the stalls sell out of the good ones.\",\"notebookId\":\"nb-kitchen\",\"updatedAt\":\"2026-11-05T10:00:00Z\",\"tags\":[\"errand\"]}"
     },
     {
       "kind": "note",
@@ -85,6 +85,19 @@
     }
   ],
   "queries": [
+    {
+      "case": "a note is found by its tag",
+      "query": "errand",
+      "per_kind": 5,
+      "hits": [
+        {
+          "kind": "note",
+          "id": "n-shop",
+          "title": "Shopping",
+          "context": "Kitchen"
+        }
+      ]
+    },
     {
       "case": "a title ranks before a field, a field before a body, recency breaks ties",
       "query": "basil",

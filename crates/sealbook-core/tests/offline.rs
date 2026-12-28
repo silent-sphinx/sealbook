@@ -238,6 +238,36 @@ fn merge_inputs() -> Vec<(String, &'static str, Option<Value>, Value, Value)> {
             ),
         ),
         (
+            "tags added to a note on both sides are all kept".into(),
+            NOTE_CONTENT_TYPE,
+            Some(with(base.clone(), "tags", json!(["work"]))),
+            edited(
+                with(base.clone(), "tags", json!(["work", "home", "mine"])),
+                local_at,
+            ),
+            edited(
+                with(base.clone(), "tags", json!(["work", "Home", "idea"])),
+                remote_at,
+            ),
+        ),
+        (
+            "a tag removed on one side goes while one added on the other stays".into(),
+            NOTE_CONTENT_TYPE,
+            Some(with(base.clone(), "tags", json!(["work", "home"]))),
+            edited(with(base.clone(), "tags", json!(["home"])), local_at),
+            edited(
+                with(base.clone(), "tags", json!(["work", "home", "idea"])),
+                remote_at,
+            ),
+        ),
+        (
+            "tags removed on both sides leave no key".into(),
+            NOTE_CONTENT_TYPE,
+            Some(with(base.clone(), "tags", json!(["work", "home"]))),
+            edited(with(base.clone(), "tags", json!(["home"])), local_at),
+            edited(with(base.clone(), "tags", json!(["work"])), remote_at),
+        ),
+        (
             "a title conflict makes a copy even when the body merges".into(),
             NOTE_CONTENT_TYPE,
             Some(base.clone()),

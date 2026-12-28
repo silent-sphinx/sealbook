@@ -271,6 +271,13 @@
                 "description": "Written only when set.",
                 "type": "boolean"
               },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
               "title": {
                 "type": "string"
               },
