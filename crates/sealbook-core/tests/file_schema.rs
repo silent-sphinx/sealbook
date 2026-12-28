@@ -110,6 +110,7 @@ fn a_notes_backup_meets_the_schema() {
     let full = CoreNoteFileEntry {
         title: "Full".into(),
         pinned: Some(true),
+        tags: vec!["work".into()],
         created_at: Some("2026-10-01T09:00:00.000Z".into()),
         updated_at: Some("2026-10-02T09:00:00.000Z".into()),
         ..plain.clone()

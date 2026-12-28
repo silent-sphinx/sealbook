@@ -346,7 +346,7 @@ pub fn bookmark_parse(id: &str, raw: &str) -> CoreBookmark {
 
 /// Only genuine strings: a nested object reaching the renderer as a tag is the
 /// one thing this field can carry that a UI cannot draw.
-fn string_entries(value: Option<&Value>) -> Vec<String> {
+pub(crate) fn string_entries(value: Option<&Value>) -> Vec<String> {
     value
         .and_then(Value::as_array)
         .map(|entries| {

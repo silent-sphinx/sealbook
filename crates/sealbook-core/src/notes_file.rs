@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
+use crate::bookmarks::{normalize_tags, string_entries};
 use crate::markdown::{heading_text, repair_pipe_tables};
 use crate::notes::{
     note_write, notebook_name_by_id, resolve_notebook_id, CoreNoteDraft, CoreNotebook,
@@ -48,6 +49,9 @@ pub struct CoreNoteFileEntry {
     /// Written, and read back, only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<bool>,
+    /// Written only when there are any.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 /// A note left out of an import.
@@ -80,6 +84,20 @@ fn unquote(value: &str) -> String {
         }
     }
     trimmed.to_string()
+}
+
+/// Accepts the JSON array this writes, and the comma separated list a person
+/// typed, with or without its brackets.
+fn tag_list(value: &str) -> Vec<String> {
+    let trimmed = value.trim();
+    if let Ok(parsed @ Value::Array(_)) = serde_json::from_str::<Value>(trimmed) {
+        return string_entries(Some(&parsed));
+    }
+    let inner = trimmed
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    inner.split(',').map(unquote).collect()
 }
 
 /// Pinned first, then most recently edited, then by title so the order is total.
@@ -118,6 +136,9 @@ pub fn notes_write_markdown(notes: &[CoreNoteFileEntry], notebooks: &[CoreNotebo
             if let Some(pinned) = note.pinned {
                 front.push(format!("pinned: {pinned}"));
             }
+            if !note.tags.is_empty() {
+                front.push(format!("tags: {}", json!(note.tags)));
+            }
             if let Some(created) = &note.created_at {
                 front.push(format!("created: {}", quote(created)));
             }
@@ -147,6 +168,9 @@ pub fn notes_write_json(
             entry.insert("notebook".into(), json!(notebook_name(notebooks, note)));
             if let Some(pinned) = note.pinned {
                 entry.insert("pinned".into(), json!(pinned));
+            }
+            if !note.tags.is_empty() {
+                entry.insert("tags".into(), json!(note.tags));
             }
             if let Some(created) = &note.created_at {
                 entry.insert("createdAt".into(), json!(created));
@@ -189,6 +213,7 @@ fn entry_from(
     body: &str,
     notebook_id: &str,
     pinned: Option<bool>,
+    tags: Vec<String>,
     created_at: Option<String>,
     updated_at: Option<String>,
 ) -> CoreNoteFileEntry {
@@ -207,6 +232,7 @@ fn entry_from(
         created_at,
         updated_at,
         pinned,
+        tags: normalize_tags(&tags),
     }
 }
 
@@ -232,7 +258,15 @@ fn parse_markdown(content: &str, filename: &str, notebook_id: &str) -> Vec<CoreN
         return if body.is_empty() && title.is_empty() {
             Vec::new()
         } else {
-            vec![entry_from(&title, &body, notebook_id, None, None, None)]
+            vec![entry_from(
+                &title,
+                &body,
+                notebook_id,
+                None,
+                Vec::new(),
+                None,
+                None,
+            )]
         };
     }
 
@@ -271,6 +305,7 @@ fn parse_markdown(content: &str, filename: &str, notebook_id: &str) -> Vec<CoreN
             &body,
             notebook_id,
             pinned,
+            field("tags").map(tag_list).unwrap_or_default(),
             field("created").map(unquote),
             field("updated").map(unquote),
         ));
@@ -309,6 +344,7 @@ fn parse_json(content: &str, notebook_id: &str) -> Option<Vec<CoreNoteFileEntry>
             &body,
             notebook_id,
             entry.get("pinned").and_then(Value::as_bool),
+            string_entries(entry.get("tags")),
             stamp(entry, "createdAt"),
             stamp(entry, "updatedAt"),
         ));
@@ -324,6 +360,7 @@ fn fits_object_limit(entry: &CoreNoteFileEntry) -> bool {
         notebook_id: entry.notebook_id.clone(),
         created_at: entry.created_at.clone(),
         pinned: entry.pinned,
+        tags: entry.tags.clone(),
         ..CoreNoteDraft::default()
     };
     let now = entry

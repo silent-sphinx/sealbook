@@ -119,11 +119,14 @@ fn blank() -> CoreNoteDraft {
         notebook_id: default_notebook_id(),
         parent_id: None,
         attachments: Vec::new(),
+        tags: Vec::new(),
         created_at: None,
         pinned: None,
         raw: None,
     }
 }
+
+const STORED_TAGGED: &str = r#"{"@type":"Note","body":"b","createdAt":"2026-01-01T00:00:00Z","notebookId":"00000000-0000-0000-0000-000000000002","tags":["work","Reading"],"title":"Tagged","updatedAt":"2026-01-01T00:00:00Z","version":"1.1"}"#;
 
 /// A note stored with a photo, which is the richest payload any client writes.
 fn stored_with_everything() -> String {
@@ -196,6 +199,31 @@ fn write_cases() -> Vec<(String, CoreNoteDraft)> {
             },
         ),
         (
+            "tags trimmed and de-duplicated without regard to case".into(),
+            CoreNoteDraft {
+                title: "Tagged".into(),
+                tags: vec![" Home ".into(), "money".into(), "home".into(), "".into()],
+                ..blank()
+            },
+        ),
+        (
+            "an edit that keeps the tags".into(),
+            CoreNoteDraft {
+                title: "Renamed".into(),
+                tags: note_parse(NOTE, STORED_TAGGED).tags,
+                raw: Some(STORED_TAGGED.into()),
+                ..blank()
+            },
+        ),
+        (
+            "an edit that clears the tags".into(),
+            CoreNoteDraft {
+                title: "Tagged".into(),
+                raw: Some(STORED_TAGGED.into()),
+                ..blank()
+            },
+        ),
+        (
             "a host that manages pinning says so".into(),
             CoreNoteDraft {
                 title: "Pinned".into(),
@@ -211,6 +239,7 @@ fn write_cases() -> Vec<(String, CoreNoteDraft)> {
                 notebook_id: parsed.notebook_id.clone(),
                 parent_id: parsed.parent_id.clone(),
                 attachments: parsed.attachments.clone(),
+                tags: parsed.tags.clone(),
                 created_at: parsed.created_at.clone(),
                 pinned: None,
                 raw: Some(stored.clone()),
@@ -238,6 +267,17 @@ fn parse_cases() -> Vec<(String, String, String)> {
             stored_with_everything(),
         ),
         ("an empty object".into(), NOTE.into(), "{}".into()),
+        ("a tagged note".into(), NOTE.into(), STORED_TAGGED.into()),
+        (
+            "tags that are not all strings".into(),
+            NOTE.into(),
+            r#"{"title":"t","tags":["a",{"x":1},3,"A","b"]}"#.into(),
+        ),
+        (
+            "tags that are not an array".into(),
+            NOTE.into(),
+            r#"{"title":"t","tags":{"a":1}}"#.into(),
+        ),
         (
             "a title that is only space".into(),
             NOTE.into(),

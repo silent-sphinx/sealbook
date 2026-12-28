@@ -4,8 +4,8 @@
 //! The merge works on top-level keys, so a key this build does not know merges
 //! like any other and survives. A key changed on one side takes that side's
 //! value. A key changed on both sides is a conflict unless its rule settles it:
-//! the later timestamp, a line merge of long text, or a per-id merge of
-//! attachments.
+//! the later timestamp, a line merge of long text, a per-id merge of
+//! attachments, or a per-tag merge of a note's tags.
 //!
 //! What a conflict does depends on the type. An item (note, task, bookmark,
 //! event, contact) keeps the server's version, with every change of this
@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use crate::bookmarks::normalize_tags;
 use crate::messages::conflict_copy_title;
 use crate::payload::{as_object, natural_json};
 use sealbook_protocol::{
@@ -239,7 +240,38 @@ fn merge_key(
     {
         return merge_by_id(base, local, remote);
     }
+    if content_type == NOTE_CONTENT_TYPE && key == "tags" {
+        return merge_tags(base, local, remote);
+    }
     None
+}
+
+/// Tags added on either side are kept and tags removed on either side go.
+/// Spellings that differ only in case are one tag, as everywhere else.
+fn merge_tags(
+    base: Option<&Value>,
+    local: Option<&Value>,
+    remote: Option<&Value>,
+) -> Option<Option<Value>> {
+    fn tags(value: Option<&Value>) -> Option<Vec<String>> {
+        let Some(value) = value else {
+            return Some(Vec::new());
+        };
+        value
+            .as_array()?
+            .iter()
+            .map(|entry| entry.as_str().map(ToOwned::to_owned))
+            .collect()
+    }
+    let holds = |list: &[String], tag: &str| {
+        let wanted = tag.to_lowercase();
+        list.iter().any(|entry| entry.to_lowercase() == wanted)
+    };
+    let (b, l, r) = (tags(base)?, tags(local)?, tags(remote)?);
+    let kept = r.iter().filter(|tag| holds(&l, tag) || !holds(&b, tag));
+    let added = l.iter().filter(|tag| !holds(&r, tag) && !holds(&b, tag));
+    let merged = normalize_tags(&kept.chain(added).cloned().collect::<Vec<_>>());
+    Some((!merged.is_empty()).then(|| json!(merged)))
 }
 
 fn higher_version<'a>(local: Option<&'a Value>, remote: Option<&'a Value>) -> Option<&'a Value> {

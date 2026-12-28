@@ -42,6 +42,32 @@ fn a_bundle_round_trips() {
 }
 
 #[test]
+fn tags_round_trip_in_both_formats_and_are_written_only_when_there_are_any() {
+    let mut note = entry("Title", "Body");
+    note.tags = vec!["work".into(), "to read, soon".into()];
+    let markdown = notes_write_markdown(&[note.clone()], &notebooks());
+    assert!(markdown.contains("tags: [\"work\",\"to read, soon\"]\n"));
+    let json = notes_write_json(&[note.clone()], &notebooks(), "2026-10-30T00:00:00Z");
+    for (name, text) in [("a.md", &markdown), ("a.json", &json)] {
+        let read = notes_import(name, text, &default_notebook_id()).unwrap();
+        assert_eq!(read.notes, vec![note.clone()], "{name}");
+    }
+
+    let plain = [entry("a", "b")];
+    assert!(!notes_write_markdown(&plain, &notebooks()).contains("tags"));
+    assert!(!notes_write_json(&plain, &notebooks(), "").contains("tags"));
+}
+
+#[test]
+fn tags_a_person_typed_into_the_front_matter_are_read() {
+    for typed in ["work, Home, work", "[work, Home]", "[\"work\", Home]"] {
+        let text = format!("---\nsealbook: note\ntitle: a\ntags: {typed}\n---\n\nb\n");
+        let read = notes_import("a.md", &text, "").unwrap();
+        assert_eq!(read.notes[0].tags, ["work", "Home"], "{typed}");
+    }
+}
+
+#[test]
 fn pinned_is_written_only_when_set() {
     let plain = notes_write_markdown(&[entry("a", "b")], &notebooks());
     assert!(!plain.contains("pinned"));
