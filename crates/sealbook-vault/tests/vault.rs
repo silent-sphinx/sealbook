@@ -2931,13 +2931,17 @@ async fn cancelling_every_upload_empties_the_queue_and_leaves_nothing_behind() {
     device.settled().await;
     let source = tempfile::tempdir().unwrap();
     let root = sealbook_core::default_drive_folder_id();
+    // Written before any is queued, or the first is sent while the rest are written.
+    let paths = ["a.bin", "b.bin", "c.bin"].map(|name| source.path().join(name));
+    let bytes = drive_file_bytes(20 * 1024 * 1024);
+    for path in &paths {
+        std::fs::write(path, &bytes).unwrap();
+    }
     let mut ids = Vec::new();
-    for name in ["a.bin", "b.bin", "c.bin"] {
-        let path = source.path().join(name);
-        std::fs::write(&path, drive_file_bytes(20 * 1024 * 1024)).unwrap();
+    for path in &paths {
         let id = device
             .handle
-            .drive_upload(upload_request(&path, &root))
+            .drive_upload(upload_request(path, &root))
             .await
             .unwrap()
             .unwrap();
