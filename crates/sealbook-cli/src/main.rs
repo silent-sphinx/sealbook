@@ -517,9 +517,6 @@ enum NotesCommand {
         file: Option<PathBuf>,
         #[arg(long)]
         notebook: Option<Uuid>,
-        /// Put the note under another note.
-        #[arg(long)]
-        parent: Option<Uuid>,
         /// Pin the note.
         #[arg(long)]
         pin: bool,
@@ -539,11 +536,8 @@ enum NotesCommand {
         file: Option<PathBuf>,
         #[arg(long)]
         notebook: Option<Uuid>,
-        /// Move the note under another note.
+        /// Take the note out of the note it sits under.
         #[arg(long)]
-        parent: Option<Uuid>,
-        /// Move the note to its notebook's top level.
-        #[arg(long, conflicts_with = "parent")]
         clear_parent: bool,
         #[arg(long)]
         pin: bool,
@@ -2128,21 +2122,16 @@ async fn main() -> Result<()> {
                     body,
                     file,
                     notebook,
-                    parent,
                     pin,
                     tags,
                 } => {
                     let body = read_note_body(body, file)?;
                     let id = Uuid::new_v4();
-                    if let Some(parent) = parent {
-                        check_note_parent(&mut client, id, parent).await?;
-                    }
                     let note = note_write(
                         &CoreNoteDraft {
                             title,
                             body,
                             notebook_id: notebook.unwrap_or(default_notebook).to_string(),
-                            parent_id: parent.map(|parent| parent.to_string()),
                             pinned: pin.then_some(true),
                             tags,
                             ..Default::default()
@@ -2201,7 +2190,6 @@ async fn main() -> Result<()> {
                     body,
                     file,
                     notebook,
-                    parent,
                     clear_parent,
                     pin,
                     unpin,
@@ -2210,14 +2198,6 @@ async fn main() -> Result<()> {
                 } => {
                     let body = read_note_body(body, file)?;
                     let existing = find_note(&mut client, id).await?;
-                    if let Some(parent) = parent {
-                        check_note_parent(&mut client, id, parent).await?;
-                    }
-                    let parent = if clear_parent {
-                        Some(None)
-                    } else {
-                        parent.map(Some)
-                    };
                     let pinned = if pin {
                         Some(true)
                     } else if unpin {
@@ -2225,8 +2205,15 @@ async fn main() -> Result<()> {
                     } else {
                         None
                     };
-                    let mut draft =
-                        note_update_draft(&existing, id, title, body, notebook, parent, pinned);
+                    let mut draft = note_update_draft(
+                        &existing,
+                        id,
+                        title,
+                        body,
+                        notebook,
+                        clear_parent,
+                        pinned,
+                    );
                     if clear_tags {
                         draft.tags.clear();
                     } else if !tags.is_empty() {
@@ -2583,27 +2570,6 @@ async fn find_note(client: &mut SealbookClient, id: Uuid) -> Result<String> {
         .with_context(|| format!("no note with id {id}"))
 }
 
-/// Refuses a parent that would put a note under itself or one of its own
-/// descendants, or that does not exist, by the rule tasks already use.
-async fn check_note_parent(client: &mut SealbookClient, id: Uuid, parent: Uuid) -> Result<()> {
-    let items: Vec<(String, Option<String>)> = client
-        .list_notes()
-        .await
-        .context("notes")?
-        .into_iter()
-        .map(|(note, json)| {
-            let note = note_parse(&note.to_string(), &json);
-            (note.id, note.parent_id)
-        })
-        .collect();
-    if !sealbook_client::may_reparent(&items, &id.to_string(), Some(&parent.to_string())) {
-        anyhow::bail!(
-            "note {parent} cannot be the parent of {id}: it does not exist, or sits under it"
-        );
-    }
-    Ok(())
-}
-
 async fn find_bookmark(client: &mut SealbookClient, id: Uuid) -> Result<String> {
     client
         .list_bookmarks()
@@ -2767,7 +2733,7 @@ fn note_update_draft(
     title: String,
     body: String,
     notebook: Option<Uuid>,
-    parent: Option<Option<Uuid>>,
+    clear_parent: bool,
     pinned: Option<bool>,
 ) -> CoreNoteDraft {
     let note = note_parse(&id.to_string(), stored);
@@ -2777,11 +2743,7 @@ fn note_update_draft(
         notebook_id: notebook
             .map(|notebook| notebook.to_string())
             .unwrap_or(note.notebook_id),
-        // `Some(None)` is "move to the top level"; `None` keeps the stored parent.
-        parent_id: match parent {
-            Some(parent) => parent.map(|parent| parent.to_string()),
-            None => note.parent_id,
-        },
+        parent_id: note.parent_id.filter(|_| !clear_parent),
         attachments: note.attachments,
         tags: note.tags,
         created_at: note.created_at,
@@ -3989,7 +3951,7 @@ mod tests {
             "new".into(),
             "new body".into(),
             None,
-            None,
+            false,
             None,
         );
         let json = note_write(&draft, "2026-10-28T12:00:00Z").expect("writes");
@@ -4035,14 +3997,14 @@ mod tests {
             "t".into(),
             "b".into(),
             Some(moved),
-            None,
+            false,
             None,
         );
         assert_eq!(draft.notebook_id, moved.to_string());
     }
 
     #[test]
-    fn an_update_sets_clears_or_keeps_the_parent_and_pin() {
+    fn an_update_keeps_the_parent_unless_it_is_cleared_and_sets_the_pin() {
         let stored = serde_json::json!({
             "@type": "Note",
             "parentId": Uuid::from_u128(9).to_string(),
@@ -4050,23 +4012,30 @@ mod tests {
         })
         .to_string();
         let id = Uuid::from_u128(7);
-        let keep = note_update_draft(&stored, id, "t".into(), "b".into(), None, None, None);
+        let keep = note_update_draft(&stored, id, "t".into(), "b".into(), None, false, None);
         assert_eq!(keep.parent_id, Some(Uuid::from_u128(9).to_string()));
-        let top = note_update_draft(&stored, id, "t".into(), "b".into(), None, Some(None), None);
-        assert_eq!(top.parent_id, None);
-        let moved = note_update_draft(
-            &stored,
-            id,
-            "t".into(),
-            "b".into(),
-            None,
-            Some(Some(Uuid::from_u128(3))),
-            Some(false),
-        );
-        assert_eq!(moved.parent_id, Some(Uuid::from_u128(3).to_string()));
-        let json = note_write(&moved, "2026-10-28T12:00:00Z").unwrap();
+        let top = note_update_draft(&stored, id, "t".into(), "b".into(), None, true, Some(false));
+        let json = note_write(&top, "2026-10-28T12:00:00Z").unwrap();
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(value.get("parentId").is_none());
         assert_eq!(value["pinned"], false);
+    }
+
+    #[test]
+    fn a_note_cannot_be_put_under_another() {
+        let parent = Uuid::from_u128(9).to_string();
+        for command in [
+            vec!["add"],
+            vec!["update", "--id", "00000000-0000-0000-0000-000000000007"],
+        ] {
+            let args = [vec!["sealbook", "notes"], command, vec!["--title", "t"]].concat();
+            assert!(Cli::try_parse_from(&args).is_ok());
+            let nested = [args, vec!["--parent", &parent]].concat();
+            assert_eq!(
+                Cli::try_parse_from(nested).err().map(|error| error.kind()),
+                Some(clap::error::ErrorKind::UnknownArgument)
+            );
+        }
     }
 
     #[test]
@@ -4248,7 +4217,7 @@ mod tests {
     }
 
     #[test]
-    fn a_note_may_not_become_its_own_ancestor() {
+    fn a_collection_may_not_become_its_own_ancestor() {
         let items = vec![
             ("a".to_string(), None),
             ("b".to_string(), Some("a".to_string())),
