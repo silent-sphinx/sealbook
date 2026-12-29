@@ -58,6 +58,9 @@ struct Entry {
     from: Loose,
     from_id: Loose,
     reply_to_message_id: Loose,
+    /// There when the message replied to is in another chat, whose ids are its own.
+    #[serde(deserialize_with = "present")]
+    reply_to_peer_id: bool,
     photo: Loose,
     file: Loose,
 }
@@ -141,6 +144,7 @@ impl Gather for Messages {
             message.reply_to = entry
                 .reply_to_message_id
                 .scalar()
+                .filter(|_| !entry.reply_to_peer_id)
                 .and_then(|id| self.seqs.get(id).copied());
             for path in [&entry.photo, &entry.file] {
                 if let Some(path) = path.text() {
@@ -157,7 +161,7 @@ impl Gather for Messages {
             return false;
         }
         if let Some(id) = entry.id.scalar() {
-            let seq = self.seqs.len() as u64 + 1;
+            let seq = self.builder.len() as u64;
             self.seqs.insert(id.to_string(), seq);
         }
         true
@@ -269,6 +273,18 @@ mod tests {
         assert!(chat.messages[2].media.is_empty());
         assert_eq!(chat.messages[3].text, "Anna pin message");
         assert!(telegram_parse("{}").is_err());
+    }
+
+    #[test]
+    fn a_reply_names_the_message_it_answers() {
+        let json = r#"{"name":"Anna","id":99,"messages":[
+            {"type":"message","date_unixtime":"0","from":"Anna","from_id":"user1","text":"no id"},
+            {"id":8,"type":"message","date_unixtime":"60","from":"Anna","from_id":"user1","text":"lunch?"},
+            {"id":9,"type":"message","date_unixtime":"61","from":"Bo","from_id":"user2","text":"yes","reply_to_message_id":8},
+            {"id":10,"type":"message","date_unixtime":"62","from":"Bo","from_id":"user2","text":"elsewhere","reply_to_message_id":8,"reply_to_peer_id":"channel5"}]}"#;
+        let messages = &telegram_parse(json).unwrap().chats[0].messages;
+        assert_eq!(messages[2].reply_to, Some(messages[1].seq));
+        assert_eq!(messages[3].reply_to, None);
     }
 
     #[test]
