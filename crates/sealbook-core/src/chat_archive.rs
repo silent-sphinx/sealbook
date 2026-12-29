@@ -4,8 +4,9 @@
 //! A conversation is small and editable. Its messages are not stored in
 //! payloads: each part names one transcript blob and the media blobs its
 //! messages refer to, so an archive of any size costs a handful of objects. A
-//! part is written once and never edited, which is why it has no draft built
-//! from a parse: nothing may rewrite its media list from a lenient read.
+//! part changes only when messages are deleted from it, which edits the stored
+//! payload in place: it has no draft built from a parse, since nothing may
+//! rewrite its media list from a lenient read.
 
 use std::collections::{HashMap, HashSet};
 
@@ -412,9 +413,30 @@ pub struct CoreChatMessage {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub edited: bool,
     /// The `seq` of an archived message this is a fuller or later version of.
-    /// Parts are write-once, so a later import cannot change the original.
+    /// A later import adds parts, so it cannot change the original.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<u64>,
+    /// The person deleted it here. What is left says only when it was sent and
+    /// by whom, so that importing the chat again does not bring it back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub removed: bool,
+}
+
+impl CoreChatMessage {
+    /// What stays in the transcript once the person deletes this message. A
+    /// build that does not know `removed` shows it as a deleted message.
+    pub fn removed(&self) -> CoreChatMessage {
+        CoreChatMessage {
+            seq: self.seq,
+            at: self.at.clone(),
+            from: self.from.clone(),
+            kind: CoreChatMessageKind::Deleted,
+            replaces: self.replaces,
+            removed: true,
+            ..Default::default()
+        }
+    }
 }
 
 /// The messages as a thread shows them: superseded versions dropped, in time
@@ -747,6 +769,37 @@ pub fn chat_part_write(draft: &CoreChatPartDraft, now: &str) -> Result<String, C
     fields.insert("media".into(), Value::Array(media));
     stamp(&mut fields, None, now);
     Ok(write_payload(None, Value::Object(fields), CHAT_PART_KEYS))
+}
+
+/// `raw`, a stored part, once messages were deleted from it: its transcript is
+/// now `transcript`, still showing `message_count` messages, and the files in
+/// `dropped` are gone from its media. Everything else is kept as stored.
+pub fn chat_part_without(
+    raw: &str,
+    transcript: &CoreNoteAttachment,
+    message_count: u32,
+    dropped: &HashSet<String>,
+    now: &str,
+) -> Result<String, CoreError> {
+    refuse_newer_major(Some(raw))?;
+    let mut fields = upgraded(CorePayloadKind::ChatPart, as_object(raw))
+        .ok_or_else(|| CoreError::malformed("a chat part is not a JSON object"))?;
+    if let Some(Value::Array(media)) = fields.get_mut("media") {
+        media.retain(|entry| {
+            entry
+                .pointer("/file/id")
+                .and_then(Value::as_str)
+                .is_none_or(|id| !dropped.contains(id))
+        });
+    }
+    fields.insert("messageCount".into(), json!(message_count));
+    fields.insert("transcript".into(), attachment_json(transcript));
+    stamp(&mut fields, Some(raw), now);
+    Ok(write_payload(
+        Some(raw),
+        Value::Object(fields),
+        CHAT_PART_KEYS,
+    ))
 }
 
 /// The plaintext of a transcript blob.
@@ -1189,6 +1242,64 @@ mod tests {
             .collect();
         assert_eq!(ids, ["a", "b"]);
         assert_eq!(tree, chat_media_tree(&conversations, &parts));
+    }
+
+    #[test]
+    fn a_deleted_message_leaves_only_when_and_who() {
+        let message = CoreChatMessage {
+            seq: 4,
+            at: "2026-01-02T03:04:00".into(),
+            from: Some("p1".into()),
+            text: "secret".into(),
+            media: vec!["a".into()],
+            reply_to: Some(2),
+            replaces: Some(1),
+            ..Default::default()
+        };
+        let written = chat_transcript_write(&[message.removed()]);
+        assert!(!written.contains("secret") && !written.contains("media"));
+        let read = chat_transcript_parse(&written).unwrap().remove(0);
+        assert!(read.removed && read.kind == CoreChatMessageKind::Deleted);
+        assert_eq!((read.seq, read.replaces), (4, Some(1)));
+        assert_eq!(read.from.as_deref(), Some("p1"));
+        assert!(!chat_transcript_write(&[message]).contains("removed"));
+    }
+
+    #[test]
+    fn deleting_from_a_part_drops_its_files_and_keeps_what_it_does_not_know() {
+        let mut stored: Value = serde_json::from_str(&part("c", 3, &["a", "b"]).raw).expect("json");
+        stored["later"] = json!("kept");
+        stored["media"][1]["note"] = json!("kept too");
+        // An entry this build cannot read may still name a file.
+        stored["media"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"blob": {"adk": "k"}}));
+
+        let dropped = HashSet::from(["a".to_string()]);
+        let written = chat_part_without(
+            &stored.to_string(),
+            &attachment("new"),
+            7,
+            &dropped,
+            "2027-01-01T00:00:00Z",
+        )
+        .unwrap();
+        let read = chat_part_parse("p", &written);
+        assert_eq!((read.index, read.message_count), (3, 7));
+        assert_eq!(read.transcript.unwrap().id, "new");
+        assert_eq!(read.media.len(), 1);
+        let value: Value = serde_json::from_str(&written).unwrap();
+        assert_eq!(value["later"], "kept");
+        assert_eq!(value["media"][0]["note"], "kept too");
+        assert_eq!(value["media"].as_array().unwrap().len(), 2);
+        assert_eq!(value["createdAt"], NOW);
+        assert_eq!(value["updatedAt"], "2027-01-01T00:00:00Z");
+
+        stored["version"] = json!("9.0");
+        assert!(
+            chat_part_without(&stored.to_string(), &attachment("new"), 7, &dropped, NOW).is_err()
+        );
     }
 
     #[test]

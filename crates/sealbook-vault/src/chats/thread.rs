@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 use sealbook_core::{
-    chat_hide_repeats, chat_thread_messages, chat_thread_order, chat_threads,
+    chat_deleted_with, chat_thread_messages, chat_thread_shown, chat_threads,
     default_chat_collection_id, CoreChatConversation, CoreChatMessage, CoreChatPart,
     CoreChatThread, CoreError, PendingWrite,
 };
@@ -169,7 +169,17 @@ impl ChatThread {
     /// Adopted messages as the thread shows them. Parts whose times overlap
     /// have to be given together.
     pub fn order(&self, messages: Vec<CoreChatMessage>) -> Vec<CoreChatMessage> {
-        chat_hide_repeats(&self.core, chat_thread_order(messages))
+        chat_thread_shown(&self.core, messages)
+    }
+
+    /// Which of the thread's adopted messages, given in full, have to go for the
+    /// `picked` ones it shows to be gone.
+    pub(crate) fn deleted_with(
+        &self,
+        messages: &[CoreChatMessage],
+        picked: &HashSet<u64>,
+    ) -> HashSet<u64> {
+        chat_deleted_with(&self.core, messages, picked)
     }
 
     /// The source entries behind one of the thread's people, as conversation

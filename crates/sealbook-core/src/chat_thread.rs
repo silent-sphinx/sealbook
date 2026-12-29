@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::chat_import::merge::{body, minute, same_person};
 use crate::contact_match::address_keys;
 use crate::order::name_key;
-use crate::{CoreChatConversation, CoreChatMessage, CoreChatParticipant};
+use crate::{chat_thread_order, CoreChatConversation, CoreChatMessage, CoreChatParticipant};
 
 /// A message of a thread's nth source has `n << 40` added to its `seq`, so two
 /// sources cannot clash and the kept conversation's numbers do not change.
@@ -250,8 +250,73 @@ pub fn chat_hide_repeats(
     thread: &CoreChatThread,
     messages: Vec<CoreChatMessage>,
 ) -> Vec<CoreChatMessage> {
+    let (mut shown, hidden) = without_repeats(thread, messages);
+    for message in &mut shown {
+        message.reply_to = message.reply_to.map(|seq| shown_copy(&hidden, seq));
+    }
+    shown
+}
+
+/// Mapped messages as the thread shows them: the latest version of each, in time
+/// order, without repeats or what the person deleted.
+pub fn chat_thread_shown(
+    thread: &CoreChatThread,
+    messages: Vec<CoreChatMessage>,
+) -> Vec<CoreChatMessage> {
+    chat_hide_repeats(thread, present(messages))
+}
+
+fn present(messages: Vec<CoreChatMessage>) -> Vec<CoreChatMessage> {
+    let mut messages = chat_thread_order(messages);
+    messages.retain(|message| !message.removed);
+    messages
+}
+
+/// Every stored message that has to go for `picked`, which the thread shows, to
+/// be gone: their earlier versions and hidden copies would show in their place.
+/// `messages` are mapped and are the whole thread's.
+pub fn chat_deleted_with(
+    thread: &CoreChatThread,
+    messages: &[CoreChatMessage],
+    picked: &HashSet<u64>,
+) -> HashSet<u64> {
+    let earlier: HashMap<u64, u64> = messages
+        .iter()
+        .filter_map(|message| Some((message.seq, message.replaces?)))
+        .collect();
+    let present = present(messages.to_vec());
+    let seqs: Vec<u64> = present.iter().map(|message| message.seq).collect();
+    let (_, hidden) = without_repeats(thread, present);
+
+    let mut going = HashSet::new();
+    for seq in seqs {
+        if !picked.contains(&shown_copy(&hidden, seq)) {
+            continue;
+        }
+        let mut version = Some(seq);
+        while let Some(seq) = version.filter(|seq| going.insert(*seq)) {
+            version = earlier.get(&seq).copied();
+        }
+    }
+    going
+}
+
+/// The message showing in place of `seq`, or itself. A copy is only ever swapped
+/// for a better one, so this ends.
+fn shown_copy(hidden: &HashMap<u64, u64>, mut seq: u64) -> u64 {
+    while let Some(&shown) = hidden.get(&seq) {
+        seq = shown;
+    }
+    seq
+}
+
+/// `messages` without repeats, and for each one hidden, the one kept.
+fn without_repeats(
+    thread: &CoreChatThread,
+    messages: Vec<CoreChatMessage>,
+) -> (Vec<CoreChatMessage>, HashMap<u64, u64>) {
     if thread.sources.len() < 2 {
-        return messages;
+        return (messages, HashMap::new());
     }
     let apps: Vec<String> = thread.sources.iter().map(app_of).collect();
     let mut kept: Vec<Option<(CoreChatMessage, Vec<usize>)>> = Vec::with_capacity(messages.len());
@@ -292,19 +357,12 @@ pub fn chat_hide_repeats(
             kept[at] = Some((old, sources));
         }
     }
-    kept.into_iter()
+    let shown = kept
+        .into_iter()
         .flatten()
-        .map(|(mut message, _)| {
-            message.reply_to = message.reply_to.map(|mut seq| {
-                // A copy is only ever swapped for a better one, so this ends.
-                while let Some(&shown) = hidden.get(&seq) {
-                    seq = shown;
-                }
-                seq
-            });
-            message
-        })
-        .collect()
+        .map(|(message, _)| message)
+        .collect();
+    (shown, hidden)
 }
 
 /// The numbers and addresses a person goes by, for telling whether two are one.
@@ -543,6 +601,37 @@ mod tests {
         assert_eq!(texts(&shown), ["ok", "ok", "only here"]);
         assert_eq!(shown[0].seq, 1);
         assert_eq!(shown[1].seq, 2);
+    }
+
+    #[test]
+    fn a_deleted_message_takes_its_copies_and_earlier_versions() {
+        let found = threads(&[
+            chat("a", "instagram", None, vec![person("p1", "Anna")]),
+            chat("b", "instagram", Some("a"), vec![]),
+        ]);
+        let other = |seq: u64| (1 << SOURCE_SHIFT) | seq;
+        let mut stored = vec![
+            said(0, 1, "2026-01-01T10:00:20Z", "helo"),
+            said(0, 2, "2026-01-01T10:05:00Z", "stays"),
+            CoreChatMessage {
+                replaces: Some(1),
+                ..said(0, 3, "2026-01-01T10:00:20Z", "hello")
+            },
+            said(1, 1, "2026-01-01T10:00:00Z", "hello"),
+        ];
+        let shown = chat_thread_shown(&found[0], stored.clone());
+        assert_eq!(texts(&shown), ["hello", "stays"]);
+
+        let going = chat_deleted_with(&found[0], &stored, &HashSet::from([shown[0].seq]));
+        assert_eq!(going, HashSet::from([1, 3, other(1)]));
+        for message in &mut stored {
+            if going.contains(&message.seq) {
+                *message = message.removed();
+            }
+        }
+        let shown = chat_thread_shown(&found[0], stored.clone());
+        assert_eq!(texts(&shown), ["stays"]);
+        assert!(chat_deleted_with(&found[0], &stored, &going).is_empty());
     }
 
     #[test]

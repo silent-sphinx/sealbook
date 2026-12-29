@@ -7,11 +7,13 @@
 //! like a drive upload, with `drive_retry` and `drive_cancel`, and reported as
 //! [`crate::VaultEvent::Transfer`].
 
+pub(crate) mod delete;
 pub(crate) mod import;
 pub(crate) mod read;
 mod source;
 mod thread;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -65,6 +67,11 @@ pub(crate) enum ChatCommand {
         format: ExportFormat,
         reply: oneshot::Sender<Result<PathBuf, VaultError>>,
     },
+    DeleteMessages {
+        conversation: String,
+        messages: HashSet<u64>,
+        reply: oneshot::Sender<Result<bool, VaultError>>,
+    },
 }
 
 impl ChatCommand {
@@ -76,6 +83,7 @@ impl ChatCommand {
             Self::Search { reply, .. } => drop(reply.send(Err(error))),
             Self::Prefetch { reply } => drop(reply.send(Err(error))),
             Self::Export { reply, .. } => drop(reply.send(Err(error))),
+            Self::DeleteMessages { reply, .. } => drop(reply.send(Err(error))),
         }
     }
 }
@@ -145,6 +153,24 @@ impl VaultHandle {
             conversation,
             dir,
             format,
+            reply,
+        })
+    }
+
+    /// Deletes messages of a thread for good, by the `seq` the thread gives
+    /// them, with their hidden copies, earlier versions and files. A file that
+    /// something else still uses, such as a copy in Drive, stays.
+    ///
+    /// Answers once the messages are gone, with whether their files are gone
+    /// from the server too. If not, [`Self::sweep_attachments`] takes them.
+    pub fn chat_delete_messages(
+        &self,
+        conversation: String,
+        messages: HashSet<u64>,
+    ) -> Reply<Result<bool, VaultError>> {
+        self.chat(|reply| ChatCommand::DeleteMessages {
+            conversation,
+            messages,
             reply,
         })
     }

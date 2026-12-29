@@ -189,7 +189,7 @@ pub(crate) struct Context {
     pub thumbnailer: Option<Thumbnailer>,
 }
 
-async fn edit(
+pub(super) async fn edit(
     vault: &mpsc::WeakUnboundedSender<Command>,
     build: impl FnOnce(&EditContext<'_>) -> Result<Vec<PendingWrite>, CoreError> + Send + 'static,
 ) -> Result<(), VaultError> {

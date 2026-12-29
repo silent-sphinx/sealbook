@@ -109,6 +109,16 @@ fn match_people(
     found
 }
 
+/// How closely a message has to match an archived one to be it, tried in this
+/// order so that a copy that changed cannot take another's partner.
+#[derive(Clone, Copy, PartialEq)]
+enum Match {
+    Same,
+    Changed,
+    /// Deleted here, which leaves nothing but the time and sender to go by.
+    Removed,
+}
+
 /// What to do with one message of the export.
 #[derive(Clone, Copy)]
 enum Fate {
@@ -128,8 +138,7 @@ fn pair(archived: &[CoreChatMessage], incoming: &[CoreChatMessage]) -> Vec<Fate>
     }
     let mut taken: HashSet<usize> = HashSet::new();
     let mut fates = vec![Fate::New; incoming.len()];
-    // Identical messages first, so one that changed cannot take their partner.
-    for exact in [true, false] {
+    for step in [Match::Same, Match::Changed, Match::Removed] {
         for (message, fate) in incoming.iter().zip(&mut fates) {
             if !matches!(fate, Fate::New) {
                 continue;
@@ -144,25 +153,30 @@ fn pair(archived: &[CoreChatMessage], incoming: &[CoreChatMessage]) -> Vec<Fate>
                 .filter(|index| !taken.contains(index))
                 .find(|&index| {
                     let old = &archived[index];
-                    if exact {
-                        body(old) == body(message)
-                    } else {
-                        message.edited
-                            || old.edited
-                            || message.kind == CoreChatMessageKind::Deleted
-                            || old.kind == CoreChatMessageKind::Deleted
+                    match step {
+                        Match::Removed => old.removed,
+                        _ if old.removed => false,
+                        Match::Same => body(old) == body(message),
+                        Match::Changed => {
+                            message.edited
+                                || old.edited
+                                || message.kind == CoreChatMessageKind::Deleted
+                                || old.kind == CoreChatMessageKind::Deleted
+                        }
                     }
                 });
             let Some(index) = found else { continue };
             taken.insert(index);
             let old = &archived[index];
-            let better = if exact {
-                old.media.is_empty() && !message.media.is_empty()
-            } else {
+            let better = match step {
+                Match::Same => old.media.is_empty() && !message.media.is_empty(),
                 // The archive keeps what was said when the source later
                 // deletes it, and an older export cannot undo an edit.
-                message.kind != CoreChatMessageKind::Deleted
-                    && (message.edited || old.kind == CoreChatMessageKind::Deleted)
+                Match::Changed => {
+                    message.kind != CoreChatMessageKind::Deleted
+                        && (message.edited || old.kind == CoreChatMessageKind::Deleted)
+                }
+                Match::Removed => false,
             };
             *fate = if better {
                 Fate::Replaces(index)
@@ -319,6 +333,26 @@ mod tests {
             .map(|m| m.text)
             .collect();
         (thread, merge)
+    }
+
+    #[test]
+    fn a_message_deleted_here_stays_deleted_when_imported_again() {
+        let export = "13/01/2024, 10:00 - Anna: a.jpg (file attached)\n\
+                      13/01/2024, 10:00 - Anna: b\n13/01/2024, 10:00 - Anna: c\n";
+        let first = chat_import_merge(&[], &[], parsed(export));
+        let mut archived = first.messages;
+        archived[1] = archived[1].removed();
+
+        let longer = format!("{export}13/01/2024, 10:00 - Anna: d\n");
+        let merge = chat_import_merge(&first.participants, &archived, parsed(&longer));
+        assert_eq!(merge.already, 3);
+        let added: Vec<_> = merge.messages.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(added, ["d"]);
+
+        // A file's message has no text either, and must not pass for this one.
+        archived[0] = archived[0].removed();
+        let merge = chat_import_merge(&first.participants, &archived, parsed(export));
+        assert_eq!((merge.already, merge.messages.len()), (3, 0));
     }
 
     #[test]

@@ -42,7 +42,7 @@ pub(crate) struct Reader {
     pub held: Transcripts,
 }
 
-fn unreadable() -> VaultError {
+pub(super) fn unreadable() -> VaultError {
     VaultError::File("these messages cannot be read on this device".into())
 }
 

@@ -44,6 +44,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 use uuid::Uuid;
 
+use crate::chats::delete;
 use crate::chats::import::{self, ImportRecord, StoredMedia};
 use crate::chats::read::{self, Reader, Transcripts};
 use crate::chats::{ChatCommand, Thumbnailer};
@@ -574,6 +575,23 @@ impl Worker {
                         read::prefetch(&reader, &model).await
                     }
                     .await;
+                    let _ = reply.send(result);
+                });
+            }
+            ChatCommand::DeleteMessages {
+                conversation,
+                messages,
+                reply,
+            } => {
+                let importing = self
+                    .imports
+                    .iter()
+                    .flat_map(|record| &record.request.chats)
+                    .filter_map(|chat| chat.into.clone())
+                    .collect();
+                self.spawn(async move {
+                    let result =
+                        delete::run(&reader, &vault, &conversation, &messages, &importing).await;
                     let _ = reply.send(result);
                 });
             }
@@ -1540,6 +1558,10 @@ impl ChunkCache {
 
     fn remove(&self, id: Uuid, index: u32) {
         let _ = fs::remove_file(self.path(id, index));
+    }
+
+    pub(crate) fn remove_all(&self, id: Uuid) {
+        let _ = fs::remove_dir_all(self.dir.join(id.to_string()));
     }
 
     fn held(&self) -> HeldFiles {

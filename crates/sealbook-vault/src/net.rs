@@ -585,6 +585,10 @@ impl NetWorker {
                 let result = self.sweep_attachments().await.map(Some);
                 let _ = reply.send(result);
             }
+            AccountRequest::UnusedAttachments { ids, reply } => {
+                let result = self.unused_attachments(ids).await;
+                let _ = reply.send(result);
+            }
             AccountRequest::Delete { password, reply } => {
                 let result = self.delete(password).await;
                 let _ = reply.send(result);
@@ -723,15 +727,32 @@ impl NetWorker {
     }
 
     async fn sweep_attachments(&mut self) -> Result<usize, VaultError> {
-        self.read_all_for_sweep().await?;
         let now_secs = jiff::Timestamp::now().as_second();
-        let (reply, receiver) = oneshot::channel();
-        self.report(NetReport::AttachmentReferences { now_secs, reply });
-        let referenced = receiver.await.map_err(|_| VaultError::Gone)??;
+        let referenced = self.referenced_attachments(Some(now_secs)).await?;
         let client = self.client.as_ref().ok_or(VaultError::NotUnlocked)?;
         Ok(client
             .sweep_orphaned_attachments(&referenced, now_secs)
             .await?)
+    }
+
+    async fn unused_attachments(&mut self, mut ids: Vec<Uuid>) -> Result<Vec<Uuid>, VaultError> {
+        let referenced: HashSet<Uuid> = self
+            .referenced_attachments(None)
+            .await?
+            .into_iter()
+            .collect();
+        ids.retain(|id| !referenced.contains(id));
+        Ok(ids)
+    }
+
+    async fn referenced_attachments(
+        &mut self,
+        sweep_at: Option<i64>,
+    ) -> Result<Vec<Uuid>, VaultError> {
+        self.read_all_for_sweep().await?;
+        let (reply, receiver) = oneshot::channel();
+        self.report(NetReport::AttachmentReferences { sweep_at, reply });
+        receiver.await.map_err(|_| VaultError::Gone)?
     }
 
     /// Sends what is waiting and reads the whole vault again, so a sweep never

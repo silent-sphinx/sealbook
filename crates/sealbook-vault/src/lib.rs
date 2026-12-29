@@ -318,6 +318,11 @@ pub(crate) enum AccountRequest {
     SweepAttachments {
         reply: oneshot::Sender<Result<Option<usize>, VaultError>>,
     },
+    /// Which of `ids` nothing in the account names, read like a sweep.
+    UnusedAttachments {
+        ids: Vec<Uuid>,
+        reply: oneshot::Sender<Result<Vec<Uuid>, VaultError>>,
+    },
     PairRespond {
         code: Zeroizing<String>,
         reply: oneshot::Sender<Result<Uuid, VaultError>>,
@@ -345,6 +350,7 @@ impl AccountRequest {
             Self::Delete { reply, .. } => drop(reply.send(Err(error))),
             Self::SweepTrash { reply } => drop(reply.send(Err(error))),
             Self::SweepAttachments { reply } => drop(reply.send(Err(error))),
+            Self::UnusedAttachments { reply, .. } => drop(reply.send(Err(error))),
             Self::PairRespond { reply, .. } => drop(reply.send(Err(error))),
             Self::PairPoll { reply, .. } => drop(reply.send(Err(error))),
             Self::PairApprove { reply, .. } => drop(reply.send(Err(error))),

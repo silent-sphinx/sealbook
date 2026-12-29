@@ -107,9 +107,9 @@ pub(crate) enum NetReport {
         reply: oneshot::Sender<Result<usize, VaultError>>,
     },
     /// The vault was just read whole: the attachment ids it names, recording
-    /// the sweep as made.
+    /// a sweep as made when it is for one.
     AttachmentReferences {
-        now_secs: i64,
+        sweep_at: Option<i64>,
         reply: oneshot::Sender<Result<Vec<uuid::Uuid>, VaultError>>,
     },
     /// Edits are held back while a key change runs.
@@ -750,12 +750,14 @@ impl Actor {
         Ok(purged.load(Ordering::Relaxed))
     }
 
-    fn attachment_references(&self, now_secs: i64) -> Result<Vec<uuid::Uuid>, VaultError> {
+    fn attachment_references(&self, sweep_at: Option<i64>) -> Result<Vec<uuid::Uuid>, VaultError> {
         let session = self.session.as_ref().ok_or(VaultError::NotUnlocked)?;
         let ids = attachment_sweep::referenced(&session.vault, &session.outbox)
             .map_err(VaultError::UnreadReferences)?;
-        attachment_sweep::mark_swept(session.store.path(), now_secs)
-            .map_err(|error| StoreError::io("record the attachment sweep", error))?;
+        if let Some(now_secs) = sweep_at {
+            attachment_sweep::mark_swept(session.store.path(), now_secs)
+                .map_err(|error| StoreError::io("record the attachment sweep", error))?;
+        }
         Ok(ids)
     }
 
@@ -869,8 +871,8 @@ impl Actor {
             NetReport::SweepTrash { reply } => {
                 let _ = reply.send(self.sweep_trash());
             }
-            NetReport::AttachmentReferences { now_secs, reply } => {
-                let _ = reply.send(self.attachment_references(now_secs));
+            NetReport::AttachmentReferences { sweep_at, reply } => {
+                let _ = reply.send(self.attachment_references(sweep_at));
             }
             NetReport::Block(on) => {
                 if let Some(session) = self.session.as_mut() {
