@@ -557,14 +557,18 @@ impl Worker {
             ChatCommand::Search {
                 query,
                 conversation,
-                reply,
+                mut reply,
             } => {
                 self.spawn(async move {
-                    let result = async {
+                    let search = async {
                         let model = current_model(&vault).await?;
                         Ok(read::search(&reader, &model, &query, conversation.as_deref()).await)
-                    }
-                    .await;
+                    };
+                    let result = tokio::select! {
+                        biased;
+                        () = reply.closed() => return,
+                        result = search => result,
+                    };
                     let _ = reply.send(result);
                 });
             }

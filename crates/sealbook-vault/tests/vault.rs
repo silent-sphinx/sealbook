@@ -3361,6 +3361,12 @@ async fn an_imported_chat_syncs_reads_and_takes_only_new_messages_later() {
         })
     })
     .await;
+    // Searching one conversation downloads it, unless nobody waits for the answer.
+    drop(
+        b.handle
+            .chat_search("lighthouse".into(), Some(chat.id.clone())),
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
     let all = b
         .handle
         .chat_search("lighthouse".into(), None)

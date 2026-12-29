@@ -122,7 +122,7 @@ impl VaultHandle {
 
     /// Finds `query` in message text. One conversation is searched in full,
     /// downloading as needed; all of them only as far as they are on this
-    /// device.
+    /// device. Dropping the reply stops the search.
     pub fn chat_search(
         &self,
         query: String,
