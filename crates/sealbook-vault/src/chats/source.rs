@@ -25,11 +25,12 @@ const MAX_ZIP_ENTRIES: usize = 100_000;
 const MAX_ZIP_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const TELEGRAM_JSON: &str = "result.json";
 const IPHONE_CHAT: &str = "_chat.txt";
+const CSV_CHAT: &str = "messages.csv";
 const READ_BLOCK: usize = 1024 * 1024;
 /// How far below a chosen folder Instagram's thread files are looked for, and
-/// how many entries the search may visit.
+/// how many entries a search of a folder may visit.
 const INSTAGRAM_MAX_DEPTH: usize = 6;
-const INSTAGRAM_MAX_VISITS: usize = 200_000;
+const MAX_FOLDER_VISITS: usize = 200_000;
 const INSTAGRAM_PROFILE: [&str; 2] = [
     "personal_information/personal_information/personal_information.json",
     "personal_information/personal_information.json",
@@ -42,14 +43,26 @@ pub struct ReadOptions {
     pub day_first: bool,
     /// Which CSV column is which. Guessed from the header when `None`.
     pub csv: Option<CoreChatCsvMapping>,
+    /// Where the files a single CSV names are, when not beside it.
+    pub media_folder: Option<PathBuf>,
+}
+
+/// How a CSV export was read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CsvRead {
+    /// The column mapping used.
+    pub mapping: CoreChatCsvMapping,
+    /// Read from a folder, with one conversation for each file.
+    pub from_folder: bool,
+    /// The chats in the folder that could not be read with this mapping.
+    pub left_out: Vec<String>,
 }
 
 /// An export as read for review, before anything is stored.
 #[derive(Clone, Debug)]
 pub struct ExportRead {
     pub import: CoreChatImport,
-    /// The column mapping used, for a CSV file.
-    pub csv: Option<CoreChatCsvMapping>,
+    pub csv: Option<CsvRead>,
     pub media_found: u32,
     /// Files the messages name that the export does not hold.
     pub media_missing: u32,
@@ -57,8 +70,9 @@ pub struct ExportRead {
 
 /// Reads `path`: a WhatsApp `.txt` or `.zip`, a Telegram `result.json`, folder
 /// or zip, an Instagram export in JSON or HTML as a zip, a folder or one
-/// thread's `message_N.json` or `message_N.html`, an SMS Backup & Restore `.xml`, or a `.csv`. It can take a while and
-/// blocks, so call it away from the UI thread.
+/// thread's `message_N.json` or `message_N.html`, an SMS Backup & Restore `.xml`,
+/// a `.csv`, or a folder of chats that each have a `messages.csv`. It can take a
+/// while and blocks, so call it away from the UI thread.
 pub fn read_export(path: &Path, options: &ReadOptions) -> Result<ExportRead, VaultError> {
     let export = open(path, options)?;
     let (mut found, mut missing) = (HashSet::new(), HashSet::new());
@@ -86,18 +100,14 @@ pub fn read_export(path: &Path, options: &ReadOptions) -> Result<ExportRead, Vau
 pub(super) struct Export {
     pub import: CoreChatImport,
     pub media: Media,
-    csv: Option<CoreChatCsvMapping>,
+    csv: Option<CsvRead>,
 }
 
 /// Where the files an export names are held.
 pub(super) enum Media {
-    None,
-    /// Beside the export. `nested` allows the subfolders Telegram and
-    /// Instagram use.
-    Folder {
-        root: PathBuf,
-        nested: bool,
-    },
+    /// Beside the export. `nested` allows the subfolders Telegram, Instagram
+    /// and CSV files use.
+    Folder { root: PathBuf, nested: bool },
     Zip {
         path: PathBuf,
         /// The folder inside the zip that names are relative to.
@@ -146,9 +156,13 @@ impl Media {
     /// read with [`sms_media`].
     pub fn find(&self, name: &str) -> Option<Found> {
         match self {
-            Self::None | Self::Sms { .. } => None,
+            Self::Sms { .. } => None,
             Self::Folder { root, nested } => {
-                let relative = Path::new(name);
+                let mut relative = PathBuf::from(name);
+                if relative.is_absolute() {
+                    let path = relative.canonicalize().ok()?;
+                    relative = path.strip_prefix(root).ok()?.to_path_buf();
+                }
                 let mut depth = 0;
                 for component in relative.components() {
                     let Component::Normal(part) = component else {
@@ -163,7 +177,7 @@ impl Media {
                     return None;
                 }
                 // A link inside the folder must not reach outside it.
-                let path = root.join(relative).canonicalize().ok()?;
+                let path = root.join(&relative).canonicalize().ok()?;
                 if !path.starts_with(root) {
                     return None;
                 }
@@ -235,7 +249,12 @@ pub(super) fn open(path: &Path, options: &ReadOptions) -> Result<Export, VaultEr
     if meta.is_dir() {
         let result = path.join(TELEGRAM_JSON);
         if !result.is_file() {
-            return instagram_folder(path);
+            let chats = csv_chats_in(path)?;
+            return if chats.is_empty() {
+                instagram_folder(path)
+            } else {
+                csv_folder(path, chats, options)
+            };
         }
         let names = files_in(path)?;
         if main_of(names.iter().map(String::as_str), &file_name(path))? != Some(TELEGRAM_JSON) {
@@ -280,12 +299,147 @@ pub(super) fn open(path: &Path, options: &ReadOptions) -> Result<Export, VaultEr
                 .unwrap_or_default();
             Ok(Export {
                 import: chat_csv_parse(&text, &mapping, &title, options.day_first)?,
-                media: Media::None,
-                csv: Some(mapping),
+                media: match &options.media_folder {
+                    Some(folder) => Media::Folder {
+                        root: folder.canonicalize().map_err(|error| {
+                            VaultError::File(format!("the media folder cannot be read: {error}"))
+                        })?,
+                        nested: true,
+                    },
+                    None => folder_of(path, true)?,
+                },
+                csv: Some(CsvRead {
+                    mapping,
+                    ..CsvRead::default()
+                }),
             })
         }
         _ => Err(refused("this is not a kind of export that can be read")),
     }
+}
+
+/// The `messages.csv` of a chat's folder, or of each chat's folder inside
+/// `dir`, by name. The name is empty for `dir`'s own. Links are not followed.
+pub(super) fn csv_chats_in(dir: &Path) -> Result<Vec<(String, PathBuf)>, VaultError> {
+    let chat_in = |folder: &Path| {
+        let path = folder.join(CSV_CHAT);
+        fs::symlink_metadata(&path)
+            .is_ok_and(|meta| meta.is_file())
+            .then_some(path)
+    };
+    if let Some(own) = chat_in(dir) {
+        return Ok(vec![(String::new(), own)]);
+    }
+    let mut chats = Vec::new();
+    for (visited, entry) in fs::read_dir(dir).map_err(unreadable)?.enumerate() {
+        if visited >= MAX_FOLDER_VISITS {
+            return Err(refused("the folder holds too many files"));
+        }
+        let entry = entry.map_err(unreadable)?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || !entry.file_type().map_err(unreadable)?.is_dir() {
+            continue;
+        }
+        if let Some(path) = chat_in(&entry.path()) {
+            chats.push((name, path));
+        }
+    }
+    chats.sort();
+    Ok(chats)
+}
+
+/// Reads each of `chats` as one conversation named after its folder, whatever
+/// its rows say, so that two folders are never joined. One mapping serves them
+/// all, and a file it does not fit is left out.
+fn csv_folder(
+    dir: &Path,
+    chats: Vec<(String, PathBuf)>,
+    options: &ReadOptions,
+) -> Result<Export, VaultError> {
+    let root = dir.canonicalize().map_err(unreadable)?;
+    let mut total = 0;
+    for (_, path) in &chats {
+        total += fs::metadata(path).map_err(unreadable)?.len();
+    }
+    if total > CHAT_IMPORT_MAX_BYTES as u64 {
+        return Err(refused("the export is too large"));
+    }
+    let mut used = 0;
+    let texts: Vec<(String, Result<String, VaultError>)> = chats
+        .into_iter()
+        .map(|(folder, path)| {
+            let text = fs::File::open(path)
+                .map_err(unreadable)
+                .and_then(|file| read_budgeted(file, &mut used));
+            (folder, text)
+        })
+        .collect();
+    let mapping = options.csv.clone().or_else(|| {
+        texts
+            .iter()
+            .filter_map(|(_, text)| text.as_deref().ok())
+            .map(chat_csv_headers)
+            .find(|mapping| mapping.time.is_some() && mapping.text.is_some())
+    });
+    let mapping = CoreChatCsvMapping {
+        conversation: None,
+        ..mapping.ok_or_else(|| refused("no messages.csv here has a time and a message column"))?
+    };
+
+    let mut import = CoreChatImport::default();
+    let mut left_out = Vec::new();
+    let mut failure = None;
+    for (folder, text) in texts {
+        let title = if folder.is_empty() {
+            file_name(&root)
+        } else {
+            folder.clone()
+        };
+        let read = text.and_then(|text| {
+            if chat_csv_headers(&text).headers != mapping.headers {
+                return Err(refused("its columns differ from the other chats'"));
+            }
+            Ok(chat_csv_parse(&text, &mapping, &title, options.day_first)?)
+        });
+        let mut read = match read {
+            Ok(read) if !read.chats.is_empty() => read,
+            Ok(_) => {
+                left_out.push(title);
+                continue;
+            }
+            Err(error) => {
+                failure.get_or_insert(error);
+                left_out.push(title);
+                continue;
+            }
+        };
+        if !folder.is_empty() {
+            for name in read
+                .chats
+                .iter_mut()
+                .flat_map(|chat| &mut chat.messages)
+                .flat_map(|message| &mut message.media)
+                .filter(|name| !Path::new(name).is_absolute())
+            {
+                *name = format!("{folder}/{name}");
+            }
+        }
+        import.chats.append(&mut read.chats);
+        import.skipped += read.skipped;
+        import.date_order_ambiguous |= read.date_order_ambiguous;
+    }
+    if import.chats.is_empty() {
+        return Err(failure.unwrap_or_else(|| refused("no messages.csv here holds any messages")));
+    }
+    Ok(Export {
+        import,
+        media: Media::Folder { root, nested: true },
+        csv: Some(CsvRead {
+            mapping,
+            from_folder: true,
+            left_out,
+        }),
+    })
 }
 
 fn telegram(path: &Path) -> Result<Export, VaultError> {
@@ -500,7 +654,7 @@ fn instagram_folder(dir: &Path) -> Result<Export, VaultError> {
     while let Some((folder, below)) = pending.pop() {
         for entry in fs::read_dir(&folder).map_err(unreadable)? {
             visits += 1;
-            if visits > INSTAGRAM_MAX_VISITS {
+            if visits > MAX_FOLDER_VISITS {
                 return Err(refused("the folder holds too many files"));
             }
             let entry = entry.map_err(unreadable)?;
@@ -1073,5 +1227,160 @@ mod tests {
         );
         let export = open(&path, &ReadOptions::default()).unwrap();
         assert_eq!(export.import.chats[0].format, "telegram");
+    }
+
+    const CSV_HEADER: &str = "Time,Sender,Text,Conversation,Direction,Media path,Has media\n";
+
+    fn csv_chat(folder: &Path, rows: &str) {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join("messages.csv"), format!("{CSV_HEADER}{rows}")).unwrap();
+    }
+
+    fn files_of(read: &ExportRead) -> (u32, u32) {
+        (read.media_found, read.media_missing)
+    }
+
+    #[test]
+    fn a_csv_names_files_in_its_own_folder_or_the_one_chosen() {
+        let root = tempfile::tempdir().unwrap();
+        let export = root.path().join("export");
+        let elsewhere = root.path().join("elsewhere");
+        fs::create_dir_all(export.join("media")).unwrap();
+        fs::create_dir_all(elsewhere.join("media")).unwrap();
+        fs::write(export.join("beside.jpg"), b"picture").unwrap();
+        fs::write(export.join("media/a.jpg"), b"picture").unwrap();
+        fs::write(export.join("media/empty.jpg"), b"").unwrap();
+        fs::write(elsewhere.join("media/b.jpg"), b"picture").unwrap();
+        csv_chat(
+            &export,
+            "2024-01-13T10:00:00Z,Anna,,Anna,,media/a.jpg; beside.jpg,yes\n\
+             2024-01-13T10:01:00Z,Anna,,Anna,,media/b.jpg,yes\n\
+             2024-01-13T10:02:00Z,Anna,,Anna,,media/empty.jpg,yes\n\
+             2024-01-13T10:03:00Z,Anna,,Anna,,,yes\n",
+        );
+        let path = export.join("messages.csv");
+        let read = read_export(&path, &ReadOptions::default()).unwrap();
+        assert_eq!(files_of(&read), (2, 2));
+        assert!(!read.csv.unwrap().from_folder);
+
+        let mut options = ReadOptions {
+            media_folder: Some(elsewhere),
+            ..ReadOptions::default()
+        };
+        assert_eq!(files_of(&read_export(&path, &options).unwrap()), (1, 3));
+        options.media_folder = Some(root.path().join("gone"));
+        let error = read_export(&path, &options).unwrap_err();
+        assert!(error.to_string().contains("media folder"), "{error}");
+    }
+
+    #[test]
+    fn a_csv_cannot_name_a_file_outside_its_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let export = root.path().join("export");
+        fs::create_dir_all(export.join("media/.private")).unwrap();
+        fs::write(root.path().join("secret.txt"), b"secret").unwrap();
+        fs::write(export.join("media/a.jpg"), b"picture").unwrap();
+        fs::write(export.join("media/.private/b.jpg"), b"hidden").unwrap();
+        let media = folder_of(&export.join("messages.csv"), true).unwrap();
+        let absolute = |path: &str| export.join(path).to_string_lossy().into_owned();
+
+        assert!(media.find("media/a.jpg").is_some());
+        assert!(media.find(&absolute("media/a.jpg")).is_some());
+        for name in [
+            "../secret.txt".to_string(),
+            "media/../../secret.txt".to_string(),
+            absolute("../secret.txt"),
+            root.path().join("secret.txt").to_string_lossy().into(),
+            "media/.private/b.jpg".to_string(),
+            absolute("media/.private/b.jpg"),
+            absolute(""),
+        ] {
+            assert!(media.find(&name).is_none(), "{name:?}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.path().join("secret.txt"), export.join("link.jpg"))
+                .unwrap();
+            assert!(media.find("link.jpg").is_none());
+            assert!(media.find(&absolute("link.jpg")).is_none());
+        }
+    }
+
+    #[test]
+    fn each_folder_of_csv_chats_is_its_own_thread() {
+        let root = tempfile::tempdir().unwrap();
+        let top = root.path().join("export");
+        let picture = "2024-01-13T10:00:00Z,Anna,,same,received,media/a.jpg,yes\n";
+        for folder in ["Hikers", "Bo"] {
+            csv_chat(
+                &top.join(folder),
+                &format!("{picture}2024-01-13T10:01:00Z,Anna,hi,another,received,,no\n"),
+            );
+            fs::create_dir(top.join(folder).join("media")).unwrap();
+            fs::write(top.join(folder).join("media/a.jpg"), folder).unwrap();
+        }
+        csv_chat(
+            &top.join("Sneaky"),
+            "2024-01-13T10:00:00Z,Bo,,Bo,received,../../secret.txt,yes\n",
+        );
+        fs::write(root.path().join("secret.txt"), b"secret").unwrap();
+        csv_chat(&top.join("Empty"), "");
+        for (folder, bytes) in [
+            (
+                "Differs",
+                b"When,Text\n2024-01-13T10:00:00Z,hi\n".as_slice(),
+            ),
+            ("Garbled", b"Time,Text\n\xff\xfe\n"),
+        ] {
+            fs::create_dir(top.join(folder)).unwrap();
+            fs::write(top.join(folder).join("messages.csv"), bytes).unwrap();
+        }
+        fs::create_dir(top.join("notes")).unwrap();
+        csv_chat(&top.join(".trash"), picture);
+
+        let read = read_export(&top, &ReadOptions::default()).unwrap();
+        let chats: Vec<(&str, &str, usize)> = read
+            .import
+            .chats
+            .iter()
+            .map(|chat| (chat.key.as_str(), chat.title.as_str(), chat.messages.len()))
+            .collect();
+        assert_eq!(
+            chats,
+            [
+                ("Bo", "Bo", 2),
+                ("Hikers", "Hikers", 2),
+                ("Sneaky", "Sneaky", 1)
+            ]
+        );
+        assert_eq!(files_of(&read), (2, 1));
+        let csv = read.csv.unwrap();
+        assert!(csv.from_folder);
+        assert_eq!(csv.left_out, ["Differs", "Empty", "Garbled"]);
+
+        // What the review sends back reads the same.
+        let options = ReadOptions {
+            csv: Some(csv.mapping),
+            ..ReadOptions::default()
+        };
+        assert_eq!(
+            read_export(&top, &options).unwrap().import.chats,
+            read.import.chats
+        );
+
+        let one = read_export(&top.join("Hikers"), &ReadOptions::default()).unwrap();
+        assert_eq!(one.import.chats.len(), 1);
+        assert_eq!(one.import.chats[0].key, "Hikers");
+        assert_eq!(files_of(&one), (1, 0));
+    }
+
+    #[test]
+    fn a_folder_with_no_readable_csv_chat_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        csv_chat(&root.path().join("Empty"), "");
+        assert!(read_export(root.path(), &ReadOptions::default()).is_err());
+        fs::write(root.path().join("Empty/messages.csv"), "a,b\n1,2\n").unwrap();
+        let error = read_export(root.path(), &ReadOptions::default()).unwrap_err();
+        assert!(error.to_string().contains("time"), "{error}");
     }
 }

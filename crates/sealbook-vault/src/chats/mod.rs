@@ -31,7 +31,7 @@ use crate::{Reply, VaultError, VaultHandle};
 
 pub use import::{ChatChoice, ImportRequest};
 pub use read::{ChatHit, ChatSearch, ExportFormat};
-pub use source::{read_export, ExportRead, ReadOptions};
+pub use source::{read_export, CsvRead, ExportRead, ReadOptions};
 pub use thread::{
     grouped, link_participant, merge, rename_participant, set_self, thread, threads, unmerge,
     ChatThread, SamePerson,

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::stamp::{date_order, written, Written};
 use super::{check_size, looks_like_phone, Builder, CoreChatImport, FORMAT_CSV};
 use crate::bookmark_file::{epoch_from_rfc3339, rfc3339_from_epoch};
-use crate::{csv_rows, CoreChatMessage, CoreError};
+use crate::{csv_rows, CoreChatMessage, CoreChatMessageKind, CoreError};
 
 /// `csv_rows` holds the text as characters, four times its size.
 const MAX_CSV_BYTES: usize = 64 * 1024 * 1024;
@@ -31,6 +31,12 @@ pub struct CoreChatCsvMapping {
     /// A column saying whether each message was sent or received.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direction: Option<u32>,
+    /// A column naming each message's files, with `;` between several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_path: Option<u32>,
+    /// A column saying whether each message had a file, for one that is not named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_media: Option<u32>,
 }
 
 /// The header row and the columns its names suggest.
@@ -44,22 +50,61 @@ pub fn chat_csv_headers(text: &str) -> CoreChatCsvMapping {
         .into_iter()
         .next()
         .unwrap_or_default();
-    let find = |names: &[&str]| {
+    let find = |names: &[&str], taken: &[Option<u32>]| {
         names.iter().find_map(|name| {
             headers
                 .iter()
-                .position(|header| header.to_lowercase().contains(name))
-                .map(|index| index as u32)
+                .enumerate()
+                .map(|(index, header)| (Some(index as u32), header))
+                .find(|(index, header)| {
+                    !taken.contains(index) && header.to_lowercase().contains(name)
+                })
+                .and_then(|(index, _)| index)
         })
     };
+    let has_media = find(
+        &[
+            "has media",
+            "has_media",
+            "has attachment",
+            "has_attachment",
+            "type",
+        ],
+        &[],
+    );
+    let media_path = find(&["path", "file", "attachment", "media"], &[has_media]);
     CoreChatCsvMapping {
-        time: find(&["time", "date"]),
-        sender: find(&["sender", "from", "author", "name"]),
-        text: find(&["text", "message", "body", "content"]),
-        conversation: find(&["conversation", "chat", "thread"]),
-        direction: find(&["direction", "type"]),
+        time: find(&["time", "date"], &[]),
+        // "name" is also in "filename".
+        sender: find(
+            &["sender", "from", "author", "name"],
+            &[has_media, media_path],
+        ),
+        text: find(&["text", "message", "body", "content"], &[]),
+        conversation: find(&["conversation", "chat", "thread"], &[]),
+        direction: find(&["direction", "type"], &[]),
+        media_path,
+        has_media,
         headers,
     }
+}
+
+/// The files a cell names, written as paths with `/` whatever system the
+/// spreadsheet came from.
+fn media_names(cell: &str) -> Vec<String> {
+    cell.split(';')
+        .map(|name| name.trim().replace('\\', "/"))
+        .map(|name| name.trim_start_matches("./").to_string())
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+/// "media" is what Sealbook's own export writes in its type column.
+fn says_media(cell: &str) -> bool {
+    matches!(
+        cell.to_lowercase().as_str(),
+        "yes" | "y" | "true" | "1" | "x" | "media"
+    )
 }
 
 enum Time {
@@ -160,10 +205,18 @@ pub fn chat_csv_parse(
             };
             chats[index].participant(&sender, &sender, addresses, false)
         };
+        let media = media_names(&cell(row, mapping.media_path));
+        let kind = if !media.is_empty() || says_media(&cell(row, mapping.has_media)) {
+            CoreChatMessageKind::Media
+        } else {
+            CoreChatMessageKind::Text
+        };
         chats[index].push(CoreChatMessage {
             at,
             from,
+            kind,
             text: cell(row, Some(text_at)),
+            media,
             ..Default::default()
         })?;
     }
@@ -201,5 +254,66 @@ mod tests {
             ["bo@example.com"]
         );
         assert!(chat_csv_parse(text, &CoreChatCsvMapping::default(), "x", true).is_err());
+    }
+
+    #[test]
+    fn guesses_the_media_columns_without_taking_a_file_name_for_a_sender() {
+        let guess = |header: &str| {
+            let mapping = chat_csv_headers(header);
+            (mapping.sender, mapping.media_path, mapping.has_media)
+        };
+        assert_eq!(
+            guess("Time,Sender,Text,Conversation,Direction,Media path,Has media\n"),
+            (Some(1), Some(5), Some(6))
+        );
+        assert_eq!(
+            guess("time,text,has_attachment,attachment"),
+            (None, Some(3), Some(2))
+        );
+        assert_eq!(guess("time,text,filename"), (None, Some(2), None));
+        assert_eq!(
+            guess("time,sender,type,text,files"),
+            (Some(1), Some(4), Some(2))
+        );
+        assert_eq!(guess("time,sender,text"), (Some(1), None, None));
+    }
+
+    #[test]
+    fn a_row_names_its_files_or_only_says_it_had_one() {
+        let text = "Time,Sender,Text,Media path,Has media\n\
+            2024-01-13T10:00:00Z,Anna,one,media/a.jpg,yes\n\
+            2024-01-13T10:01:00Z,Anna,several, ./a.jpg; media\\b.mp4 ;,\n\
+            2024-01-13T10:02:00Z,Anna,named anyway,c.jpg,no\n\
+            2024-01-13T10:03:00Z,Anna,,,TRUE\n\
+            2024-01-13T10:04:00Z,Anna,none,,no\n";
+        let import = chat_csv_parse(text, &chat_csv_headers(text), "Anna", true).unwrap();
+        let read: Vec<(Vec<&str>, bool)> = import.chats[0]
+            .messages
+            .iter()
+            .map(|message| {
+                (
+                    message.media.iter().map(String::as_str).collect(),
+                    message.kind == CoreChatMessageKind::Media,
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (vec!["media/a.jpg"], true),
+                (vec!["a.jpg", "media/b.mp4"], true),
+                (vec!["c.jpg"], true),
+                (vec![], true),
+                (vec![], false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_mapping_stored_before_the_media_columns_still_reads() {
+        let stored = r#"{"headers":["Time","Text"],"time":0,"text":1}"#;
+        let mapping: CoreChatCsvMapping = serde_json::from_str(stored).unwrap();
+        assert_eq!((mapping.media_path, mapping.has_media), (None, None));
+        assert_eq!(serde_json::to_string(&mapping).unwrap(), stored);
     }
 }

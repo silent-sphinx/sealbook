@@ -3228,6 +3228,85 @@ async fn a_later_export_fills_older_history_and_missing_files_even_when_renamed(
     assert_eq!(import(&a, request).await, TransferState::Skipped);
 }
 
+fn csv_chat(top: &Path, name: &str, rows: &str, picture: &[u8]) {
+    let folder = top.join(name);
+    std::fs::create_dir_all(folder.join("media")).unwrap();
+    std::fs::write(folder.join("media/a.jpg"), picture).unwrap();
+    std::fs::write(
+        folder.join("messages.csv"),
+        format!("Time,Sender,Text,Conversation,Direction,Media path,Has media\n{rows}"),
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_of_csv_chats_keeps_a_thread_and_files_for_each() {
+    let server = Server::start().await;
+    let (_, state) = register(&server, "chatcsv").await;
+    let a = Device::adopt(state).await;
+    a.settled().await;
+
+    let source = tempfile::tempdir().unwrap();
+    let top = source.path().join("export");
+    let rows = "2024-01-13T10:00:00Z,Anna,hello,same,received,,no\n\
+                2024-01-13T10:00:05Z,Anna,,same,received,media/a.jpg,yes\n\
+                2024-01-13T10:01:00Z,,,same,sent,,yes\n";
+    let pictures = [("Anna", 1024), ("Hikers", 2048)];
+    for (name, size) in pictures {
+        csv_chat(&top, name, rows, &drive_file_bytes(size));
+    }
+    assert_eq!(
+        import(&a, import_request(&top, None)).await,
+        TransferState::Done
+    );
+
+    let model = a.model().await;
+    let mut out = Vec::new();
+    for (name, size) in pictures {
+        let chat = chats::matching(&model, "csv", name).expect("a thread of its own");
+        assert_eq!(chat.title, name);
+        assert_eq!((chat.message_count, chat.media_count), (3, 1));
+        let messages = messages_of(&a, &chat.id).await;
+        let files: Vec<usize> = messages.iter().map(|m| m.media.len()).collect();
+        assert_eq!(files, [0, 1, 0]);
+        assert_eq!(messages[2].kind, sealbook_core::CoreChatMessageKind::Media);
+
+        let folder = tempfile::tempdir().unwrap();
+        let written = a
+            .handle
+            .chat_export(chat.id.clone(), folder.path().into(), ExportFormat::Csv)
+            .await
+            .unwrap()
+            .expect("export");
+        assert_eq!(
+            std::fs::read(written.join("media/a.jpg")).unwrap(),
+            drive_file_bytes(size)
+        );
+        let read = chats::read_export(&written, &ReadOptions::default()).unwrap();
+        assert_eq!((read.media_found, read.media_missing), (1, 0));
+        assert_eq!(read.import.chats[0].title, name);
+        out.push(chat.id.clone());
+    }
+
+    let more = format!("{rows}2024-01-14T09:00:00Z,Anna,new,same,received,,no\n");
+    csv_chat(&top, "Hikers", &more, &drive_file_bytes(2048));
+    let mut again = import_request(&top, None);
+    for choice in &mut again.chats {
+        choice.into = chats::matching(&model, "csv", &choice.key).map(|chat| chat.id.clone());
+    }
+    assert_eq!(import(&a, again).await, TransferState::Done);
+    let model = a.model().await;
+    assert_eq!(model.chat_conversations().count(), 2);
+    let count = |id: &str| {
+        model
+            .chat_conversations()
+            .find(|chat| chat.id == id)
+            .map(|chat| (chat.message_count, chat.media_count))
+    };
+    assert_eq!(count(&out[0]), Some((3, 1)));
+    assert_eq!(count(&out[1]), Some((4, 1)));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_imported_chat_syncs_reads_and_takes_only_new_messages_later() {
     let server = Server::start().await;

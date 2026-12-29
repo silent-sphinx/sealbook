@@ -85,20 +85,31 @@ pub(crate) struct StoredMedia {
     stored_at: i64,
 }
 
-/// The file whose size and time say whether the export is still the same.
-fn main_file(path: &Path) -> PathBuf {
-    let result = path.join("result.json");
-    if path.is_dir() && result.is_file() {
-        result
-    } else {
-        path.to_path_buf()
+/// The files whose size and time say whether the export is still the same.
+fn main_files(path: &Path) -> Result<Vec<PathBuf>, VaultError> {
+    if path.is_dir() {
+        let result = path.join("result.json");
+        if result.is_file() {
+            return Ok(vec![result]);
+        }
+        let chats = source::csv_chats_in(path)?;
+        if !chats.is_empty() {
+            return Ok(chats.into_iter().map(|(_, file)| file).collect());
+        }
     }
+    Ok(vec![path.to_path_buf()])
 }
 
+/// The size of the export and when any of it last changed.
 fn file_stamp(path: &Path) -> Result<(u64, (u64, u32)), VaultError> {
-    let meta = std::fs::metadata(main_file(path))
-        .map_err(|error| VaultError::File(format!("the export cannot be read: {error}")))?;
-    Ok((meta.len(), modified_of(&meta)))
+    let (mut size, mut modified) = (0, (0, 0));
+    for file in main_files(path)? {
+        let meta = std::fs::metadata(file)
+            .map_err(|error| VaultError::File(format!("the export cannot be read: {error}")))?;
+        size += meta.len();
+        modified = modified_of(&meta).max(modified);
+    }
+    Ok((size, modified))
 }
 
 impl ImportRecord {
@@ -760,4 +771,22 @@ pub(crate) async fn abandon(
             .collect())
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_to_any_chat_in_a_folder_changes_its_stamp() {
+        let root = tempfile::tempdir().unwrap();
+        for chat in ["Anna", "Bo"] {
+            std::fs::create_dir(root.path().join(chat)).unwrap();
+            std::fs::write(root.path().join(chat).join("messages.csv"), "Time,Text\n").unwrap();
+        }
+        let before = file_stamp(root.path()).unwrap();
+        assert_eq!(file_stamp(root.path()).unwrap(), before);
+        std::fs::write(root.path().join("Bo/messages.csv"), "Time,Text\nlonger\n").unwrap();
+        assert_ne!(file_stamp(root.path()).unwrap(), before);
+    }
 }
